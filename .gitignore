@@ -1,0 +1,4 @@
+/target
+/vedia-projects
+**/*.tmp
+.DS_Store
