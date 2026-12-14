@@ -1,0 +1,1108 @@
+use crate::editor::{Editor, MockRequest, ShotPatch};
+use crate::error::VediaError;
+use crate::export::{self, ExportRuntime};
+use crate::model::{safe_relative, AssetKind, SlotName, TrackKind};
+use crate::preview;
+use crate::source::AssetSource;
+use crate::timeline::{self, PlaceRequest};
+use crate::tools::{self, ToolchainView};
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::Path as FsPath;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
+
+const INDEX_HTML: &str = include_str!("../ui/index.html");
+const APP_JS: &str = include_str!("../ui/app.js");
+const APP_CSS: &str = include_str!("../ui/app.css");
+const BODY_LIMIT: usize = 2 * 1024 * 1024 * 1024 + 8 * 1024 * 1024;
+
+pub struct Session {
+    pub editor: Option<Editor>,
+    pub export_running: bool,
+    pub export_message: String,
+    pub export_error: Option<String>,
+    pub export_output: Option<String>,
+    pub export_progress: Arc<AtomicU32>,
+    pub export_cancel: Arc<AtomicBool>,
+    pub export_pid: Arc<AtomicU32>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            editor: None,
+            export_running: false,
+            export_message: "还没有导出".into(),
+            export_error: None,
+            export_output: None,
+            export_progress: Arc::new(AtomicU32::new(0)),
+            export_cancel: Arc::new(AtomicBool::new(false)),
+            export_pid: Arc::new(AtomicU32::new(0)),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub session: Arc<Mutex<Session>>,
+}
+
+pub struct ApiError(pub VediaError);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = match self.0.code {
+            "not_found" | "no_project" => StatusCode::NOT_FOUND,
+            "schema_too_new" | "schema_too_old" => StatusCode::UNPROCESSABLE_ENTITY,
+            "ffmpeg_missing" | "encoder_missing" => StatusCode::SERVICE_UNAVAILABLE,
+            _ => StatusCode::BAD_REQUEST,
+        };
+        (
+            status,
+            Json(json!({
+                "error": self.0.message,
+                "code": self.0.code,
+            })),
+        )
+            .into_response()
+    }
+}
+
+impl From<VediaError> for ApiError {
+    fn from(err: VediaError) -> Self {
+        ApiError(err)
+    }
+}
+
+pub fn new_state() -> AppState {
+    AppState {
+        session: Arc::new(Mutex::new(Session::default())),
+    }
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/app.js", get(script))
+        .route("/app.css", get(style))
+        .route("/api/session", get(get_session))
+        .route("/api/projects", post(create_project))
+        .route("/api/projects/open", post(open_project))
+        .route("/api/projects/save", post(save_project))
+        .route("/api/undo", post(undo))
+        .route("/api/redo", post(redo))
+        .route("/api/import", post(import_files))
+        .route("/api/mock", post(import_mock))
+        .route("/api/episodes", post(add_episode))
+        .route("/api/episodes/rename", post(rename_episode))
+        .route("/api/episodes/activate", post(activate_episode))
+        .route("/api/scenes", post(add_scene))
+        .route("/api/scenes/rename", post(rename_scene))
+        .route("/api/shots", post(add_shot))
+        .route("/api/shots/update", post(update_shot))
+        .route("/api/shots/move", post(move_shot))
+        .route("/api/shots/delete", post(delete_shot))
+        .route("/api/versions", post(add_version))
+        .route("/api/versions/current", post(set_current_version))
+        .route("/api/versions/delete", post(delete_version))
+        .route("/api/timeline/place", post(place_clip))
+        .route("/api/timeline/assemble", post(assemble))
+        .route("/api/clips/update", post(update_clip))
+        .route("/api/clips/delete", post(delete_clip))
+        .route("/api/tracks/mute", post(mute_track))
+        .route("/api/subtitles", post(add_cue))
+        .route("/api/subtitles/update", post(update_cue))
+        .route("/api/subtitles/delete", post(delete_cue))
+        .route("/api/subtitles.srt", get(download_srt))
+        .route("/api/settings", post(update_settings))
+        .route("/api/media/:id", get(media_file))
+        .route("/api/derived/:id/:kind", get(derived_file))
+        .route("/api/preview/frame", get(preview_frame))
+        .route("/api/export", post(start_export))
+        .route("/api/export/status", get(export_status))
+        .route("/api/export/cancel", post(cancel_export))
+        .route("/api/exports/:name", get(download_export))
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .with_state(state)
+}
+
+pub async fn serve() -> Result<(), std::io::Error> {
+    let state = new_state();
+    let tools = tools::current().view();
+    println!("Vedia 0.1.0");
+    if tools.ffmpeg_ok {
+        println!("FFmpeg：{}", tools.ffmpeg_version);
+    }
+    for message in &tools.messages {
+        println!("! {message}");
+    }
+    println!(
+        "默认导出编码器：{} + {}。不使用 libx264，除非设置了 VEDIA_VIDEO_ENCODER。",
+        tools.export_video_encoder, tools.export_audio_encoder
+    );
+    let port = std::env::var("VEDIA_PORT")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap_or(7420);
+    let addr = format!("127.0.0.1:{port}");
+    let listener = tokio::net::TcpListener::bind(&addr).await.map_err(|err| {
+        eprintln!("无法监听 {addr}：{err}");
+        err
+    })?;
+    println!("在浏览器打开 http://{addr}");
+    axum::serve(listener, router(state)).await
+}
+
+fn clear_export(session: &mut Session) {
+    session.export_running = false;
+    session.export_message = "还没有导出".into();
+    session.export_error = None;
+    session.export_output = None;
+    session.export_progress.store(0, Ordering::Relaxed);
+    session.export_cancel.store(false, Ordering::Relaxed);
+}
+
+fn lock(state: &AppState) -> Result<std::sync::MutexGuard<'_, Session>, ApiError> {
+    state
+        .session
+        .lock()
+        .map_err(|_| ApiError(VediaError::new("internal", "内部锁失效")))
+}
+
+fn suggested_parent() -> String {
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("vedia-projects")
+        .display()
+        .to_string()
+}
+
+fn view(session: &Session, notice: Option<String>) -> Value {
+    let progress = if session.export_running {
+        session.export_progress.load(Ordering::Relaxed) as f64 / 1000.0
+    } else if session.export_output.is_some() && session.export_error.is_none() {
+        1.0
+    } else {
+        session.export_progress.load(Ordering::Relaxed) as f64 / 1000.0
+    };
+    let (project, dir, undo, redo, timings) = if let Some(editor) = &session.editor {
+        (
+            Some(&editor.project),
+            Some(editor.dir.display().to_string()),
+            editor.can_undo(),
+            editor.can_redo(),
+            timeline::all_timings(&editor.project),
+        )
+    } else {
+        (None, None, false, false, Default::default())
+    };
+    json!({
+        "project": project,
+        "project_dir": dir,
+        "suggested_parent": suggested_parent(),
+        "can_undo": undo,
+        "can_redo": redo,
+        "shot_timings": timings,
+        "tools": toolchain_json(&tools::current().view()),
+        "export": {
+            "running": session.export_running,
+            "progress": progress,
+            "message": session.export_message,
+            "error": session.export_error,
+            "output_file": session.export_output,
+        },
+        "notice": notice,
+    })
+}
+
+fn toolchain_json(tools: &ToolchainView) -> Value {
+    serde_json::to_value(tools).unwrap_or(json!({}))
+}
+
+fn require<'a>(session: &'a mut Session) -> Result<&'a mut Editor, ApiError> {
+    session
+        .editor
+        .as_mut()
+        .ok_or_else(|| VediaError::new("no_project", "还没有打开项目").into())
+}
+
+async fn index() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        INDEX_HTML,
+    )
+        .into_response()
+}
+
+async fn script() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        APP_JS,
+    )
+        .into_response()
+}
+
+async fn style() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        APP_CSS,
+    )
+        .into_response()
+}
+
+async fn get_session(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let session = lock(&state)?;
+    Ok(Json(view(&session, None)))
+}
+
+#[derive(Deserialize)]
+struct CreateBody {
+    name: String,
+    parent_dir: Option<String>,
+    aspect: Option<String>,
+    fps: Option<String>,
+}
+
+async fn create_project(
+    State(state): State<AppState>,
+    Json(body): Json<CreateBody>,
+) -> Result<Json<Value>, ApiError> {
+    let parent = body
+        .parent_dir
+        .filter(|dir| !dir.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(suggested_parent()));
+    let editor = Editor::create(
+        &parent,
+        &body.name,
+        body.aspect.as_deref().unwrap_or("9:16"),
+        body.fps.as_deref().unwrap_or("25/1"),
+    )?;
+    let mut session = lock(&state)?;
+    session.editor = Some(editor);
+    clear_export(&mut session);
+    Ok(Json(view(&session, Some("项目已创建".into()))))
+}
+
+#[derive(Deserialize)]
+struct OpenBody {
+    path: String,
+}
+
+async fn open_project(
+    State(state): State<AppState>,
+    Json(body): Json<OpenBody>,
+) -> Result<Json<Value>, ApiError> {
+    let editor = Editor::open(FsPath::new(body.path.trim()))?;
+    let mut session = lock(&state)?;
+    session.editor = Some(editor);
+    clear_export(&mut session);
+    Ok(Json(view(&session, Some("项目已打开".into()))))
+}
+
+async fn save_project(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    require(&mut session)?.save_file()?;
+    Ok(Json(view(&session, Some("已写入 project.json".into()))))
+}
+
+async fn undo(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    require(&mut session)?.undo()?;
+    Ok(Json(view(&session, Some("已撤销".into()))))
+}
+
+async fn redo(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    require(&mut session)?.redo()?;
+    Ok(Json(view(&session, Some("已重做".into()))))
+}
+
+async fn import_files(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<Value>, ApiError> {
+    let mut temps = Vec::new();
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|err| VediaError::new("import_failed", format!("读取上传失败：{err}")))?
+    {
+        let name = field.file_name().unwrap_or("upload.bin").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let (kind, _) = crate::ingest::classify(&name)?;
+        let limit = crate::ingest::max_bytes(kind);
+        let tmp = std::env::temp_dir().join(format!(
+            "vedia-upload-{}-{}",
+            crate::timeutil::new_id(),
+            crate::ingest::sanitize_file_name(&name)
+        ));
+        let mut file =
+            std::fs::File::create(&tmp).map_err(|err| VediaError::io("保存上传", err))?;
+        let mut total = 0u64;
+        let mut field = field;
+        while let Some(chunk) = field
+            .chunk()
+            .await
+            .map_err(|err| VediaError::new("import_failed", format!("读取上传失败：{err}")))?
+        {
+            total += chunk.len() as u64;
+            if total > limit {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(VediaError::new(
+                    "file_too_large",
+                    format!("文件超过这一阶段的上限 {} MB。", limit / (1024 * 1024)),
+                )
+                .into());
+            }
+            std::io::Write::write_all(&mut file, &chunk)
+                .map_err(|err| VediaError::io("保存上传", err))?;
+        }
+        drop(file);
+        temps.push(tmp);
+    }
+    if temps.is_empty() {
+        return Err(VediaError::new("import_failed", "没有收到文件").into());
+    }
+    let mut editor = {
+        let mut session = lock(&state)?;
+        require(&mut session)?;
+        session.editor.take().unwrap()
+    };
+    let mut notices = Vec::new();
+    let mut first_error: Option<VediaError> = None;
+    for tmp in &temps {
+        match editor.import_path(tmp, AssetSource::LocalImport) {
+            Ok(report) => notices.push(report.message),
+            Err(err) => {
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
+        }
+        let _ = std::fs::remove_file(tmp);
+    }
+    {
+        let mut session = lock(&state)?;
+        session.editor = Some(editor);
+        if notices.is_empty() {
+            return Err(first_error
+                .unwrap_or_else(|| VediaError::new("import_failed", "导入失败"))
+                .into());
+        }
+        let mut notice = notices.join(" ");
+        if let Some(err) = first_error {
+            notice.push_str(" 另有文件失败：");
+            notice.push_str(&err.message);
+        }
+        return Ok(Json(view(&session, Some(notice))));
+    }
+}
+
+#[derive(Deserialize)]
+struct MockBody {
+    kind: AssetKind,
+    color: Option<String>,
+    duration_us: Option<i64>,
+    with_audio: Option<bool>,
+    label: Option<String>,
+}
+
+async fn import_mock(
+    State(state): State<AppState>,
+    Json(body): Json<MockBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut editor = {
+        let mut session = lock(&state)?;
+        require(&mut session)?;
+        session.editor.take().unwrap()
+    };
+    let result = editor.import_mock(MockRequest {
+        kind: body.kind,
+        color: body.color.unwrap_or_else(|| "red".into()),
+        duration_us: body.duration_us.unwrap_or(3_000_000),
+        with_audio: body.with_audio.unwrap_or(true),
+        label: body.label.unwrap_or_else(|| "测试".into()),
+    });
+    let mut session = lock(&state)?;
+    session.editor = Some(editor);
+    let report = result?;
+    Ok(Json(view(&session, Some(report.message))))
+}
+
+#[derive(Deserialize)]
+struct TitleBody {
+    title: Option<String>,
+    episode_id: Option<String>,
+    description: Option<String>,
+    scene_id: Option<String>,
+}
+
+async fn add_episode(
+    State(state): State<AppState>,
+    Json(body): Json<TitleBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    require(&mut session)?.add_episode(body.title.as_deref().unwrap_or(""))?;
+    Ok(Json(view(&session, Some("已新建一集".into()))))
+}
+
+async fn rename_episode(
+    State(state): State<AppState>,
+    Json(body): Json<TitleBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let id = body
+        .episode_id
+        .ok_or_else(|| VediaError::new("not_found", "缺少集"))?;
+    require(&mut session)?.rename_episode(&id, body.title.as_deref().unwrap_or(""))?;
+    Ok(Json(view(&session, None)))
+}
+
+#[derive(Deserialize)]
+struct IdBody {
+    episode_id: Option<String>,
+    scene_id: Option<String>,
+    shot_id: Option<String>,
+    title: Option<String>,
+    direction: Option<i32>,
+}
+
+async fn activate_episode(
+    State(state): State<AppState>,
+    Json(body): Json<IdBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let id = body
+        .episode_id
+        .ok_or_else(|| VediaError::new("not_found", "缺少集"))?;
+    require(&mut session)?.set_active_episode(&id)?;
+    Ok(Json(view(&session, None)))
+}
+
+async fn add_scene(
+    State(state): State<AppState>,
+    Json(body): Json<TitleBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let episode_id = match body.episode_id {
+        Some(id) => id,
+        None => require(&mut session)?
+            .active_episode_id()
+            .ok_or_else(|| VediaError::new("no_episode", "还没有集"))?
+            .to_string(),
+    };
+    require(&mut session)?.add_scene(&episode_id, body.description.as_deref().unwrap_or(""))?;
+    Ok(Json(view(&session, Some("已新建一场".into()))))
+}
+
+async fn rename_scene(
+    State(state): State<AppState>,
+    Json(body): Json<TitleBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let id = body
+        .scene_id
+        .ok_or_else(|| VediaError::new("not_found", "缺少场"))?;
+    require(&mut session)?.rename_scene(&id, body.description.as_deref().unwrap_or(""))?;
+    Ok(Json(view(&session, None)))
+}
+
+async fn add_shot(
+    State(state): State<AppState>,
+    Json(body): Json<IdBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let scene_id = body
+        .scene_id
+        .ok_or_else(|| VediaError::new("not_found", "缺少场"))?;
+    require(&mut session)?.add_shot(&scene_id, body.title.as_deref().unwrap_or(""))?;
+    Ok(Json(view(
+        &session,
+        Some("已新建镜头。镜头 ID 在替换素材时保持不变。".into()),
+    )))
+}
+
+async fn update_shot(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let shot_id = body
+        .get("shot_id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| VediaError::new("not_found", "缺少镜头"))?
+        .to_string();
+    let patch: ShotPatch = serde_json::from_value(body)
+        .map_err(|err| VediaError::new("invalid_project", format!("镜头字段无法读取：{err}")))?;
+    let mut session = lock(&state)?;
+    require(&mut session)?.update_shot(&shot_id, patch)?;
+    Ok(Json(view(&session, None)))
+}
+
+async fn move_shot(
+    State(state): State<AppState>,
+    Json(body): Json<IdBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let id = body
+        .shot_id
+        .ok_or_else(|| VediaError::new("not_found", "缺少镜头"))?;
+    require(&mut session)?.move_shot(&id, body.direction.unwrap_or(0))?;
+    Ok(Json(view(&session, None)))
+}
+
+async fn delete_shot(
+    State(state): State<AppState>,
+    Json(body): Json<IdBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let id = body
+        .shot_id
+        .ok_or_else(|| VediaError::new("not_found", "缺少镜头"))?;
+    require(&mut session)?.delete_shot(&id)?;
+    Ok(Json(view(
+        &session,
+        Some("已删除镜头。素材版本文件仍留在素材库。".into()),
+    )))
+}
+
+#[derive(Deserialize)]
+struct VersionBody {
+    shot_id: String,
+    slot: String,
+    asset_id: Option<String>,
+    version_id: Option<String>,
+    source_in_us: Option<i64>,
+    source_out_us: Option<i64>,
+}
+
+async fn add_version(
+    State(state): State<AppState>,
+    Json(body): Json<VersionBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let slot = SlotName::parse(&body.slot)?;
+    let asset_id = body
+        .asset_id
+        .ok_or_else(|| VediaError::new("not_found", "请先选择素材"))?;
+    require(&mut session)?.add_version(
+        &body.shot_id,
+        slot,
+        &asset_id,
+        body.source_in_us,
+        body.source_out_us,
+    )?;
+    Ok(Json(view(
+        &session,
+        Some("已加入一个新版本。切换当前版本不会删除旧版本，时间线也不会自动改写。".into()),
+    )))
+}
+
+async fn set_current_version(
+    State(state): State<AppState>,
+    Json(body): Json<VersionBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let slot = SlotName::parse(&body.slot)?;
+    let version_id = body
+        .version_id
+        .ok_or_else(|| VediaError::new("not_found", "缺少版本"))?;
+    require(&mut session)?.set_current_version(&body.shot_id, slot, &version_id)?;
+    Ok(Json(view(
+        &session,
+        Some("已切换当前版本，旧版本还在。需要的话再按镜头重新装配时间线。".into()),
+    )))
+}
+
+async fn delete_version(
+    State(state): State<AppState>,
+    Json(body): Json<VersionBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let slot = SlotName::parse(&body.slot)?;
+    let version_id = body
+        .version_id
+        .ok_or_else(|| VediaError::new("not_found", "缺少版本"))?;
+    require(&mut session)?.delete_version(&body.shot_id, slot, &version_id)?;
+    Ok(Json(view(
+        &session,
+        Some("已删除这个版本记录。项目里的素材文件还在，其他版本不受影响。".into()),
+    )))
+}
+
+#[derive(Deserialize)]
+struct PlaceBody {
+    asset_id: String,
+    track: String,
+    timeline_start_us: Option<i64>,
+    source_in_us: Option<i64>,
+    source_out_us: Option<i64>,
+}
+
+async fn place_clip(
+    State(state): State<AppState>,
+    Json(body): Json<PlaceBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let track = TrackKind::parse(&body.track)?;
+    require(&mut session)?.place(PlaceRequest {
+        asset_id: body.asset_id,
+        track,
+        timeline_start_us: body.timeline_start_us,
+        source_in_us: body.source_in_us,
+        source_out_us: body.source_out_us,
+    })?;
+    let notice = if track == TrackKind::Picture {
+        "已追加到画面轨末尾。有音轨的视频会同时在原声轨放一条对齐的声音。"
+    } else {
+        "已放到轨道上。"
+    };
+    Ok(Json(view(&session, Some(notice.into()))))
+}
+
+async fn assemble(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    require(&mut session)?.assemble()?;
+    Ok(Json(view(
+        &session,
+        Some("已按镜头顺序重写画面、配音和原声。音效、音乐和字幕保留。".into()),
+    )))
+}
+
+#[derive(Deserialize)]
+struct ClipBody {
+    clip_id: String,
+    source_in_us: Option<i64>,
+    source_out_us: Option<i64>,
+    timeline_start_us: Option<i64>,
+}
+
+async fn update_clip(
+    State(state): State<AppState>,
+    Json(body): Json<ClipBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    require(&mut session)?.update_clip(
+        &body.clip_id,
+        body.source_in_us,
+        body.source_out_us,
+        body.timeline_start_us,
+    )?;
+    Ok(Json(view(&session, None)))
+}
+
+async fn delete_clip(
+    State(state): State<AppState>,
+    Json(body): Json<ClipBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    require(&mut session)?.delete_clip(&body.clip_id)?;
+    Ok(Json(view(&session, Some("已删除片段".into()))))
+}
+
+#[derive(Deserialize)]
+struct MuteBody {
+    kind: String,
+    muted: bool,
+}
+
+async fn mute_track(
+    State(state): State<AppState>,
+    Json(body): Json<MuteBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let kind = TrackKind::parse(&body.kind)?;
+    require(&mut session)?.set_track_muted(kind, body.muted)?;
+    Ok(Json(view(&session, None)))
+}
+
+#[derive(Deserialize)]
+struct CueBody {
+    cue_id: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_us")]
+    start_us: Option<i64>,
+    #[serde(default, deserialize_with = "de_opt_us")]
+    end_us: Option<i64>,
+    text: Option<String>,
+    shot_id: Option<String>,
+}
+
+fn de_opt_us<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(number)) => {
+            if let Some(int) = number.as_i64() {
+                Ok(Some(int))
+            } else if let Some(float) = number.as_f64() {
+                Ok(Some(float.round() as i64))
+            } else {
+                Err(serde::de::Error::custom("时间必须是数字"))
+            }
+        }
+        Some(_) => Err(serde::de::Error::custom("时间必须是数字")),
+    }
+}
+
+async fn add_cue(
+    State(state): State<AppState>,
+    Json(body): Json<CueBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    require(&mut session)?.add_cue(
+        body.start_us.unwrap_or(0),
+        body.end_us.unwrap_or(2_000_000),
+        body.text.as_deref().unwrap_or(""),
+        body.shot_id,
+    )?;
+    Ok(Json(view(&session, Some("已添加字幕".into()))))
+}
+
+async fn update_cue(
+    State(state): State<AppState>,
+    Json(body): Json<CueBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let id = body
+        .cue_id
+        .ok_or_else(|| VediaError::new("not_found", "缺少字幕"))?;
+    require(&mut session)?.update_cue(&id, body.start_us, body.end_us, body.text)?;
+    Ok(Json(view(&session, None)))
+}
+
+async fn delete_cue(
+    State(state): State<AppState>,
+    Json(body): Json<CueBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let id = body
+        .cue_id
+        .ok_or_else(|| VediaError::new("not_found", "缺少字幕"))?;
+    require(&mut session)?.delete_cue(&id)?;
+    Ok(Json(view(&session, None)))
+}
+
+async fn download_srt(State(state): State<AppState>) -> Result<Response, ApiError> {
+    let session = lock(&state)?;
+    let editor = session
+        .editor
+        .as_ref()
+        .ok_or_else(|| VediaError::new("no_project", "还没有打开项目"))?;
+    let text = editor.export_srt()?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/x-subrip; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"subtitles.srt\"",
+            ),
+        ],
+        text,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct SettingsBody {
+    aspect: Option<String>,
+    fps: Option<String>,
+}
+
+async fn update_settings(
+    State(state): State<AppState>,
+    Json(body): Json<SettingsBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    require(&mut session)?.update_settings(body.aspect.as_deref(), body.fps.as_deref())?;
+    Ok(Json(view(
+        &session,
+        Some("画幅和帧率已保存，下次导出时使用。".into()),
+    )))
+}
+
+async fn media_file(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let path = {
+        let session = match lock(&state) {
+            Ok(session) => session,
+            Err(err) => return err.into_response(),
+        };
+        let Some(editor) = &session.editor else {
+            return ApiError(VediaError::new("no_project", "还没有打开项目")).into_response();
+        };
+        let Ok(asset) = editor.project.asset(&id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Ok(rel) = safe_relative(&asset.relative_path) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let full = editor.dir.join(rel);
+        if !inside(&editor.dir, &full) {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        full
+    };
+    serve_path(path, request).await
+}
+
+async fn derived_file(
+    State(state): State<AppState>,
+    Path((id, kind)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let path = {
+        let session = match lock(&state) {
+            Ok(session) => session,
+            Err(err) => return err.into_response(),
+        };
+        let Some(editor) = &session.editor else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Ok(asset) = editor.project.asset(&id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let rel = match kind.as_str() {
+            "thumb" => asset.derived.thumbnail.as_deref(),
+            "wave" => asset.derived.waveform.as_deref(),
+            "proxy" => asset.derived.proxy.as_deref(),
+            _ => None,
+        };
+        let Some(rel) = rel else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Ok(rel) = safe_relative(rel) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let full = editor.dir.join(rel);
+        if !inside(&editor.dir, &full) {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        full
+    };
+    serve_path(path, request).await
+}
+
+#[derive(Deserialize)]
+struct FrameQuery {
+    us: i64,
+}
+
+async fn preview_frame(State(state): State<AppState>, Query(query): Query<FrameQuery>) -> Response {
+    let (project, dir, token) = {
+        let session = match lock(&state) {
+            Ok(session) => session,
+            Err(err) => return err.into_response(),
+        };
+        let Some(editor) = &session.editor else {
+            return ApiError(VediaError::new("no_project", "还没有打开项目")).into_response();
+        };
+        let token: String = editor
+            .project
+            .updated_at
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+            .collect();
+        (editor.project.clone(), editor.dir.clone(), token)
+    };
+    let us = query.us.max(0);
+    let quant = (us / 100_000) * 100_000;
+    let dest = dir.join("cache/frames").join(format!(
+        "{token}_{quant}_{}x{}.jpg",
+        project.settings.width, project.settings.height
+    ));
+    if !dest.is_file() {
+        let project2 = project.clone();
+        let dir2 = dir.clone();
+        let dest2 = dest.clone();
+        let generated =
+            tokio::task::spawn_blocking(move || preview::write_frame(&project2, &dir2, us, &dest2))
+                .await;
+        if let Ok(Err(err)) = generated {
+            return ApiError(err).into_response();
+        }
+        if generated.is_err() {
+            return ApiError(VediaError::new("preview_failed", "抽帧任务失败")).into_response();
+        }
+    }
+    serve_path(dest, Request::new(Body::empty())).await
+}
+
+#[derive(Deserialize)]
+struct ExportBody {
+    file_name: Option<String>,
+}
+
+async fn start_export(
+    State(state): State<AppState>,
+    Json(body): Json<ExportBody>,
+) -> Result<Json<Value>, ApiError> {
+    let name = sanitize_export_name(body.file_name.as_deref().unwrap_or("export.mp4"))?;
+    let (project, dir, runtime) = {
+        let mut session = lock(&state)?;
+        if session.export_running {
+            return Err(VediaError::new("export_failed", "已经有一个导出在进行").into());
+        }
+        let (project, dir) = {
+            let editor = session
+                .editor
+                .as_ref()
+                .ok_or_else(|| VediaError::new("no_project", "还没有打开项目"))?;
+            (editor.project.clone(), editor.dir.clone())
+        };
+        session.export_running = true;
+        session.export_error = None;
+        session.export_output = None;
+        session.export_message = "正在导出".into();
+        session.export_progress.store(0, Ordering::Relaxed);
+        session.export_cancel.store(false, Ordering::Relaxed);
+        (
+            project,
+            dir,
+            ExportRuntime {
+                cancel: Arc::clone(&session.export_cancel),
+                pid: Arc::clone(&session.export_pid),
+                progress: Arc::clone(&session.export_progress),
+            },
+        )
+    };
+    let output = dir.join("export").join(&name);
+    let state2 = state.clone();
+    let output_name = name.clone();
+    tokio::spawn(async move {
+        let result = tokio::task::spawn_blocking(move || {
+            export::export_project(&project, &dir, &output, Some(&runtime))
+        })
+        .await;
+        if let Ok(mut session) = state2.session.lock() {
+            session.export_running = false;
+            match result {
+                Ok(Ok(report)) => {
+                    session.export_progress.store(1000, Ordering::Relaxed);
+                    session.export_output = Some(output_name);
+                    session.export_error = None;
+                    session.export_message = format!(
+                        "已导出 {}（编码器 {}）",
+                        report
+                            .output_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("export.mp4"),
+                        report.video_encoder
+                    );
+                }
+                Ok(Err(err)) => {
+                    session.export_error = Some(err.message);
+                    session.export_message = "导出失败".into();
+                }
+                Err(err) => {
+                    session.export_error = Some(err.to_string());
+                    session.export_message = "导出失败".into();
+                }
+            }
+        }
+    });
+    let session = lock(&state)?;
+    Ok(Json(view(&session, Some("开始导出".into()))))
+}
+
+async fn export_status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let session = lock(&state)?;
+    let value = view(&session, None);
+    Ok(Json(value["export"].clone()))
+}
+
+async fn cancel_export(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let session = lock(&state)?;
+    session.export_cancel.store(true, Ordering::Relaxed);
+    let pid = session.export_pid.load(Ordering::Relaxed);
+    if pid > 0 {
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+    }
+    Ok(Json(view(&session, Some("已请求取消导出".into()))))
+}
+
+async fn download_export(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    request: Request,
+) -> Response {
+    let path = {
+        let session = match lock(&state) {
+            Ok(session) => session,
+            Err(err) => return err.into_response(),
+        };
+        let Some(editor) = &session.editor else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Ok(name) = sanitize_export_name(&name) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let full = editor.dir.join("export").join(name);
+        if !inside(&editor.dir.join("export"), &full) {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        full
+    };
+    serve_path(path, request).await
+}
+
+fn sanitize_export_name(name: &str) -> Result<String, VediaError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok("export.mp4".into());
+    }
+    if name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err(VediaError::new("invalid_name", "导出文件名不能包含路径"));
+    }
+    if !name.to_ascii_lowercase().ends_with(".mp4") {
+        return Err(VediaError::new("invalid_name", "导出文件必须以 .mp4 结尾"));
+    }
+    Ok(name.to_string())
+}
+
+fn inside(root: &FsPath, file: &FsPath) -> bool {
+    let root_can = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    match file.canonicalize() {
+        Ok(file) => file.starts_with(&root_can),
+        Err(_) => file.starts_with(root) || file.starts_with(&root_can),
+    }
+}
+
+async fn serve_path(path: PathBuf, request: Request) -> Response {
+    if !path.is_file() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match ServeFile::new(path).oneshot(request).await {
+        Ok(response) => response.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}

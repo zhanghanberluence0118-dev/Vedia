@@ -1,0 +1,665 @@
+use crate::error::VediaError;
+use crate::model::{
+    asset_duration_us, Asset, AssetKind, AudioMode, Clip, DurationStatus, Episode, Project, Shot,
+    SlotName, TrackKind,
+};
+use crate::timeutil::{self, format_secs};
+
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct ShotTiming {
+    pub duration_us: i64,
+    pub picture_us: Option<i64>,
+    pub voice_us: Option<i64>,
+    pub status: DurationStatus,
+    pub warning: Option<String>,
+}
+
+pub fn shot_timing(project: &Project, shot: &Shot) -> ShotTiming {
+    let picture_us = current_span(project, shot, SlotName::Picture).filter(|_| {
+        current_asset(project, shot, SlotName::Picture).is_some_and(|a| a.kind == AssetKind::Video)
+    });
+    let voice_us = current_span(project, shot, SlotName::Voice);
+    let one = timeutil::frame_duration_us(&project.settings.fps).max(1);
+    let (status, warning) = match (picture_us, voice_us) {
+        (Some(picture), Some(voice)) if (picture - voice).abs() > one => {
+            let action = if shot.duration_locked {
+                "时长已锁定，装配会使用手动时长，不会改已有版本。"
+            } else if picture < voice {
+                "未锁定时，装配按配音时长，画面停在最后一帧，不改源文件。"
+            } else {
+                "未锁定时，装配按配音时长截取时间线上的画面，不改源文件。"
+            };
+            (
+                DurationStatus::NeedsConfirm,
+                Some(format!(
+                    "画面 {} 秒，配音 {} 秒，时长不一致。{action}",
+                    format_secs(picture),
+                    format_secs(voice)
+                )),
+            )
+        }
+        _ => (DurationStatus::Ok, None),
+    };
+    let duration = if shot.duration_locked {
+        shot.manual_duration_us.unwrap_or(3_000_000).max(one)
+    } else if let Some(voice) = voice_us {
+        voice.max(one)
+    } else if let Some(picture) = current_span(project, shot, SlotName::Picture) {
+        picture.max(one)
+    } else {
+        shot.manual_duration_us.unwrap_or(3_000_000).max(one)
+    };
+    ShotTiming {
+        duration_us: duration,
+        picture_us,
+        voice_us,
+        status,
+        warning,
+    }
+}
+
+pub fn sync_shot_flags(project: &mut Project, shot_id: &str) -> Result<(), VediaError> {
+    let cloned = project.shot(shot_id)?.clone();
+    let timing = shot_timing(project, &cloned);
+    let shot = project.shot_mut(shot_id)?;
+    shot.duration_status = timing.status;
+    shot.duration_warning = timing.warning;
+    Ok(())
+}
+
+pub fn all_timings(project: &Project) -> std::collections::HashMap<String, ShotTiming> {
+    let mut map = std::collections::HashMap::new();
+    for episode in &project.episodes {
+        for scene in &episode.scenes {
+            for shot in &scene.shots {
+                map.insert(shot.id.clone(), shot_timing(project, shot));
+            }
+        }
+    }
+    map
+}
+
+fn current_asset<'a>(project: &'a Project, shot: &Shot, slot: SlotName) -> Option<&'a Asset> {
+    let version = shot.slot(slot).current()?;
+    project.assets.iter().find(|a| a.id == version.asset_id)
+}
+
+fn current_span(project: &Project, shot: &Shot, slot: SlotName) -> Option<i64> {
+    let version = shot.slot(slot).current()?;
+    let asset = project.assets.iter().find(|a| a.id == version.asset_id)?;
+    let inn = version.source_in_us.max(0);
+    let out = if let Some(out) = version.source_out_us {
+        out
+    } else if let Some(dur) = asset_duration_us(asset) {
+        dur
+    } else {
+        return None;
+    };
+    if out <= inn {
+        None
+    } else {
+        Some(out - inn)
+    }
+}
+
+pub fn check_source_range(asset: &Asset, inn: i64, out: i64) -> Result<(), VediaError> {
+    if inn < 0 || out <= inn {
+        return Err(VediaError::new(
+            "invalid_trim",
+            "出点必须大于入点，入点不能小于 0。时间线没有被修改。",
+        ));
+    }
+    if asset.kind == AssetKind::Image {
+        if out - inn > 30 * 60 * 1_000_000 {
+            return Err(VediaError::new("invalid_trim", "图片镜头最长 30 分钟。"));
+        }
+        return Ok(());
+    }
+    if let Some(dur) = asset_duration_us(asset) {
+        if out > dur + 2_000 {
+            return Err(VediaError::new(
+                "invalid_trim",
+                format!(
+                    "出点超出素材时长（素材 {} 秒）。时间线没有被修改。",
+                    format_secs(dur)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct PlaceRequest {
+    pub asset_id: String,
+    pub track: TrackKind,
+    pub timeline_start_us: Option<i64>,
+    pub source_in_us: Option<i64>,
+    pub source_out_us: Option<i64>,
+}
+
+pub fn place_clip(project: &mut Project, request: PlaceRequest) -> Result<String, VediaError> {
+    let asset = project.asset(&request.asset_id)?.clone();
+    if asset.kind == AssetKind::Subtitle {
+        return Err(VediaError::new(
+            "wrong_kind",
+            "字幕文件会进入当前集的字幕轨，不能放到画面或声音轨道上。",
+        ));
+    }
+    if request.track == TrackKind::Picture
+        && !matches!(asset.kind, AssetKind::Video | AssetKind::Image)
+    {
+        return Err(VediaError::new("wrong_kind", "画面轨只接受视频或图片。"));
+    }
+    if request.track.is_audio() && !asset.probe.as_ref().is_some_and(|p| p.has_audio) {
+        return Err(VediaError::new(
+            "wrong_kind",
+            "这条素材没有音轨，不能放到声音轨道。",
+        ));
+    }
+    let source_in = request.source_in_us.unwrap_or(0);
+    let source_out = request.source_out_us.unwrap_or_else(|| {
+        if asset.kind == AssetKind::Image {
+            source_in + 3_000_000
+        } else {
+            asset_duration_us(&asset).unwrap_or(source_in + 3_000_000)
+        }
+    });
+    check_source_range(&asset, source_in, source_out)?;
+    let duration = source_out - source_in;
+    let clip_id = timeutil::new_id();
+    let has_audio = asset.probe.as_ref().is_some_and(|p| p.has_audio);
+    let index = project.active_index()?;
+    {
+        let episode = &mut project.episodes[index];
+        let track = episode.track_mut(request.track)?;
+        if track.locked {
+            return Err(VediaError::new("locked", "这条轨道已锁定。"));
+        }
+        let mut start = request.timeline_start_us.unwrap_or(0).max(0);
+        if request.track == TrackKind::Picture {
+            start = track
+                .clips
+                .iter()
+                .map(|c| c.timeline_start_us + c.timeline_duration_us)
+                .max()
+                .unwrap_or(0);
+        }
+        let clip = Clip {
+            id: clip_id.clone(),
+            asset_id: Some(asset.id.clone()),
+            shot_id: None,
+            version_id: None,
+            sync_picture_clip_id: None,
+            source_in_us: source_in,
+            source_out_us: source_out,
+            timeline_start_us: start,
+            timeline_duration_us: duration,
+            hold_last_frame: false,
+            enabled: true,
+            label: asset.original_name,
+            generated: None,
+        };
+        if request.track != TrackKind::Picture {
+            ensure_no_overlap(&track.clips, &clip, None)?;
+        }
+        track.clips.push(clip);
+    }
+    if request.track == TrackKind::Picture {
+        let episode = &mut project.episodes[index];
+        ripple_picture(episode);
+        if has_audio {
+            attach_linked_original(episode, &clip_id)?;
+        }
+    }
+    Ok(clip_id)
+}
+
+fn attach_linked_original(episode: &mut Episode, picture_id: &str) -> Result<(), VediaError> {
+    let picture = episode
+        .track(TrackKind::Picture)?
+        .clips
+        .iter()
+        .find(|c| c.id == picture_id)
+        .cloned()
+        .ok_or_else(|| VediaError::new("not_found", "画面片段不存在"))?;
+    let Some(asset_id) = picture.asset_id.clone() else {
+        return Ok(());
+    };
+    let audio = Clip {
+        id: timeutil::new_id(),
+        asset_id: Some(asset_id),
+        shot_id: picture.shot_id.clone(),
+        version_id: picture.version_id.clone(),
+        sync_picture_clip_id: Some(picture.id.clone()),
+        source_in_us: picture.source_in_us,
+        source_out_us: picture.source_out_us,
+        timeline_start_us: picture.timeline_start_us,
+        timeline_duration_us: picture.source_out_us - picture.source_in_us,
+        hold_last_frame: false,
+        enabled: true,
+        label: picture.label.clone(),
+        generated: None,
+    };
+    let track = episode.track_mut(TrackKind::Original)?;
+    if track.locked {
+        return Ok(());
+    }
+    if ensure_no_overlap(&track.clips, &audio, None).is_err() {
+        return Ok(());
+    }
+    track.clips.push(audio);
+    Ok(())
+}
+
+pub fn patch_clip(
+    project: &mut Project,
+    clip_id: &str,
+    source_in_us: Option<i64>,
+    source_out_us: Option<i64>,
+    timeline_start_us: Option<i64>,
+) -> Result<(), VediaError> {
+    let index = project.active_index()?;
+    let (kind, clip_index, asset_id, current_in, current_out, locked) = {
+        let episode = &project.episodes[index];
+        let (kind, clip_index) = find_clip(episode, clip_id)?;
+        let clip = &episode.track(kind)?.clips[clip_index];
+        (
+            kind,
+            clip_index,
+            clip.asset_id.clone(),
+            clip.source_in_us,
+            clip.source_out_us,
+            episode.track(kind)?.locked,
+        )
+    };
+    if locked {
+        return Err(VediaError::new("locked", "这条轨道已锁定。"));
+    }
+    let inn = source_in_us.unwrap_or(current_in);
+    let out = source_out_us.unwrap_or(current_out);
+    let Some(asset_id) = asset_id else {
+        return Err(VediaError::new("invalid_trim", "黑场没有入出点可改"));
+    };
+    let asset = project.asset(&asset_id)?.clone();
+    check_source_range(&asset, inn, out)?;
+    let episode = &mut project.episodes[index];
+    if kind == TrackKind::Picture {
+        let clip = &mut episode.track_mut(kind)?.clips[clip_index];
+        clip.source_in_us = inn;
+        clip.source_out_us = out;
+        clip.timeline_duration_us = out - inn;
+        clip.hold_last_frame = false;
+        ripple_picture(episode);
+        resync_linked(episode)?;
+    } else {
+        let mut updated = episode.track(kind)?.clips[clip_index].clone();
+        updated.source_in_us = inn;
+        updated.source_out_us = out;
+        updated.timeline_duration_us = out - inn;
+        updated.hold_last_frame = false;
+        if let Some(start) = timeline_start_us {
+            updated.timeline_start_us = start.max(0);
+            updated.sync_picture_clip_id = None;
+        }
+        let others = episode.track(kind)?.clips.clone();
+        ensure_no_overlap(&others, &updated, Some(&updated.id))?;
+        episode.track_mut(kind)?.clips[clip_index] = updated;
+    }
+    Ok(())
+}
+
+pub fn delete_clip(project: &mut Project, clip_id: &str) -> Result<(), VediaError> {
+    let index = project.active_index()?;
+    let episode = &mut project.episodes[index];
+    let (kind, _) = find_clip(episode, clip_id)?;
+    if episode.track(kind)?.locked {
+        return Err(VediaError::new("locked", "这条轨道已锁定。"));
+    }
+    if kind == TrackKind::Picture {
+        for track in &mut episode.tracks {
+            track
+                .clips
+                .retain(|c| c.id != clip_id && c.sync_picture_clip_id.as_deref() != Some(clip_id));
+        }
+        ripple_picture(episode);
+        resync_linked(episode)?;
+    } else {
+        episode.track_mut(kind)?.clips.retain(|c| c.id != clip_id);
+    }
+    Ok(())
+}
+
+pub fn set_track_muted(
+    project: &mut Project,
+    kind: TrackKind,
+    muted: bool,
+) -> Result<(), VediaError> {
+    let index = project.active_index()?;
+    project.episodes[index].track_mut(kind)?.muted = muted;
+    Ok(())
+}
+
+pub fn assemble_active(project: &mut Project) -> Result<(), VediaError> {
+    let index = project.active_index()?;
+    let shots: Vec<Shot> = project.episodes[index]
+        .scenes
+        .iter()
+        .flat_map(|scene| scene.shots.clone())
+        .collect();
+    let mut picture_clips = Vec::new();
+    let mut voice_clips = Vec::new();
+    let mut original_clips = Vec::new();
+    let mut cursor = 0i64;
+    for shot in &shots {
+        let timing = shot_timing(project, shot);
+        let picture_version = shot.slots.picture.current().cloned();
+        let picture_clip_id = timeutil::new_id();
+        if let Some(version) = picture_version {
+            let asset = project.asset(&version.asset_id)?.clone();
+            if matches!(asset.kind, AssetKind::Video | AssetKind::Image) {
+                let built = build_picture_clip(
+                    &asset,
+                    &version,
+                    &shot.id,
+                    &picture_clip_id,
+                    &shot.title,
+                    cursor,
+                    timing.duration_us,
+                )?;
+                picture_clips.push(built);
+            } else {
+                picture_clips.push(black_clip(
+                    &picture_clip_id,
+                    &shot.id,
+                    &shot.title,
+                    cursor,
+                    timing.duration_us,
+                ));
+            }
+        } else {
+            picture_clips.push(black_clip(
+                &picture_clip_id,
+                &shot.id,
+                &shot.title,
+                cursor,
+                timing.duration_us,
+            ));
+        }
+        let picture = picture_clips.last().cloned();
+        if matches!(shot.audio_mode, AudioMode::Narration | AudioMode::Mixed) {
+            if let Some(version) = shot.slots.voice.current() {
+                if let Ok(asset) = project.asset(&version.asset_id) {
+                    if asset.probe.as_ref().is_some_and(|p| p.has_audio) {
+                        let span =
+                            version_bounds(asset, version.source_in_us, version.source_out_us);
+                        if let Some((inn, out)) = span {
+                            let use_out = inn + (out - inn).min(timing.duration_us);
+                            voice_clips.push(audio_clip(
+                                asset,
+                                Some(shot.id.clone()),
+                                Some(version.id.clone()),
+                                None,
+                                inn,
+                                use_out,
+                                cursor,
+                                &format!("{} 配音", shot.title),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if matches!(shot.audio_mode, AudioMode::Original | AudioMode::Mixed) {
+            if let Some(version) = shot.slots.original.current().cloned() {
+                if let Ok(asset) = project.asset(&version.asset_id) {
+                    if let Some((inn, out)) =
+                        version_bounds(asset, version.source_in_us, version.source_out_us)
+                    {
+                        let use_out = inn + (out - inn).min(timing.duration_us);
+                        original_clips.push(audio_clip(
+                            asset,
+                            Some(shot.id.clone()),
+                            Some(version.id.clone()),
+                            Some(picture_clip_id.clone()),
+                            inn,
+                            use_out,
+                            cursor,
+                            &format!("{} 原声", shot.title),
+                        ));
+                    }
+                }
+            } else if let Some(picture) = picture.as_ref() {
+                if let Some(asset_id) = &picture.asset_id {
+                    if let Ok(asset) = project.asset(asset_id) {
+                        if asset.probe.as_ref().is_some_and(|p| p.has_audio) {
+                            original_clips.push(audio_clip(
+                                asset,
+                                Some(shot.id.clone()),
+                                picture.version_id.clone(),
+                                Some(picture.id.clone()),
+                                picture.source_in_us,
+                                picture.source_out_us,
+                                cursor,
+                                &format!("{} 原声", shot.title),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        cursor += timing.duration_us;
+    }
+    {
+        let episode = &mut project.episodes[index];
+        episode.track_mut(TrackKind::Picture)?.clips = picture_clips;
+        episode.track_mut(TrackKind::Voice)?.clips = voice_clips;
+        episode.track_mut(TrackKind::Original)?.clips = original_clips;
+    }
+    let ids: Vec<String> = shots.iter().map(|s| s.id.clone()).collect();
+    for id in ids {
+        sync_shot_flags(project, &id)?;
+    }
+    Ok(())
+}
+
+fn build_picture_clip(
+    asset: &Asset,
+    version: &crate::model::AssetVersion,
+    shot_id: &str,
+    clip_id: &str,
+    title: &str,
+    start: i64,
+    shot_duration: i64,
+) -> Result<Clip, VediaError> {
+    let inn = version.source_in_us.max(0);
+    if asset.kind == AssetKind::Image {
+        let _ = inn;
+        return Ok(Clip {
+            id: clip_id.to_string(),
+            asset_id: Some(asset.id.clone()),
+            shot_id: Some(shot_id.to_string()),
+            version_id: Some(version.id.clone()),
+            sync_picture_clip_id: None,
+            source_in_us: 0,
+            source_out_us: shot_duration,
+            timeline_start_us: start,
+            timeline_duration_us: shot_duration,
+            hold_last_frame: false,
+            enabled: true,
+            label: title.to_string(),
+            generated: None,
+        });
+    }
+    let media_out = version
+        .source_out_us
+        .or(asset_duration_us(asset))
+        .unwrap_or(inn);
+    let available = (media_out - inn).max(0);
+    if available <= 0 {
+        return Ok(black_clip(clip_id, shot_id, title, start, shot_duration));
+    }
+    let (out, timeline, hold) = if available + 1_000 < shot_duration {
+        (inn + available, shot_duration, true)
+    } else if available > shot_duration {
+        (inn + shot_duration, shot_duration, false)
+    } else {
+        (inn + available, available, false)
+    };
+    Ok(Clip {
+        id: clip_id.to_string(),
+        asset_id: Some(asset.id.clone()),
+        shot_id: Some(shot_id.to_string()),
+        version_id: Some(version.id.clone()),
+        sync_picture_clip_id: None,
+        source_in_us: inn,
+        source_out_us: out,
+        timeline_start_us: start,
+        timeline_duration_us: timeline,
+        hold_last_frame: hold,
+        enabled: true,
+        label: title.to_string(),
+        generated: None,
+    })
+}
+
+fn black_clip(id: &str, shot_id: &str, title: &str, start: i64, duration: i64) -> Clip {
+    Clip {
+        id: id.to_string(),
+        asset_id: None,
+        shot_id: Some(shot_id.to_string()),
+        version_id: None,
+        sync_picture_clip_id: None,
+        source_in_us: 0,
+        source_out_us: duration,
+        timeline_start_us: start,
+        timeline_duration_us: duration,
+        hold_last_frame: false,
+        enabled: true,
+        label: format!("{title}（无画面）"),
+        generated: Some("black".into()),
+    }
+}
+
+fn version_bounds(asset: &Asset, inn: i64, out: Option<i64>) -> Option<(i64, i64)> {
+    let out = out.or(asset_duration_us(asset))?;
+    if out <= inn {
+        None
+    } else {
+        Some((inn, out))
+    }
+}
+
+fn audio_clip(
+    asset: &Asset,
+    shot_id: Option<String>,
+    version_id: Option<String>,
+    sync_picture_clip_id: Option<String>,
+    inn: i64,
+    out: i64,
+    start: i64,
+    label: &str,
+) -> Clip {
+    Clip {
+        id: timeutil::new_id(),
+        asset_id: Some(asset.id.clone()),
+        shot_id,
+        version_id,
+        sync_picture_clip_id,
+        source_in_us: inn,
+        source_out_us: out,
+        timeline_start_us: start,
+        timeline_duration_us: out - inn,
+        hold_last_frame: false,
+        enabled: true,
+        label: label.to_string(),
+        generated: None,
+    }
+}
+
+fn find_clip(episode: &Episode, clip_id: &str) -> Result<(TrackKind, usize), VediaError> {
+    for track in &episode.tracks {
+        if let Some(index) = track.clips.iter().position(|c| c.id == clip_id) {
+            return Ok((track.kind, index));
+        }
+    }
+    Err(VediaError::new("not_found", "片段不存在"))
+}
+
+pub fn ripple_picture(episode: &mut Episode) {
+    let track = episode.track_mut(TrackKind::Picture).ok();
+    let Some(track) = track else { return };
+    track
+        .clips
+        .sort_by_key(|c| (c.timeline_start_us, c.id.clone()));
+    let mut cursor = 0i64;
+    for clip in &mut track.clips {
+        clip.timeline_start_us = cursor;
+        cursor += clip.timeline_duration_us;
+    }
+}
+
+pub fn resync_linked(episode: &mut Episode) -> Result<(), VediaError> {
+    let pictures: Vec<Clip> = episode.track(TrackKind::Picture)?.clips.clone();
+    for kind in [
+        TrackKind::Voice,
+        TrackKind::Original,
+        TrackKind::SoundEffect,
+        TrackKind::Music,
+    ] {
+        let clips = &mut episode.track_mut(kind)?.clips;
+        for clip in clips.iter_mut() {
+            let Some(picture_id) = clip.sync_picture_clip_id.clone() else {
+                continue;
+            };
+            if let Some(picture) = pictures.iter().find(|p| p.id == picture_id) {
+                clip.timeline_start_us = picture.timeline_start_us;
+                clip.source_in_us = picture.source_in_us;
+                clip.source_out_us = picture.source_out_us;
+                clip.timeline_duration_us = picture.source_out_us - picture.source_in_us;
+                clip.hold_last_frame = false;
+            }
+        }
+        let snapshot = clips.clone();
+        for clip in &snapshot {
+            ensure_no_overlap(&snapshot, clip, Some(&clip.id))?;
+        }
+    }
+    Ok(())
+}
+
+fn ensure_no_overlap(
+    existing: &[Clip],
+    candidate: &Clip,
+    ignore_id: Option<&str>,
+) -> Result<(), VediaError> {
+    let start = candidate.timeline_start_us;
+    let end = start + candidate.timeline_duration_us;
+    for other in existing {
+        if Some(other.id.as_str()) == ignore_id {
+            continue;
+        }
+        let other_end = other.timeline_start_us + other.timeline_duration_us;
+        let overlaps = start < other_end - 1_000 && other.timeline_start_us < end - 1_000;
+        if overlaps {
+            return Err(VediaError::new(
+                "overlap",
+                "这条轨道上的片段重叠了。配音、原声、音效和音乐在第一阶段不能叠在同一轨上。",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn picture_timeline_end(episode: &Episode) -> i64 {
+    episode
+        .track(TrackKind::Picture)
+        .map(|t| {
+            t.clips
+                .iter()
+                .map(|c| c.timeline_start_us + c.timeline_duration_us)
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+}

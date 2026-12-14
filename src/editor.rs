@@ -1,0 +1,747 @@
+use crate::error::VediaError;
+use crate::export::{self, ExportReport, ExportRuntime};
+use crate::ingest::{self, PreparedImport};
+use crate::model::{
+    apply_aspect, apply_fps, new_episode, new_scene, new_shot, parse_project_json,
+    validate_project, AssetKind, AudioMode, Project, Shot, SlotName, SubtitleCue, TrackKind,
+    SCHEMA_VERSION,
+};
+use crate::source::AssetSource;
+use crate::subtitles::to_srt;
+use crate::timeline::{self, PlaceRequest};
+use crate::timeutil::{self, now_iso, TIMEBASE};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const UNDO_LIMIT: usize = 50;
+
+pub struct Editor {
+    pub project: Project,
+    pub dir: PathBuf,
+    undo: Vec<String>,
+    redo: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportReport {
+    pub asset_id: String,
+    pub reused: bool,
+    pub cues_added: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ShotPatch {
+    pub title: Option<String>,
+    pub picture_description: Option<String>,
+    pub dialogue_text: Option<String>,
+    pub audio_mode: Option<AudioMode>,
+    pub duration_locked: Option<bool>,
+    pub manual_duration_us: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MockRequest {
+    pub kind: AssetKind,
+    pub color: String,
+    pub duration_us: i64,
+    pub with_audio: bool,
+    pub label: String,
+}
+
+impl Editor {
+    pub fn create(parent: &Path, name: &str, aspect: &str, fps: &str) -> Result<Self, VediaError> {
+        let name = name.trim();
+        if name.is_empty() || name.len() > 80 {
+            return Err(VediaError::new(
+                "invalid_name",
+                "项目名称不能为空，且不超过 80 个字符",
+            ));
+        }
+        fs::create_dir_all(parent).map_err(|err| VediaError::io("创建项目目录", err))?;
+        let id = timeutil::new_id();
+        let mut folder = sanitize_folder(name);
+        let mut dest = parent.join(&folder);
+        if dest.exists() {
+            folder = format!("{folder}-{}", &id[..8]);
+            dest = parent.join(folder);
+        }
+        fs::create_dir_all(&dest).map_err(|err| VediaError::io("创建项目目录", err))?;
+        for sub in [
+            "media",
+            "cache/thumbs",
+            "cache/waves",
+            "cache/proxies",
+            "cache/frames",
+            "export",
+        ] {
+            fs::create_dir_all(dest.join(sub))
+                .map_err(|err| VediaError::io("创建项目目录", err))?;
+        }
+        let mut settings = crate::model::ProjectSettings {
+            width: 1080,
+            height: 1920,
+            aspect: "9:16".into(),
+            fps: "25/1".into(),
+            audio_sample_rate: 48000,
+            audio_channels: 2,
+        };
+        apply_aspect(&mut settings, aspect)?;
+        apply_fps(&mut settings, fps)?;
+        let episode = new_episode(1, "第 1 集");
+        let active = episode.id.clone();
+        let now = now_iso();
+        let project = Project {
+            schema_version: SCHEMA_VERSION,
+            id,
+            name: name.to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+            timebase: TIMEBASE.to_string(),
+            settings,
+            assets: Vec::new(),
+            episodes: vec![episode],
+            active_episode_id: Some(active),
+        };
+        validate_project(&project)?;
+        let editor = Editor {
+            project,
+            dir: dest,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        };
+        editor.save_file()?;
+        Ok(editor)
+    }
+
+    pub fn open(path: &Path) -> Result<Self, VediaError> {
+        let (dir, file) = if path.file_name().and_then(|name| name.to_str()) == Some("project.json")
+        {
+            let dir = path
+                .parent()
+                .ok_or_else(|| VediaError::new("not_found", "项目路径无效"))?
+                .to_path_buf();
+            (dir, path.to_path_buf())
+        } else {
+            (path.to_path_buf(), path.join("project.json"))
+        };
+        let text = fs::read_to_string(&file).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                VediaError::new("not_found", format!("找不到项目文件 {}", file.display()))
+            } else {
+                VediaError::io("读取项目", err)
+            }
+        })?;
+        let project = parse_project_json(&text)?;
+        Ok(Editor {
+            project,
+            dir,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        })
+    }
+
+    pub fn save_file(&self) -> Result<(), VediaError> {
+        let text = serde_json::to_string_pretty(&self.project)
+            .map_err(|err| VediaError::new("invalid_project", format!("无法序列化项目：{err}")))?;
+        let path = self.dir.join("project.json");
+        fs::write(&path, text + "\n").map_err(|err| VediaError::io("保存项目", err))?;
+        Ok(())
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) -> Result<(), VediaError> {
+        let snap = self
+            .undo
+            .pop()
+            .ok_or_else(|| VediaError::new("no_undo", "没有可撤销的操作"))?;
+        let current = serde_json::to_string(&self.project)
+            .map_err(|err| VediaError::new("invalid_project", err.to_string()))?;
+        self.project = parse_project_json(&snap)?;
+        self.redo.push(current);
+        self.save_file()?;
+        Ok(())
+    }
+
+    pub fn redo(&mut self) -> Result<(), VediaError> {
+        let snap = self
+            .redo
+            .pop()
+            .ok_or_else(|| VediaError::new("no_redo", "没有可重做的操作"))?;
+        let current = serde_json::to_string(&self.project)
+            .map_err(|err| VediaError::new("invalid_project", err.to_string()))?;
+        self.project = parse_project_json(&snap)?;
+        self.undo.push(current);
+        if self.undo.len() > UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.save_file()?;
+        Ok(())
+    }
+
+    fn mutate<T>(
+        &mut self,
+        f: impl FnOnce(&mut Project) -> Result<T, VediaError>,
+    ) -> Result<T, VediaError> {
+        let backup = self.project.clone();
+        let snap = serde_json::to_string(&backup)
+            .map_err(|err| VediaError::new("invalid_project", err.to_string()))?;
+        match f(&mut self.project) {
+            Ok(value) => {
+                if let Err(err) = validate_project(&self.project) {
+                    self.project = backup;
+                    return Err(err);
+                }
+                self.project.updated_at = now_iso();
+                self.undo.push(snap);
+                if self.undo.len() > UNDO_LIMIT {
+                    self.undo.remove(0);
+                }
+                self.redo.clear();
+                if let Err(err) = self.save_file() {
+                    self.project = backup;
+                    self.undo.pop();
+                    return Err(err);
+                }
+                Ok(value)
+            }
+            Err(err) => {
+                self.project = backup;
+                Err(err)
+            }
+        }
+    }
+
+    pub fn import_path(
+        &mut self,
+        path: &Path,
+        source: AssetSource,
+    ) -> Result<ImportReport, VediaError> {
+        let fps = self.project.settings.fps.clone();
+        let prepared = ingest::prepare(&self.dir, &self.project, path, source, &fps)?;
+        self.commit_import(prepared)
+    }
+
+    fn commit_import(&mut self, prepared: PreparedImport) -> Result<ImportReport, VediaError> {
+        if prepared.reused && prepared.cues.is_empty() {
+            return Ok(ImportReport {
+                asset_id: prepared.asset.id,
+                reused: true,
+                cues_added: 0,
+                message: "已有相同内容，复用项目内副本。没有重复复制文件。".into(),
+            });
+        }
+        let cues_added = prepared.cues.len();
+        let asset_id = prepared.asset.id.clone();
+        let reused = prepared.reused;
+        let cues = prepared.cues.clone();
+        let asset = prepared.asset.clone();
+        self.mutate(|project| {
+            if !reused {
+                project.assets.push(asset.clone());
+            }
+            if !cues.is_empty() {
+                let index = project.active_index()?;
+                project.episodes[index].subtitles.extend(cues.clone());
+            }
+            Ok(())
+        })?;
+        let message = if reused {
+            format!("已复用项目内副本，并向当前集字幕轨写入 {cues_added} 条。")
+        } else if cues_added > 0 {
+            format!("字幕已复制进项目，并写入当前集字幕轨 {cues_added} 条。字幕不进入镜头槽位。")
+        } else {
+            "已复制进项目素材库。导入和放到时间线是分开的两步。".into()
+        };
+        Ok(ImportReport {
+            asset_id,
+            reused,
+            cues_added,
+            message,
+        })
+    }
+
+    pub fn import_mock(&mut self, request: MockRequest) -> Result<ImportReport, VediaError> {
+        let ext = ingest::mock_extension(request.kind);
+        let label = if request.label.trim().is_empty() {
+            "mock".to_string()
+        } else {
+            request.label.trim().to_string()
+        };
+        let tmp = std::env::temp_dir().join(format!("vedia-mock-{}.{}", timeutil::new_id(), ext));
+        let width = self.project.settings.width;
+        let height = self.project.settings.height;
+        let fps = self.project.settings.fps.clone();
+        ingest::render_mock_file(
+            &tmp,
+            request.kind,
+            &request.color,
+            request.duration_us,
+            request.with_audio,
+            width,
+            height,
+            &fps,
+        )?;
+        let renamed = tmp.with_file_name(format!("{}-{label}.{ext}", timeutil::new_id()));
+        fs::rename(&tmp, &renamed).map_err(|err| VediaError::io("准备测试素材", err))?;
+        let result = self.import_path(&renamed, AssetSource::Mock);
+        let _ = fs::remove_file(&renamed);
+        let mut report = result?;
+        if !report.reused {
+            report.message = format!(
+                "已用本机 FFmpeg 生成测试素材并复制进项目。这不是外部生成平台。{}",
+                report.message
+            );
+        }
+        Ok(report)
+    }
+
+    pub fn set_active_episode(&mut self, episode_id: &str) -> Result<(), VediaError> {
+        self.mutate(|project| {
+            if !project
+                .episodes
+                .iter()
+                .any(|episode| episode.id == episode_id)
+            {
+                return Err(VediaError::new("not_found", "集不存在"));
+            }
+            project.active_episode_id = Some(episode_id.to_string());
+            Ok(())
+        })
+    }
+
+    pub fn add_episode(&mut self, title: &str) -> Result<String, VediaError> {
+        self.mutate(|project| {
+            let number = project.episodes.len() as u32 + 1;
+            let title = if title.trim().is_empty() {
+                format!("第 {number} 集")
+            } else {
+                title.trim().to_string()
+            };
+            let episode = new_episode(number, &title);
+            let id = episode.id.clone();
+            project.episodes.push(episode);
+            project.active_episode_id = Some(id.clone());
+            Ok(id)
+        })
+    }
+
+    pub fn rename_episode(&mut self, episode_id: &str, title: &str) -> Result<(), VediaError> {
+        self.mutate(|project| {
+            let episode = project
+                .episodes
+                .iter_mut()
+                .find(|episode| episode.id == episode_id)
+                .ok_or_else(|| VediaError::new("not_found", "集不存在"))?;
+            episode.title = title.trim().to_string();
+            Ok(())
+        })
+    }
+
+    pub fn add_scene(&mut self, episode_id: &str, description: &str) -> Result<String, VediaError> {
+        self.mutate(|project| {
+            let episode = project
+                .episodes
+                .iter_mut()
+                .find(|episode| episode.id == episode_id)
+                .ok_or_else(|| VediaError::new("not_found", "集不存在"))?;
+            let number = episode.scenes.len() as u32 + 1;
+            let description = if description.trim().is_empty() {
+                format!("第 {number} 场")
+            } else {
+                description.trim().to_string()
+            };
+            let scene = new_scene(number, &description);
+            let id = scene.id.clone();
+            episode.scenes.push(scene);
+            Ok(id)
+        })
+    }
+
+    pub fn rename_scene(&mut self, scene_id: &str, description: &str) -> Result<(), VediaError> {
+        self.mutate(|project| {
+            let (e, s) = project.scene_location(scene_id)?;
+            project.episodes[e].scenes[s].description = description.trim().to_string();
+            Ok(())
+        })
+    }
+
+    pub fn add_shot(&mut self, scene_id: &str, title: &str) -> Result<String, VediaError> {
+        self.mutate(|project| {
+            let (e, s) = project.scene_location(scene_id)?;
+            let number = project.episodes[e].scenes[s].shots.len() as u32 + 1;
+            let title = if title.trim().is_empty() {
+                format!("镜头 {number}")
+            } else {
+                title.trim().to_string()
+            };
+            let shot = new_shot(number, &title);
+            let id = shot.id.clone();
+            project.episodes[e].scenes[s].shots.push(shot);
+            Ok(id)
+        })
+    }
+
+    pub fn update_shot(&mut self, shot_id: &str, patch: ShotPatch) -> Result<(), VediaError> {
+        self.mutate(|project| {
+            if let Some(us) = patch.manual_duration_us {
+                if us <= 0 {
+                    return Err(VediaError::new("invalid_trim", "手动时长必须大于 0"));
+                }
+            }
+            let mut preset_manual = None;
+            if patch.duration_locked == Some(true) && patch.manual_duration_us.is_none() {
+                let shot = project.shot(shot_id)?.clone();
+                if shot.manual_duration_us.is_none() {
+                    let mut unlocked = shot;
+                    unlocked.duration_locked = false;
+                    preset_manual = Some(timeline::shot_timing(project, &unlocked).duration_us);
+                }
+            }
+            {
+                let shot = project.shot_mut(shot_id)?;
+                if let Some(title) = patch.title.clone() {
+                    shot.title = title.trim().to_string();
+                }
+                if let Some(text) = patch.picture_description.clone() {
+                    shot.picture_description = text;
+                }
+                if let Some(text) = patch.dialogue_text.clone() {
+                    shot.dialogue_text = text;
+                }
+                if let Some(mode) = patch.audio_mode {
+                    shot.audio_mode = mode;
+                }
+                if let Some(us) = patch.manual_duration_us {
+                    shot.manual_duration_us = Some(us);
+                    shot.duration_locked = true;
+                }
+                if let Some(locked) = patch.duration_locked {
+                    if locked {
+                        if let Some(us) = preset_manual {
+                            shot.manual_duration_us = Some(us);
+                        }
+                    }
+                    shot.duration_locked = locked;
+                }
+            }
+            timeline::sync_shot_flags(project, shot_id)?;
+            Ok(())
+        })
+    }
+
+    pub fn move_shot(&mut self, shot_id: &str, direction: i32) -> Result<(), VediaError> {
+        let (e, s, h) = self.project.shot_location(shot_id)?;
+        let len = self.project.episodes[e].scenes[s].shots.len();
+        let next = h as i32 + direction;
+        if next < 0 || next >= len as i32 {
+            return Ok(());
+        }
+        self.mutate(|project| {
+            let shots = &mut project.episodes[e].scenes[s].shots;
+            shots.swap(h, next as usize);
+            for (index, shot) in shots.iter_mut().enumerate() {
+                shot.number = index as u32 + 1;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn delete_shot(&mut self, shot_id: &str) -> Result<(), VediaError> {
+        self.mutate(|project| {
+            let (e, s, h) = project.shot_location(shot_id)?;
+            for track in &mut project.episodes[e].tracks {
+                track
+                    .clips
+                    .retain(|clip| clip.shot_id.as_deref() != Some(shot_id));
+            }
+            timeline::ripple_picture(&mut project.episodes[e]);
+            timeline::resync_linked(&mut project.episodes[e])?;
+            for cue in &mut project.episodes[e].subtitles {
+                if cue.shot_id.as_deref() == Some(shot_id) {
+                    cue.shot_id = None;
+                }
+            }
+            project.episodes[e].scenes[s].shots.remove(h);
+            for (index, shot) in project.episodes[e].scenes[s].shots.iter_mut().enumerate() {
+                shot.number = index as u32 + 1;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn add_version(
+        &mut self,
+        shot_id: &str,
+        slot: SlotName,
+        asset_id: &str,
+        source_in_us: Option<i64>,
+        source_out_us: Option<i64>,
+    ) -> Result<String, VediaError> {
+        self.mutate(|project| {
+            let asset = project.asset(asset_id)?.clone();
+            match slot {
+                SlotName::Picture if !matches!(asset.kind, AssetKind::Video | AssetKind::Image) => {
+                    return Err(VediaError::new("wrong_kind", "画面槽位只接受视频或图片"));
+                }
+                SlotName::Voice | SlotName::Original
+                    if !asset.probe.as_ref().is_some_and(|probe| probe.has_audio) =>
+                {
+                    return Err(VediaError::new(
+                        "wrong_kind",
+                        "这个素材没有音轨，不能作为配音或原声",
+                    ));
+                }
+                _ => {}
+            }
+            let inn = source_in_us.unwrap_or(0);
+            if let Some(out) = source_out_us {
+                timeline::check_source_range(&asset, inn, out)?;
+            }
+            let count = project.shot(shot_id)?.slot(slot).versions.len() + 1;
+            let id = timeutil::new_id();
+            let version = crate::model::AssetVersion {
+                id: id.clone(),
+                asset_id: asset_id.to_string(),
+                label: format!("v{count}"),
+                source_in_us: inn,
+                source_out_us,
+                created_at: now_iso(),
+                note: String::new(),
+            };
+            {
+                let shot = project.shot_mut(shot_id)?;
+                let slot = shot.slot_mut(slot);
+                slot.versions.push(version);
+                slot.current_version_id = Some(id.clone());
+            }
+            timeline::sync_shot_flags(project, shot_id)?;
+            Ok(id)
+        })
+    }
+
+    pub fn set_current_version(
+        &mut self,
+        shot_id: &str,
+        slot: SlotName,
+        version_id: &str,
+    ) -> Result<(), VediaError> {
+        self.mutate(|project| {
+            {
+                let shot = project.shot_mut(shot_id)?;
+                let slot = shot.slot_mut(slot);
+                if !slot.versions.iter().any(|version| version.id == version_id) {
+                    return Err(VediaError::new("not_found", "这个版本不在该槽位里"));
+                }
+                slot.current_version_id = Some(version_id.to_string());
+            }
+            timeline::sync_shot_flags(project, shot_id)?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_version(
+        &mut self,
+        shot_id: &str,
+        slot: SlotName,
+        version_id: &str,
+    ) -> Result<(), VediaError> {
+        self.mutate(|project| {
+            {
+                let shot = project.shot_mut(shot_id)?;
+                let slot = shot.slot_mut(slot);
+                let before = slot.versions.len();
+                slot.versions.retain(|version| version.id != version_id);
+                if slot.versions.len() == before {
+                    return Err(VediaError::new("not_found", "版本不存在"));
+                }
+                if slot.current_version_id.as_deref() == Some(version_id) {
+                    slot.current_version_id =
+                        slot.versions.last().map(|version| version.id.clone());
+                }
+            }
+            timeline::sync_shot_flags(project, shot_id)?;
+            Ok(())
+        })
+    }
+
+    pub fn place(&mut self, request: PlaceRequest) -> Result<String, VediaError> {
+        self.mutate(|project| timeline::place_clip(project, request))
+    }
+
+    pub fn update_clip(
+        &mut self,
+        clip_id: &str,
+        source_in_us: Option<i64>,
+        source_out_us: Option<i64>,
+        timeline_start_us: Option<i64>,
+    ) -> Result<(), VediaError> {
+        self.mutate(|project| {
+            timeline::patch_clip(
+                project,
+                clip_id,
+                source_in_us,
+                source_out_us,
+                timeline_start_us,
+            )
+        })
+    }
+
+    pub fn delete_clip(&mut self, clip_id: &str) -> Result<(), VediaError> {
+        self.mutate(|project| timeline::delete_clip(project, clip_id))
+    }
+
+    pub fn set_track_muted(&mut self, kind: TrackKind, muted: bool) -> Result<(), VediaError> {
+        self.mutate(|project| timeline::set_track_muted(project, kind, muted))
+    }
+
+    pub fn assemble(&mut self) -> Result<(), VediaError> {
+        self.mutate(timeline::assemble_active)
+    }
+
+    pub fn add_cue(
+        &mut self,
+        start_us: i64,
+        end_us: i64,
+        text: &str,
+        shot_id: Option<String>,
+    ) -> Result<String, VediaError> {
+        if end_us <= start_us {
+            return Err(VediaError::new(
+                "invalid_trim",
+                "字幕结束时间必须晚于开始时间",
+            ));
+        }
+        if text.trim().is_empty() {
+            return Err(VediaError::new("invalid_subtitle", "字幕文本不能为空"));
+        }
+        self.mutate(|project| {
+            let cue = SubtitleCue {
+                id: timeutil::new_id(),
+                start_us,
+                end_us,
+                text: text.trim().to_string(),
+                shot_id,
+            };
+            let id = cue.id.clone();
+            let index = project.active_index()?;
+            project.episodes[index].subtitles.push(cue);
+            Ok(id)
+        })
+    }
+
+    pub fn update_cue(
+        &mut self,
+        cue_id: &str,
+        start_us: Option<i64>,
+        end_us: Option<i64>,
+        text: Option<String>,
+    ) -> Result<(), VediaError> {
+        self.mutate(|project| {
+            let index = project.active_index()?;
+            let cue = project.episodes[index]
+                .subtitles
+                .iter_mut()
+                .find(|cue| cue.id == cue_id)
+                .ok_or_else(|| VediaError::new("not_found", "字幕不存在"))?;
+            if let Some(start) = start_us {
+                cue.start_us = start;
+            }
+            if let Some(end) = end_us {
+                cue.end_us = end;
+            }
+            if let Some(text) = text {
+                if text.trim().is_empty() {
+                    return Err(VediaError::new("invalid_subtitle", "字幕文本不能为空"));
+                }
+                cue.text = text.trim().to_string();
+            }
+            if cue.end_us <= cue.start_us {
+                return Err(VediaError::new(
+                    "invalid_trim",
+                    "字幕结束时间必须晚于开始时间",
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn delete_cue(&mut self, cue_id: &str) -> Result<(), VediaError> {
+        self.mutate(|project| {
+            let index = project.active_index()?;
+            let before = project.episodes[index].subtitles.len();
+            project.episodes[index]
+                .subtitles
+                .retain(|cue| cue.id != cue_id);
+            if project.episodes[index].subtitles.len() == before {
+                return Err(VediaError::new("not_found", "字幕不存在"));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn export_srt(&self) -> Result<String, VediaError> {
+        let index = self.project.active_index()?;
+        Ok(to_srt(&self.project.episodes[index].subtitles))
+    }
+
+    pub fn update_settings(
+        &mut self,
+        aspect: Option<&str>,
+        fps: Option<&str>,
+    ) -> Result<(), VediaError> {
+        self.mutate(|project| {
+            if let Some(aspect) = aspect {
+                apply_aspect(&mut project.settings, aspect)?;
+            }
+            if let Some(fps) = fps {
+                apply_fps(&mut project.settings, fps)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn export_video(
+        &self,
+        output: &Path,
+        runtime: Option<&ExportRuntime>,
+    ) -> Result<ExportReport, VediaError> {
+        export::export_project(&self.project, &self.dir, output, runtime)
+    }
+
+    pub fn active_episode_id(&self) -> Option<&str> {
+        self.project.active_episode_id.as_deref()
+    }
+
+    pub fn shots(&self) -> Vec<&Shot> {
+        self.project
+            .episodes
+            .iter()
+            .flat_map(|episode| episode.scenes.iter().flat_map(|scene| scene.shots.iter()))
+            .collect()
+    }
+}
+
+fn sanitize_folder(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|ch| match ch {
+            '/' | '\\' | '\0' | ':' => '-',
+            _ => ch,
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').trim();
+    if cleaned.is_empty() {
+        "vedia-project".to_string()
+    } else {
+        cleaned.chars().take(80).collect()
+    }
+}

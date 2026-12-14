@@ -1,0 +1,21 @@
+[package]
+name = "vedia"
+version = "0.1.0"
+edition = "2021"
+description = "Local editor skeleton for AI short-drama production"
+publish = false
+license = "LicenseRef-unset"
+
+[dependencies]
+axum = { version = "0.7.9", features = ["multipart"] }
+chrono = { version = "0.4.39", default-features = false, features = ["clock", "std", "serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tokio = { version = "1.42", features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6.2", features = ["fs", "limit"] }
+uuid = { version = "1.11", features = ["v4", "serde"] }
+
+[dev-dependencies]
+http-body-util = "0.1"

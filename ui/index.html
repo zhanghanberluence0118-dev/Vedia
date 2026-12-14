@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vedia</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="toolbar">
+    <div class="brand">Vedia</div>
+    <div id="project-title" class="project-title">未打开项目</div>
+    <button type="button" data-action="undo" disabled>撤销</button>
+    <button type="button" data-action="redo" disabled>重做</button>
+    <button type="button" data-action="save" disabled>保存</button>
+    <button type="button" data-action="assemble" disabled>按镜头装配</button>
+    <button type="button" data-action="export" disabled>导出 MP4</button>
+    <button type="button" data-action="cancel-export" hidden>取消导出</button>
+    <a id="export-link" hidden>下载成片</a>
+    <a id="srt-link" href="/api/subtitles.srt" hidden>导出 SRT</a>
+    <label class="zoom">时间线
+      <input id="zoom" type="range" min="40" max="160" value="70">
+    </label>
+    <span id="timecode">00:00:00.000</span>
+    <button type="button" id="play-button" data-action="play" disabled>播放</button>
+  </header>
+  <div id="banner" class="banner" hidden></div>
+  <div id="export-bar" class="export-bar" hidden>
+    <div id="export-fill"></div>
+    <span id="export-text"></span>
+  </div>
+  <section id="welcome">
+    <div class="welcome-card">
+      <h1>Vedia</h1>
+      <p>给 AI 短剧用的本地剪辑。这一阶段只处理项目文件夹里的文件，不连接外部生成平台，也不保存平台密钥。</p>
+      <label>项目名称 <input id="project-name" value="未命名短剧"></label>
+      <label>保存到目录 <input id="parent-dir" placeholder="vedia-projects"></label>
+      <label>画幅
+        <select id="new-aspect">
+          <option value="9:16" selected>9:16 竖屏</option>
+          <option value="16:9">16:9</option>
+          <option value="1:1">1:1</option>
+        </select>
+      </label>
+      <label>帧率
+        <select id="new-fps">
+          <option value="25/1" selected>25</option>
+          <option value="24/1">24</option>
+          <option value="30/1">30</option>
+          <option value="30000/1001">29.97</option>
+        </select>
+      </label>
+      <button type="button" data-action="create-project">新建项目</button>
+      <label>打开已有项目目录 <input id="open-path" placeholder="/path/to/项目"></label>
+      <button type="button" data-action="open-project">打开</button>
+    </div>
+  </section>
+  <div id="workspace" class="workspace" hidden>
+    <aside id="structure"></aside>
+    <section class="center">
+      <div id="monitor-wrap">
+        <div id="stage">
+          <video id="preview-video" playsinline muted></video>
+          <img id="preview-image" alt="">
+          <div id="preview-subs"></div>
+        </div>
+      </div>
+      <div id="timeline"></div>
+    </section>
+    <aside id="media">
+      <div class="media-tools">
+        <h2>素材库</h2>
+        <p class="hint">导入只进入素材库。拖到轨道，或加入镜头槽位，才会上时间线。字幕文件会写入当前集的字幕轨。</p>
+        <input id="file-input" type="file" multiple accept=".mp4,.mov,.mkv,.webm,.avi,.jpg,.jpeg,.png,.webp,.wav,.mp3,.m4a,.aac,.flac,.srt,.vtt,.ass">
+        <div class="row">
+          <select id="mock-kind">
+            <option value="video">测试视频</option>
+            <option value="audio">测试音频</option>
+            <option value="image">测试图片</option>
+          </select>
+          <select id="mock-color">
+            <option>red</option><option>blue</option><option>green</option><option>white</option><option>black</option>
+          </select>
+          <button type="button" data-action="mock">生成本地测试素材</button>
+        </div>
+        <div class="row">
+          <input id="src-in" type="number" min="0" step="0.1" placeholder="入点秒">
+          <input id="src-out" type="number" min="0" step="0.1" placeholder="出点秒">
+        </div>
+        <div class="row wrap" id="place-buttons"></div>
+      </div>
+      <div id="media-list"></div>
+    </aside>
+  </div>
+  <footer id="status"></footer>
+  <div id="toast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>
