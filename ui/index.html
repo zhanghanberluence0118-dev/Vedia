@@ -65,7 +65,8 @@
     <section class="center">
       <div id="monitor-wrap">
         <div id="stage">
-          <video id="preview-video" playsinline muted></video>
+          <video id="preview-video" playsinline muted preload="auto"></video>
+          <video id="preview-video-b" playsinline muted preload="auto"></video>
           <img id="preview-image" alt="">
           <div id="compare-bar" hidden></div>
           <div id="preview-subs"></div>
@@ -76,7 +77,7 @@
     <aside id="media">
       <div class="media-tools">
         <h2>素材库</h2>
-        <p class="hint">导入只进入素材库，复制和探测完成后就返回。缩略图、波形和预览代理在后台继续，进度显示在上方。拖到轨道，或加入镜头槽位，才会上时间线。字幕文件会写入当前集的字幕轨。</p>
+        <p class="hint">文件一接收就可以继续剪。核对、探测、缩略图和预览代理都在后台做，失败会写在素材上。拖到轨道或加入镜头，才会上时间线。字幕会写入当前集的字幕轨。</p>
         <input id="file-input" type="file" multiple accept=".mp4,.mov,.mkv,.webm,.avi,.jpg,.jpeg,.png,.webp,.wav,.mp3,.m4a,.aac,.flac,.srt,.vtt,.ass">
         <div class="row">
           <select id="mock-kind">
@@ -99,6 +100,17 @@
     </aside>
   </div>
   <footer id="status"></footer>
+  <div id="choice" class="choice" hidden>
+    <div class="choice-card" role="dialog" aria-modal="true">
+      <h2 id="choice-summary"></h2>
+      <ul id="choice-changes"></ul>
+      <div class="row">
+        <button type="button" id="choice-apply"></button>
+        <button type="button" id="choice-keep"></button>
+        <button type="button" id="choice-cancel">取消</button>
+      </div>
+    </div>
+  </div>
   <div id="toast" hidden></div>
   <script src="/app.js"></script>
 </body>

@@ -72,16 +72,16 @@ pub fn generate(
             progress("thumbnail", 0.05);
             thumb_video(project_dir, asset, &source)?;
             commit(&asset.derived);
-            progress("thumbnail", 0.2);
+            progress("thumbnail", 0.15);
+            progress("strip", 0.2);
+            filmstrip(project_dir, asset, &source)?;
+            commit(&asset.derived);
             if asset.probe.as_ref().is_some_and(|p| p.has_audio) {
-                progress("waveform", 0.25);
+                progress("waveform", 0.45);
                 waveform(project_dir, asset, &source)?;
             } else {
                 asset.derived.waveform_status = DerivedStatus::NotApplicable;
             }
-            commit(&asset.derived);
-            progress("strip", 0.4);
-            filmstrip(project_dir, asset, &source)?;
             commit(&asset.derived);
             progress("proxy", 0.55);
             proxy_video(project_dir, asset, &source, fps, progress)?;

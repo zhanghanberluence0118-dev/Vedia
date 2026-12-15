@@ -1,9 +1,9 @@
-use crate::editor::{Editor, MockRequest, ShotPatch};
+use crate::editor::{Editor, ShotPatch};
 use crate::error::VediaError;
+use crate::follow::TimelinePolicy;
 use crate::export::{self, ExportRuntime};
 use crate::model::{safe_relative, AssetKind, SlotName, TrackKind};
 use crate::preview;
-use crate::source::AssetSource;
 use crate::timeline::{self, PlaceRequest};
 use crate::tools::{self, ToolchainView};
 use axum::body::Body;
@@ -32,6 +32,21 @@ pub struct DeriveJob {
     pub name: String,
     pub stage: String,
     pub progress: f32,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct ImportJob {
+    pub id: String,
+    pub name: String,
+    pub stage: String,
+    pub progress: f32,
+    pub bytes_done: u64,
+    pub error: Option<String>,
+    #[serde(skip)]
+    pub path: PathBuf,
+    #[serde(skip)]
+    pub project_id: String,
 }
 
 pub struct Session {
@@ -44,7 +59,9 @@ pub struct Session {
     pub export_cancel: Arc<AtomicBool>,
     pub export_pid: Arc<AtomicU32>,
     pub derive_jobs: Vec<DeriveJob>,
-    pub derive_worker: bool,
+    pub derive_workers: usize,
+    pub import_jobs: Vec<ImportJob>,
+    pub import_workers: usize,
 }
 
 impl Default for Session {
@@ -59,7 +76,9 @@ impl Default for Session {
             export_cancel: Arc::new(AtomicBool::new(false)),
             export_pid: Arc::new(AtomicU32::new(0)),
             derive_jobs: Vec::new(),
-            derive_worker: false,
+            derive_workers: 0,
+            import_jobs: Vec::new(),
+            import_workers: 0,
         }
     }
 }
@@ -77,16 +96,22 @@ impl IntoResponse for ApiError {
             "not_found" | "no_project" => StatusCode::NOT_FOUND,
             "schema_too_new" | "schema_too_old" => StatusCode::UNPROCESSABLE_ENTITY,
             "ffmpeg_missing" | "encoder_missing" => StatusCode::SERVICE_UNAVAILABLE,
+            "timeline_choice" => StatusCode::CONFLICT,
             _ => StatusCode::BAD_REQUEST,
         };
-        (
-            status,
-            Json(json!({
-                "error": self.0.message,
-                "code": self.0.code,
-            })),
-        )
-            .into_response()
+        let mut body = json!({
+            "error": self.0.message,
+            "code": self.0.code,
+        });
+        if let (Some(obj), Some(extra)) = (
+            body.as_object_mut(),
+            self.0.details.as_ref().and_then(|details| details.as_object()),
+        ) {
+            for (key, value) in extra {
+                obj.insert(key.clone(), value.clone());
+            }
+        }
+        (status, Json(body)).into_response()
     }
 }
 
@@ -144,6 +169,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/derived/:id/:kind", get(derived_file))
         .route("/api/strip/:id/:index", get(strip_frame))
         .route("/api/preview/frame", get(preview_frame))
+        .route("/api/jobs/dismiss", post(dismiss_job))
         .route("/api/export", post(start_export))
         .route("/api/export/status", get(export_status))
         .route("/api/export/cancel", post(cancel_export))
@@ -195,8 +221,14 @@ fn lock(state: &AppState) -> Result<std::sync::MutexGuard<'_, Session>, ApiError
         .map_err(|_| ApiError(VediaError::new("internal", "内部锁失效")))
 }
 
+const JOB_PARALLEL: usize = 2;
+
+pub(crate) fn worker_spawn_count(running: usize, limit: usize, queued: usize) -> usize {
+    limit.saturating_sub(running).min(queued)
+}
+
 fn enqueue_pending(state: &AppState) {
-    let start = {
+    {
         let Ok(mut session) = state.session.lock() else {
             return;
         };
@@ -217,32 +249,194 @@ fn enqueue_pending(state: &AppState) {
             if busy {
                 continue;
             }
-            session
-                .derive_jobs
-                .retain(|job| job.asset_id != asset_id);
+            session.derive_jobs.retain(|job| job.asset_id != asset_id);
             session.derive_jobs.push(DeriveJob {
                 asset_id,
                 name,
                 stage: "queued".into(),
                 progress: 0.0,
+                error: None,
             });
         }
-        let has_queued = session
-            .derive_jobs
-            .iter()
-            .any(|job| job.stage == "queued");
-        if has_queued && !session.derive_worker {
-            session.derive_worker = true;
-            true
+    }
+    kick_workers(state, false);
+}
+
+fn kick_workers(state: &AppState, imports: bool) {
+    let spawn_n = {
+        let Ok(mut session) = state.session.lock() else {
+            return;
+        };
+        if imports {
+            let queued = session
+                .import_jobs
+                .iter()
+                .filter(|job| job.stage == "queued")
+                .count();
+            let n = worker_spawn_count(session.import_workers, JOB_PARALLEL, queued);
+            session.import_workers += n;
+            n
         } else {
-            false
+            let queued = session
+                .derive_jobs
+                .iter()
+                .filter(|job| job.stage == "queued")
+                .count();
+            let n = worker_spawn_count(session.derive_workers, JOB_PARALLEL, queued);
+            session.derive_workers += n;
+            n
         }
     };
-    if start {
+    for _ in 0..spawn_n {
         let state = state.clone();
-        tokio::spawn(async move {
-            derive_worker(state).await;
-        });
+        if imports {
+            tokio::spawn(async move { import_worker(state).await });
+        } else {
+            tokio::spawn(async move { derive_worker(state).await });
+        }
+    }
+}
+
+async fn import_worker(state: AppState) {
+    loop {
+        let job = {
+            let Ok(mut session) = state.session.lock() else {
+                return;
+            };
+            if let Some(job) = session.import_jobs.iter_mut().find(|job| job.stage == "queued") {
+                job.stage = "hashing".into();
+                job.progress = 0.02;
+                job.clone()
+            } else {
+                session.import_workers = session.import_workers.saturating_sub(1);
+                return;
+            }
+        };
+        let snapshot = {
+            let Ok(session) = state.session.lock() else {
+                return;
+            };
+            session.editor.as_ref().map(|editor| {
+                (
+                    editor.dir.clone(),
+                    editor.project.clone(),
+                    editor.project.id.clone(),
+                )
+            })
+        };
+        let Some((dir, project, open_id)) = snapshot else {
+            fail_import(&state, &job.id, "项目已经关闭，这份导入取消了。");
+            let _ = std::fs::remove_file(&job.path);
+            continue;
+        };
+        if open_id != job.project_id {
+            fail_import(&state, &job.id, "项目已经换过，这份导入取消了。");
+            let _ = std::fs::remove_file(&job.path);
+            continue;
+        }
+        let progress_state = state.clone();
+        let job_id = job.id.clone();
+        let path = job.path.clone();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&job.name)
+            .to_string();
+        let prepared = tokio::task::spawn_blocking(move || {
+            crate::ingest::adopt_staged(
+                &dir,
+                &project,
+                &path,
+                &name,
+                crate::source::AssetSource::LocalImport,
+                &move |done, total| {
+                    if let Ok(mut session) = progress_state.session.lock() {
+                        if let Some(slot) = session.import_jobs.iter_mut().find(|item| item.id == job_id)
+                        {
+                            if total > 0 && done >= total {
+                                slot.stage = "probing".into();
+                                slot.progress = 0.86;
+                            } else {
+                                slot.stage = "hashing".into();
+                                let frac = if total == 0 {
+                                    0.1
+                                } else {
+                                    done as f32 / total as f32
+                                };
+                                slot.progress = 0.05 + 0.7 * frac;
+                            }
+                            slot.bytes_done = done;
+                        }
+                    }
+                },
+            )
+        })
+        .await;
+        let Ok(mut session) = state.session.lock() else {
+            return;
+        };
+        let same = session
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.project.id == job.project_id);
+        let outcome = match prepared {
+            Ok(Ok(mut draft)) => {
+                if !same {
+                    if !draft.reused {
+                        if let Some(editor) = session.editor.as_ref() {
+                            let _ = std::fs::remove_file(editor.dir.join(&draft.asset.relative_path));
+                        }
+                    }
+                    Err("项目已经换过，这份导入取消了。".to_string())
+                } else if let Some(editor) = session.editor.as_mut() {
+                    if !draft.reused {
+                        if let Some(existing) = editor
+                            .project
+                            .assets
+                            .iter()
+                            .find(|asset| asset.sha256 == draft.asset.sha256)
+                        {
+                            let _ = std::fs::remove_file(editor.dir.join(&draft.asset.relative_path));
+                            draft.asset = existing.clone();
+                            draft.reused = true;
+                        }
+                    }
+                    match editor.commit_import(draft) {
+                        Ok(report) => Ok(report.message),
+                        Err(err) => Err(err.message),
+                    }
+                } else {
+                    Err("项目已经关闭，这份导入取消了。".to_string())
+                }
+            }
+            Ok(Err(err)) => Err(err.message),
+            Err(_) => Err("导入任务中断了。".into()),
+        };
+        if let Some(slot) = session.import_jobs.iter_mut().find(|item| item.id == job.id) {
+            match outcome {
+                Ok(_) => {
+                    slot.stage = "done".into();
+                    slot.progress = 1.0;
+                    slot.error = None;
+                }
+                Err(message) => {
+                    slot.stage = "failed".into();
+                    slot.error = Some(message);
+                }
+            }
+        }
+        session.import_jobs.retain(|item| item.stage != "done");
+        drop(session);
+        enqueue_pending(&state);
+    }
+}
+
+fn fail_import(state: &AppState, id: &str, message: &str) {
+    if let Ok(mut session) = state.session.lock() {
+        if let Some(job) = session.import_jobs.iter_mut().find(|job| job.id == id) {
+            job.stage = "failed".into();
+            job.error = Some(message.to_string());
+        }
     }
 }
 
@@ -258,7 +452,7 @@ async fn derive_worker(state: AppState) {
                 .position(|job| job.stage == "queued")
             else {
                 session.derive_jobs.retain(|job| job.stage != "done");
-                session.derive_worker = false;
+                session.derive_workers = session.derive_workers.saturating_sub(1);
                 return;
             };
             let asset_id = session.derive_jobs[index].asset_id.clone();
@@ -279,6 +473,11 @@ async fn derive_worker(state: AppState) {
                     "failed".into()
                 } else {
                     "done".into()
+                };
+                session.derive_jobs[index].error = if session.editor.is_none() {
+                    Some("项目已经关闭".into())
+                } else {
+                    None
                 };
                 session.derive_jobs[index].progress = 1.0;
                 continue;
@@ -340,6 +539,7 @@ async fn derive_worker(state: AppState) {
                 .editor
                 .as_ref()
                 .is_some_and(|editor| editor.project.id == project_id);
+            let mut failure = None;
             if same_project {
                 if let Ok(derived) = generated.as_ref().map(|inner| inner.as_ref()) {
                     if let Ok(files) = derived {
@@ -349,6 +549,7 @@ async fn derive_worker(state: AppState) {
                             }
                             let _ = editor.save_file();
                         }
+                        failure = derived_failure(files);
                     }
                 }
             }
@@ -357,23 +558,67 @@ async fn derive_worker(state: AppState) {
                 .iter_mut()
                 .find(|job| job.asset_id == asset_id)
             {
-                let failed = generated.is_err()
+                let crashed = generated.is_err()
                     || generated
                         .as_ref()
                         .ok()
                         .and_then(|inner| inner.as_ref().err())
                         .is_some();
-                if failed {
+                if crashed {
                     job.stage = "failed".into();
+                    job.error = Some(
+                        generated
+                            .as_ref()
+                            .ok()
+                            .and_then(|inner| inner.as_ref().err())
+                            .map(|err| err.message.clone())
+                            .unwrap_or_else(|| "后台生成中断了".into()),
+                    );
+                } else if let Some(message) = failure {
+                    job.stage = "failed".into();
+                    job.error = Some(message);
                 } else {
                     job.stage = "done".into();
                     job.progress = 1.0;
+                    job.error = None;
                 }
             }
-            session
-                .derive_jobs
-                .retain(|job| job.stage != "done");
+            session.derive_jobs.retain(|job| job.stage != "done");
         }
+    }
+}
+
+fn derived_failure(files: &crate::model::DerivedFiles) -> Option<String> {
+    use crate::model::DerivedStatus;
+    let mut parts = Vec::new();
+    if files.thumbnail_status == DerivedStatus::Failed {
+        parts.push(
+            files
+                .thumbnail_error
+                .clone()
+                .unwrap_or_else(|| "缩略图失败".into()),
+        );
+    }
+    if files.waveform_status == DerivedStatus::Failed {
+        parts.push(
+            files
+                .waveform_error
+                .clone()
+                .unwrap_or_else(|| "波形失败".into()),
+        );
+    }
+    if files.proxy_status == DerivedStatus::Failed {
+        parts.push(
+            files
+                .proxy_error
+                .clone()
+                .unwrap_or_else(|| "预览代理失败".into()),
+        );
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
     }
 }
 
@@ -427,6 +672,7 @@ fn view(session: &Session, notice: Option<String>) -> Value {
             "output_file": session.export_output,
         },
         "derive_jobs": session.derive_jobs,
+        "import_jobs": session.import_jobs,
         "notice": notice,
     })
 }
@@ -506,9 +752,10 @@ async fn create_project(
     )?;
     let mut session = lock(&state)?;
     session.editor = Some(editor);
-    session.derive_jobs.clear();
-    clear_export(&mut session);
-    Ok(Json(view(&session, Some("项目已创建".into()))))
+        session.derive_jobs.clear();
+        session.import_jobs.clear();
+        clear_export(&mut session);
+        Ok(Json(view(&session, Some("项目已创建".into()))))
 }
 
 #[derive(Deserialize)]
@@ -525,6 +772,7 @@ async fn open_project(
         let mut session = lock(&state)?;
         session.editor = Some(editor);
         session.derive_jobs.clear();
+        session.import_jobs.clear();
         clear_export(&mut session);
         view(&session, Some("项目已打开".into()))
     };
@@ -562,7 +810,12 @@ async fn import_files(
     State(state): State<AppState>,
     mut multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
-    let mut temps = Vec::new();
+    let (project_id, incoming) = {
+        let mut session = lock(&state)?;
+        let editor = require(&mut session)?;
+        (editor.project.id.clone(), editor.dir.join("media/.incoming"))
+    };
+    let mut received = 0usize;
     while let Some(field) = multipart
         .next_field()
         .await
@@ -572,76 +825,124 @@ async fn import_files(
         if name.is_empty() {
             continue;
         }
-        let (kind, _) = crate::ingest::classify(&name)?;
-        let limit = crate::ingest::max_bytes(kind);
-        let tmp = std::env::temp_dir().join(format!(
-            "vedia-upload-{}-{}",
-            crate::timeutil::new_id(),
-            crate::ingest::sanitize_file_name(&name)
-        ));
-        let mut file =
-            std::fs::File::create(&tmp).map_err(|err| VediaError::io("保存上传", err))?;
+        received += 1;
+        let job_id = crate::timeutil::new_id();
+        let staged = incoming.join(&job_id).join(crate::ingest::sanitize_file_name(&name));
+        let classified = crate::ingest::classify(&name);
+        let limit = classified.as_ref().ok().map(|(kind, _)| crate::ingest::max_bytes(*kind));
+        {
+            let mut session = lock(&state)?;
+            if session
+                .editor
+                .as_ref()
+                .is_none_or(|editor| editor.project.id != project_id)
+            {
+                return Err(VediaError::new("no_project", "项目已经换过，导入取消了。").into());
+            }
+            session.import_jobs.push(ImportJob {
+                id: job_id.clone(),
+                name: name.clone(),
+                stage: "receiving".into(),
+                progress: 0.0,
+                bytes_done: 0,
+                error: None,
+                path: staged.clone(),
+                project_id: project_id.clone(),
+            });
+        }
+        if let Err(err) = classified {
+            let mut field = field;
+            while field.chunk().await.ok().flatten().is_some() {}
+            fail_import(&state, &job_id, &err.message);
+            continue;
+        }
+        if let Some(parent) = staged.parent() {
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                fail_import(
+                    &state,
+                    &job_id,
+                    &VediaError::io("创建素材目录", err).message,
+                );
+                continue;
+            }
+        }
+        let mut file = match std::fs::File::create(&staged) {
+            Ok(file) => Some(file),
+            Err(err) => {
+                fail_import(&state, &job_id, &VediaError::io("保存上传", err).message);
+                continue;
+            }
+        };
         let mut total = 0u64;
         let mut field = field;
+        let mut failed = false;
         while let Some(chunk) = field
             .chunk()
             .await
             .map_err(|err| VediaError::new("import_failed", format!("读取上传失败：{err}")))?
         {
             total += chunk.len() as u64;
-            if total > limit {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(VediaError::new(
-                    "file_too_large",
-                    format!("文件超过这一阶段的上限 {} MB。", limit / (1024 * 1024)),
-                )
-                .into());
+            if limit.is_some_and(|limit| total > limit) {
+                file.take();
+                let _ = std::fs::remove_file(&staged);
+                fail_import(
+                    &state,
+                    &job_id,
+                    &format!("文件超过这一阶段的上限 {} MB。", limit.unwrap_or(0) / (1024 * 1024)),
+                );
+                failed = true;
+                while field.chunk().await.ok().flatten().is_some() {}
+                break;
             }
-            std::io::Write::write_all(&mut file, &chunk)
-                .map_err(|err| VediaError::io("保存上传", err))?;
-        }
-        drop(file);
-        temps.push(tmp);
-    }
-    if temps.is_empty() {
-        return Err(VediaError::new("import_failed", "没有收到文件").into());
-    }
-    let mut editor = {
-        let mut session = lock(&state)?;
-        require(&mut session)?;
-        session.editor.take().unwrap()
-    };
-    let mut notices = Vec::new();
-    let mut first_error: Option<VediaError> = None;
-    for tmp in &temps {
-        match editor.import_path(tmp, AssetSource::LocalImport) {
-            Ok(report) => notices.push(report.message),
-            Err(err) => {
-                if first_error.is_none() {
-                    first_error = Some(err);
+            let Some(handle) = file.as_mut() else {
+                failed = true;
+                break;
+            };
+            if let Err(err) = std::io::Write::write_all(handle, &chunk) {
+                file.take();
+                let _ = std::fs::remove_file(&staged);
+                fail_import(&state, &job_id, &VediaError::io("保存上传", err).message);
+                failed = true;
+                break;
+            }
+            if total % (256 * 1024) < chunk.len() as u64 {
+                if let Ok(mut session) = state.session.lock() {
+                    if let Some(job) = session.import_jobs.iter_mut().find(|job| job.id == job_id) {
+                        job.bytes_done = total;
+                        job.progress = 0.01;
+                    }
                 }
             }
         }
-        let _ = std::fs::remove_file(tmp);
+        drop(file);
+        if failed {
+            continue;
+        }
+        if total == 0 {
+            let _ = std::fs::remove_file(&staged);
+            fail_import(&state, &job_id, "文件是空的");
+            continue;
+        }
+        if let Ok(mut session) = state.session.lock() {
+            if let Some(job) = session.import_jobs.iter_mut().find(|job| job.id == job_id) {
+                job.stage = "queued".into();
+                job.bytes_done = total;
+                job.progress = 0.02;
+            }
+        }
     }
-    {
-        let mut session = lock(&state)?;
-        session.editor = Some(editor);
-        if notices.is_empty() {
-            return Err(first_error
-                .unwrap_or_else(|| VediaError::new("import_failed", "导入失败"))
-                .into());
-        }
-        let mut notice = notices.join(" ");
-        if let Some(err) = first_error {
-            notice.push_str(" 另有文件失败：");
-            notice.push_str(&err.message);
-        }
-        drop(session);
-        enqueue_pending(&state);
+    if received == 0 {
+        return Err(VediaError::new("import_failed", "没有收到文件").into());
+    }
+    let body = {
         let session = lock(&state)?;
-        return Ok(Json(view(&session, Some(notice))));
-    }
+        view(
+            &session,
+            Some("文件已接收。正在核对和探测，可以继续剪，不必等缩略图或预览代理。".into()),
+        )
+    };
+    kick_workers(&state, true);
+    Ok(Json(body))
 }
 
 #[derive(Deserialize)]
@@ -657,27 +958,100 @@ async fn import_mock(
     State(state): State<AppState>,
     Json(body): Json<MockBody>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut editor = {
+    let kind = body.kind;
+    let color = body.color.unwrap_or_else(|| "red".into());
+    let duration_us = body.duration_us.unwrap_or(3_000_000);
+    let with_audio = body.with_audio.unwrap_or(true);
+    let label = body.label.unwrap_or_else(|| "测试".into());
+    let (project_id, dir, width, height, fps, job_id, staged) = {
         let mut session = lock(&state)?;
-        require(&mut session)?;
-        session.editor.take().unwrap()
+        let editor = require(&mut session)?;
+        let job_id = crate::timeutil::new_id();
+        let ext = crate::ingest::mock_extension(kind);
+        let project_id = editor.project.id.clone();
+        let dir = editor.dir.clone();
+        let width = editor.project.settings.width;
+        let height = editor.project.settings.height;
+        let fps = editor.project.settings.fps.clone();
+        let staged = dir.join(format!(
+            "media/.incoming/{job_id}/{}-{}.{}",
+            crate::ingest::sanitize_file_name(&color),
+            crate::ingest::sanitize_file_name(&label),
+            ext
+        ));
+        session.import_jobs.push(ImportJob {
+            id: job_id.clone(),
+            name: format!("本地测试 · {color}"),
+            stage: "rendering".into(),
+            progress: 0.05,
+            bytes_done: 0,
+            error: None,
+            path: staged.clone(),
+            project_id: project_id.clone(),
+        });
+        (project_id, dir, width, height, fps, job_id, staged)
     };
-    let result = editor.import_mock(MockRequest {
-        kind: body.kind,
-        color: body.color.unwrap_or_else(|| "red".into()),
-        duration_us: body.duration_us.unwrap_or(3_000_000),
-        with_audio: body.with_audio.unwrap_or(true),
-        label: body.label.unwrap_or_else(|| "测试".into()),
+    let response = {
+        let session = lock(&state)?;
+        view(
+            &session,
+            Some("正在生成本地测试素材。这不是外部生成平台，生成时可以继续剪。".into()),
+        )
+    };
+    let state2 = state.clone();
+    tokio::spawn(async move {
+        let staged2 = staged.clone();
+        let rendered = tokio::task::spawn_blocking(move || {
+            if let Some(parent) = staged2.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| VediaError::io("创建素材目录", err))?;
+            }
+            crate::ingest::render_mock_file(
+                &staged2,
+                kind,
+                &color,
+                duration_us,
+                with_audio,
+                width,
+                height,
+                &fps,
+            )
+            .map(|_| staged2)
+        })
+        .await;
+        let Ok(mut session) = state2.session.lock() else {
+            return;
+        };
+        let same = session
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.project.id == project_id);
+        let ready = match rendered {
+            Ok(Ok(path)) if same => Ok(path),
+            Ok(Ok(_)) => Err("项目已经换过，测试素材取消了。".to_string()),
+            Ok(Err(err)) => Err(err.message),
+            Err(_) => Err("生成本地测试素材的任务中断了。".into()),
+        };
+        if let Some(job) = session.import_jobs.iter_mut().find(|job| job.id == job_id) {
+            match ready {
+                Ok(path) => {
+                    job.path = path;
+                    job.stage = "queued".into();
+                    job.progress = 0.02;
+                    job.error = None;
+                }
+                Err(message) => {
+                    job.stage = "failed".into();
+                    job.error = Some(message);
+                    let _ = std::fs::remove_file(&staged);
+                }
+            }
+        }
+        drop(session);
+        let _ = dir;
+        kick_workers(&state2, true);
     });
-    let message = {
-        let mut session = lock(&state)?;
-        session.editor = Some(editor);
-        let report = result?;
-        report.message
-    };
-    enqueue_pending(&state);
-    let session = lock(&state)?;
-    Ok(Json(view(&session, Some(message))))
+    Ok(Json(response))
 }
 
 #[derive(Deserialize)]
@@ -824,6 +1198,7 @@ struct VersionBody {
     version_id: Option<String>,
     source_in_us: Option<i64>,
     source_out_us: Option<i64>,
+    timeline: Option<String>,
 }
 
 async fn add_version(
@@ -835,17 +1210,16 @@ async fn add_version(
     let asset_id = body
         .asset_id
         .ok_or_else(|| VediaError::new("not_found", "请先选择素材"))?;
-    require(&mut session)?.add_version(
+    let policy = TimelinePolicy::parse(body.timeline.as_deref())?;
+    let (_id, notice) = require(&mut session)?.add_version_followed(
         &body.shot_id,
         slot,
         &asset_id,
         body.source_in_us,
         body.source_out_us,
+        policy,
     )?;
-    Ok(Json(view(
-        &session,
-        Some("已加入一个新版本。切换当前版本不会删除旧版本，时间线也不会自动改写。".into()),
-    )))
+    Ok(Json(view(&session, Some(notice))))
 }
 
 async fn set_current_version(
@@ -857,11 +1231,14 @@ async fn set_current_version(
     let version_id = body
         .version_id
         .ok_or_else(|| VediaError::new("not_found", "缺少版本"))?;
-    require(&mut session)?.set_current_version(&body.shot_id, slot, &version_id)?;
-    Ok(Json(view(
-        &session,
-        Some("已切换当前版本，旧版本还在。需要的话再按镜头重新装配时间线。".into()),
-    )))
+    let policy = TimelinePolicy::parse(body.timeline.as_deref())?;
+    let notice = require(&mut session)?.set_current_version_followed(
+        &body.shot_id,
+        slot,
+        &version_id,
+        policy,
+    )?;
+    Ok(Json(view(&session, Some(notice))))
 }
 
 async fn delete_version(
@@ -873,11 +1250,10 @@ async fn delete_version(
     let version_id = body
         .version_id
         .ok_or_else(|| VediaError::new("not_found", "缺少版本"))?;
-    require(&mut session)?.delete_version(&body.shot_id, slot, &version_id)?;
-    Ok(Json(view(
-        &session,
-        Some("已删除这个版本记录。项目里的素材文件还在，其他版本不受影响。".into()),
-    )))
+    let policy = TimelinePolicy::parse(body.timeline.as_deref())?;
+    let notice =
+        require(&mut session)?.delete_version_followed(&body.shot_id, slot, &version_id, policy)?;
+    Ok(Json(view(&session, Some(notice))))
 }
 
 #[derive(Deserialize)]
@@ -985,6 +1361,28 @@ async fn move_clip(
 struct ResolveBody {
     shot_id: String,
     action: String,
+    timeline: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DismissBody {
+    kind: String,
+    id: String,
+}
+
+async fn dismiss_job(
+    State(state): State<AppState>,
+    Json(body): Json<DismissBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    match body.kind.as_str() {
+        "import" => session.import_jobs.retain(|job| job.id != body.id),
+        "derive" => session.derive_jobs.retain(|job| job.asset_id != body.id),
+        _ => {
+            return Err(VediaError::new("invalid_action", "只能关掉导入或后台生成的提示。").into());
+        }
+    }
+    Ok(Json(view(&session, None)))
 }
 
 async fn resolve_duration(
@@ -992,13 +1390,10 @@ async fn resolve_duration(
     Json(body): Json<ResolveBody>,
 ) -> Result<Json<Value>, ApiError> {
     let mut session = lock(&state)?;
-    require(&mut session)?.resolve_duration(&body.shot_id, &body.action)?;
-    let notice = if body.action == "accept" {
-        "已确认保持现状。装配仍按原来的时长规则，不会改源文件。"
-    } else {
-        "已把较长的一条收到和另一条一样长。时间线不会自动改，需要的话再按镜头装配。"
-    };
-    Ok(Json(view(&session, Some(notice.into()))))
+    let policy = TimelinePolicy::parse(body.timeline.as_deref())?;
+    let notice =
+        require(&mut session)?.resolve_duration_followed(&body.shot_id, &body.action, policy)?;
+    Ok(Json(view(&session, Some(notice))))
 }
 
 async fn delete_clip(
@@ -1416,6 +1811,19 @@ fn inside(root: &FsPath, file: &FsPath) -> bool {
     match file.canonicalize() {
         Ok(file) => file.starts_with(&root_can),
         Err(_) => file.starts_with(root) || file.starts_with(&root_can),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::worker_spawn_count;
+
+    #[test]
+    fn derive_and_import_each_take_two_slots() {
+        assert_eq!(worker_spawn_count(0, 2, 5), 2);
+        assert_eq!(worker_spawn_count(1, 2, 4), 1);
+        assert_eq!(worker_spawn_count(2, 2, 4), 0);
+        assert_eq!(worker_spawn_count(0, 2, 1), 1);
     }
 }
 

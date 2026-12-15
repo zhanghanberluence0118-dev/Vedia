@@ -666,6 +666,118 @@ pub fn set_track_muted(
     Ok(())
 }
 
+pub(crate) struct AssembledShot {
+    pub picture: Clip,
+    pub voice: Option<Clip>,
+    pub original: Option<Clip>,
+}
+
+/// Picture, voice, and original clips for one shot, as `assemble_active` would place them.
+pub(crate) fn assemble_shot(
+    project: &Project,
+    shot: &Shot,
+    cursor: i64,
+) -> Result<AssembledShot, VediaError> {
+    let timing = shot_timing(project, shot);
+    let picture_clip_id = timeutil::new_id();
+    let picture = if let Some(version) = shot.slots.picture.current().cloned() {
+        let asset = project.asset(&version.asset_id)?.clone();
+        if matches!(asset.kind, AssetKind::Video | AssetKind::Image) {
+            build_picture_clip(
+                &asset,
+                &version,
+                &shot.id,
+                &picture_clip_id,
+                &shot.title,
+                cursor,
+                timing.duration_us,
+            )?
+        } else {
+            black_clip(
+                &picture_clip_id,
+                &shot.id,
+                &shot.title,
+                cursor,
+                timing.duration_us,
+            )
+        }
+    } else {
+        black_clip(
+            &picture_clip_id,
+            &shot.id,
+            &shot.title,
+            cursor,
+            timing.duration_us,
+        )
+    };
+    let mut voice = None;
+    if matches!(shot.audio_mode, AudioMode::Narration | AudioMode::Mixed) {
+        if let Some(version) = shot.slots.voice.current() {
+            if let Ok(asset) = project.asset(&version.asset_id) {
+                if asset.probe.as_ref().is_some_and(|p| p.has_audio) {
+                    if let Some((inn, out)) =
+                        version_bounds(asset, version.source_in_us, version.source_out_us)
+                    {
+                        let use_out = inn + (out - inn).min(timing.duration_us);
+                        voice = Some(audio_clip(
+                            asset,
+                            Some(shot.id.clone()),
+                            Some(version.id.clone()),
+                            None,
+                            inn,
+                            use_out,
+                            cursor,
+                            &format!("{} 配音", shot.title),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let mut original = None;
+    if matches!(shot.audio_mode, AudioMode::Original | AudioMode::Mixed) {
+        if let Some(version) = shot.slots.original.current().cloned() {
+            if let Ok(asset) = project.asset(&version.asset_id) {
+                if let Some((inn, out)) =
+                    version_bounds(asset, version.source_in_us, version.source_out_us)
+                {
+                    let use_out = inn + (out - inn).min(timing.duration_us);
+                    original = Some(audio_clip(
+                        asset,
+                        Some(shot.id.clone()),
+                        Some(version.id.clone()),
+                        Some(picture.id.clone()),
+                        inn,
+                        use_out,
+                        cursor,
+                        &format!("{} 原声", shot.title),
+                    ));
+                }
+            }
+        } else if let Some(asset_id) = picture.asset_id.clone() {
+            if let Ok(asset) = project.asset(&asset_id) {
+                if asset.probe.as_ref().is_some_and(|p| p.has_audio) {
+                    original = Some(audio_clip(
+                        asset,
+                        Some(shot.id.clone()),
+                        picture.version_id.clone(),
+                        Some(picture.id.clone()),
+                        picture.source_in_us,
+                        picture.source_out_us,
+                        cursor,
+                        &format!("{} 原声", shot.title),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(AssembledShot {
+        picture,
+        voice,
+        original,
+    })
+}
+
 pub fn assemble_active(project: &mut Project) -> Result<(), VediaError> {
     let index = project.active_index()?;
     let shots: Vec<Shot> = project.episodes[index]
@@ -679,100 +791,13 @@ pub fn assemble_active(project: &mut Project) -> Result<(), VediaError> {
     let mut cursor = 0i64;
     for shot in &shots {
         let timing = shot_timing(project, shot);
-        let picture_version = shot.slots.picture.current().cloned();
-        let picture_clip_id = timeutil::new_id();
-        if let Some(version) = picture_version {
-            let asset = project.asset(&version.asset_id)?.clone();
-            if matches!(asset.kind, AssetKind::Video | AssetKind::Image) {
-                let built = build_picture_clip(
-                    &asset,
-                    &version,
-                    &shot.id,
-                    &picture_clip_id,
-                    &shot.title,
-                    cursor,
-                    timing.duration_us,
-                )?;
-                picture_clips.push(built);
-            } else {
-                picture_clips.push(black_clip(
-                    &picture_clip_id,
-                    &shot.id,
-                    &shot.title,
-                    cursor,
-                    timing.duration_us,
-                ));
-            }
-        } else {
-            picture_clips.push(black_clip(
-                &picture_clip_id,
-                &shot.id,
-                &shot.title,
-                cursor,
-                timing.duration_us,
-            ));
+        let built = assemble_shot(project, shot, cursor)?;
+        picture_clips.push(built.picture);
+        if let Some(clip) = built.voice {
+            voice_clips.push(clip);
         }
-        let picture = picture_clips.last().cloned();
-        if matches!(shot.audio_mode, AudioMode::Narration | AudioMode::Mixed) {
-            if let Some(version) = shot.slots.voice.current() {
-                if let Ok(asset) = project.asset(&version.asset_id) {
-                    if asset.probe.as_ref().is_some_and(|p| p.has_audio) {
-                        let span =
-                            version_bounds(asset, version.source_in_us, version.source_out_us);
-                        if let Some((inn, out)) = span {
-                            let use_out = inn + (out - inn).min(timing.duration_us);
-                            voice_clips.push(audio_clip(
-                                asset,
-                                Some(shot.id.clone()),
-                                Some(version.id.clone()),
-                                None,
-                                inn,
-                                use_out,
-                                cursor,
-                                &format!("{} 配音", shot.title),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        if matches!(shot.audio_mode, AudioMode::Original | AudioMode::Mixed) {
-            if let Some(version) = shot.slots.original.current().cloned() {
-                if let Ok(asset) = project.asset(&version.asset_id) {
-                    if let Some((inn, out)) =
-                        version_bounds(asset, version.source_in_us, version.source_out_us)
-                    {
-                        let use_out = inn + (out - inn).min(timing.duration_us);
-                        original_clips.push(audio_clip(
-                            asset,
-                            Some(shot.id.clone()),
-                            Some(version.id.clone()),
-                            Some(picture_clip_id.clone()),
-                            inn,
-                            use_out,
-                            cursor,
-                            &format!("{} 原声", shot.title),
-                        ));
-                    }
-                }
-            } else if let Some(picture) = picture.as_ref() {
-                if let Some(asset_id) = &picture.asset_id {
-                    if let Ok(asset) = project.asset(asset_id) {
-                        if asset.probe.as_ref().is_some_and(|p| p.has_audio) {
-                            original_clips.push(audio_clip(
-                                asset,
-                                Some(shot.id.clone()),
-                                picture.version_id.clone(),
-                                Some(picture.id.clone()),
-                                picture.source_in_us,
-                                picture.source_out_us,
-                                cursor,
-                                &format!("{} 原声", shot.title),
-                            ));
-                        }
-                    }
-                }
-            }
+        if let Some(clip) = built.original {
+            original_clips.push(clip);
         }
         cursor += timing.duration_us;
     }

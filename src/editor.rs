@@ -1,5 +1,6 @@
 use crate::derive;
 use crate::error::VediaError;
+use crate::follow::{self, TimelinePolicy};
 use crate::export::{self, ExportReport, ExportRuntime};
 use crate::ingest::{self, PreparedImport};
 use crate::model::{
@@ -232,7 +233,7 @@ impl Editor {
         self.commit_import(prepared)
     }
 
-    fn commit_import(&mut self, prepared: PreparedImport) -> Result<ImportReport, VediaError> {
+    pub(crate) fn commit_import(&mut self, prepared: PreparedImport) -> Result<ImportReport, VediaError> {
         if prepared.reused && prepared.cues.is_empty() {
             return Ok(ImportReport {
                 asset_id: prepared.asset.id,
@@ -491,49 +492,32 @@ impl Editor {
         source_in_us: Option<i64>,
         source_out_us: Option<i64>,
     ) -> Result<String, VediaError> {
-        self.mutate(|project| {
-            let asset = project.asset(asset_id)?.clone();
-            match slot {
-                SlotName::Picture if !matches!(asset.kind, AssetKind::Video | AssetKind::Image) => {
-                    return Err(VediaError::new("wrong_kind", "画面槽位只接受视频或图片"));
-                }
-                SlotName::Voice | SlotName::Original
-                    if !asset.probe.as_ref().is_some_and(|probe| probe.has_audio) =>
-                {
-                    return Err(VediaError::new(
-                        "wrong_kind",
-                        "这个素材没有音轨，不能作为配音或原声",
-                    ));
-                }
-                _ => {}
-            }
-            let inn = source_in_us.unwrap_or(0);
-            if let Some(out) = source_out_us {
-                timeline::check_source_range(&asset, inn, out)?;
-            }
-            let count = project.shot(shot_id)?.slot(slot).versions.len() + 1;
-            let id = timeutil::new_id();
-            let version = crate::model::AssetVersion {
-                id: id.clone(),
-                asset_id: asset_id.to_string(),
-                label: format!("v{count}"),
-                source_in_us: inn,
-                source_out_us,
-                created_at: now_iso(),
-                note: String::new(),
-            };
-            {
-                let shot = project.shot_mut(shot_id)?;
-                {
-                    let slot = shot.slot_mut(slot);
-                    slot.versions.push(version);
-                    slot.current_version_id = Some(id.clone());
-                }
-                shot.duration_acknowledged = false;
-            }
-            timeline::sync_shot_flags(project, shot_id)?;
-            Ok(id)
-        })
+        self.add_version_followed(
+            shot_id,
+            slot,
+            asset_id,
+            source_in_us,
+            source_out_us,
+            TimelinePolicy::Auto,
+        )
+        .map(|(id, _notice)| id)
+    }
+
+    pub fn add_version_followed(
+        &mut self,
+        shot_id: &str,
+        slot: SlotName,
+        asset_id: &str,
+        source_in_us: Option<i64>,
+        source_out_us: Option<i64>,
+        policy: TimelinePolicy,
+    ) -> Result<(String, String), VediaError> {
+        self.commit_followed(
+            shot_id,
+            policy,
+            "已加入新版本，并设为当前。",
+            |project| add_version_to(project, shot_id, slot, asset_id, source_in_us, source_out_us),
+        )
     }
 
     pub fn set_current_version(
@@ -542,7 +526,28 @@ impl Editor {
         slot: SlotName,
         version_id: &str,
     ) -> Result<(), VediaError> {
-        self.mutate(|project| {
+        self.set_current_version_followed(shot_id, slot, version_id, TimelinePolicy::Auto)
+            .map(|_| ())
+    }
+
+    pub fn set_current_version_followed(
+        &mut self,
+        shot_id: &str,
+        slot: SlotName,
+        version_id: &str,
+        policy: TimelinePolicy,
+    ) -> Result<String, VediaError> {
+        if self
+            .project
+            .shot(shot_id)?
+            .slot(slot)
+            .current_version_id
+            .as_deref()
+            == Some(version_id)
+        {
+            return Ok("本来就是当前版本。".into());
+        }
+        let (_unit, notice) = self.commit_followed(shot_id, policy, "已切换当前版本。", |project| {
             {
                 let shot = project.shot_mut(shot_id)?;
                 {
@@ -556,7 +561,8 @@ impl Editor {
             }
             timeline::sync_shot_flags(project, shot_id)?;
             Ok(())
-        })
+        })?;
+        Ok(notice)
     }
 
     pub fn delete_version(
@@ -565,7 +571,18 @@ impl Editor {
         slot: SlotName,
         version_id: &str,
     ) -> Result<(), VediaError> {
-        self.mutate(|project| {
+        self.delete_version_followed(shot_id, slot, version_id, TimelinePolicy::Auto)
+            .map(|_| ())
+    }
+
+    pub fn delete_version_followed(
+        &mut self,
+        shot_id: &str,
+        slot: SlotName,
+        version_id: &str,
+        policy: TimelinePolicy,
+    ) -> Result<String, VediaError> {
+        let (_unit, notice) = self.commit_followed(shot_id, policy, "已删除这个版本。", |project| {
             {
                 let shot = project.shot_mut(shot_id)?;
                 {
@@ -584,7 +601,8 @@ impl Editor {
             }
             timeline::sync_shot_flags(project, shot_id)?;
             Ok(())
-        })
+        })?;
+        Ok(notice)
     }
 
     pub fn place(&mut self, request: PlaceRequest) -> Result<String, VediaError> {
@@ -628,7 +646,88 @@ impl Editor {
     }
 
     pub fn resolve_duration(&mut self, shot_id: &str, action: &str) -> Result<(), VediaError> {
-        self.mutate(|project| timeline::resolve_duration(project, shot_id, action))
+        self.resolve_duration_followed(shot_id, action, TimelinePolicy::Auto)
+            .map(|_| ())
+    }
+
+    pub fn resolve_duration_followed(
+        &mut self,
+        shot_id: &str,
+        action: &str,
+        policy: TimelinePolicy,
+    ) -> Result<String, VediaError> {
+        let verb = if action == "accept" {
+            "已确认保持现状。"
+        } else {
+            "已把较长的一条收到和另一条一样长。"
+        };
+        self.commit_followed(shot_id, policy, verb, |project| {
+            timeline::resolve_duration(project, shot_id, action)
+        })
+        .map(|(_unit, notice)| notice)
+    }
+
+    /// Hash and probe a file that is already inside the project tree, then commit it.
+    /// The HTTP import path does this off the request thread.
+    pub fn commit_staged(
+        &mut self,
+        path: &Path,
+        original_name: &str,
+        source: AssetSource,
+    ) -> Result<ImportReport, VediaError> {
+        let prepared = ingest::adopt_staged(
+            &self.dir,
+            &self.project,
+            path,
+            original_name,
+            source,
+            &|_, _| {},
+        )?;
+        self.commit_import(prepared)
+    }
+
+    fn commit_followed<T>(
+        &mut self,
+        shot_id: &str,
+        policy: TimelinePolicy,
+        verb: &str,
+        change: impl Fn(&mut Project) -> Result<T, VediaError>,
+    ) -> Result<(T, String), VediaError> {
+        if policy == TimelinePolicy::Keep {
+            let on_timeline = follow::shot_on_timeline(&self.project, shot_id);
+            let value = self.mutate(|project| change(project))?;
+            let notice = if on_timeline {
+                format!("{verb}时间线保持你剪过的样子。")
+            } else {
+                format!("{verb}时间线上还没有这一镜。")
+            };
+            return Ok((value, notice));
+        }
+        let plan = {
+            let before = self.project.clone();
+            let mut changed = before.clone();
+            change(&mut changed)?;
+            follow::plan(&before, &changed, shot_id)?
+        };
+        match plan {
+            follow::Plan::Idle { notice } => {
+                let value = self.mutate(|project| change(project))?;
+                Ok((value, format!("{verb}{notice}")))
+            }
+            follow::Plan::Ask(choice) if policy == TimelinePolicy::Auto => Err(choice_error(choice)),
+            follow::Plan::Apply | follow::Plan::Ask(_) => {
+                let (value, effect) = self.mutate(|project| {
+                    let value = change(project)?;
+                    let effect = follow::retarget(project, shot_id)?;
+                    Ok((value, effect))
+                })?;
+                let mut notice = format!("{verb}{}", effect.notice);
+                for line in &effect.pushed {
+                    notice.push_str(line);
+                }
+                Ok((value, notice))
+            }
+        }
     }
 
     /// Runs thumbnail, waveform, strip, and proxy work that import left pending.
@@ -785,6 +884,67 @@ impl Editor {
             .flat_map(|episode| episode.scenes.iter().flat_map(|scene| scene.shots.iter()))
             .collect()
     }
+}
+
+fn choice_error(choice: follow::TimelineChoice) -> VediaError {
+    let details = serde_json::json!({
+        "summary": choice.summary,
+        "changes": choice.changes,
+        "apply_label": choice.apply_label,
+        "keep_label": choice.keep_label,
+    });
+    VediaError::new("timeline_choice", choice.summary).with_details(details)
+}
+
+fn add_version_to(
+    project: &mut Project,
+    shot_id: &str,
+    slot: SlotName,
+    asset_id: &str,
+    source_in_us: Option<i64>,
+    source_out_us: Option<i64>,
+) -> Result<String, VediaError> {
+    let asset = project.asset(asset_id)?.clone();
+    match slot {
+        SlotName::Picture if !matches!(asset.kind, AssetKind::Video | AssetKind::Image) => {
+            return Err(VediaError::new("wrong_kind", "画面槽位只接受视频或图片"));
+        }
+        SlotName::Voice | SlotName::Original
+            if !asset.probe.as_ref().is_some_and(|probe| probe.has_audio) =>
+        {
+            return Err(VediaError::new(
+                "wrong_kind",
+                "这个素材没有音轨，不能作为配音或原声",
+            ));
+        }
+        _ => {}
+    }
+    let inn = source_in_us.unwrap_or(0);
+    if let Some(out) = source_out_us {
+        timeline::check_source_range(&asset, inn, out)?;
+    }
+    let count = project.shot(shot_id)?.slot(slot).versions.len() + 1;
+    let id = timeutil::new_id();
+    let version = crate::model::AssetVersion {
+        id: id.clone(),
+        asset_id: asset_id.to_string(),
+        label: format!("v{count}"),
+        source_in_us: inn,
+        source_out_us,
+        created_at: now_iso(),
+        note: String::new(),
+    };
+    {
+        let shot = project.shot_mut(shot_id)?;
+        {
+            let slot = shot.slot_mut(slot);
+            slot.versions.push(version);
+            slot.current_version_id = Some(id.clone());
+        }
+        shot.duration_acknowledged = false;
+    }
+    timeline::sync_shot_flags(project, shot_id)?;
+    Ok(id)
 }
 
 fn sanitize_folder(name: &str) -> String {

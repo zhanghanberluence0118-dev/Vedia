@@ -7,6 +7,7 @@
 pub mod api;
 pub mod derive;
 pub mod editor;
+pub mod follow;
 pub mod error;
 pub mod export;
 pub mod ingest;
