@@ -12,7 +12,7 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path as FsPath;
 use std::path::PathBuf;
@@ -26,6 +26,14 @@ const APP_JS: &str = include_str!("../ui/app.js");
 const APP_CSS: &str = include_str!("../ui/app.css");
 const BODY_LIMIT: usize = 2 * 1024 * 1024 * 1024 + 8 * 1024 * 1024;
 
+#[derive(Clone, Serialize)]
+pub struct DeriveJob {
+    pub asset_id: String,
+    pub name: String,
+    pub stage: String,
+    pub progress: f32,
+}
+
 pub struct Session {
     pub editor: Option<Editor>,
     pub export_running: bool,
@@ -35,6 +43,8 @@ pub struct Session {
     pub export_progress: Arc<AtomicU32>,
     pub export_cancel: Arc<AtomicBool>,
     pub export_pid: Arc<AtomicU32>,
+    pub derive_jobs: Vec<DeriveJob>,
+    pub derive_worker: bool,
 }
 
 impl Default for Session {
@@ -48,6 +58,8 @@ impl Default for Session {
             export_progress: Arc::new(AtomicU32::new(0)),
             export_cancel: Arc::new(AtomicBool::new(false)),
             export_pid: Arc::new(AtomicU32::new(0)),
+            derive_jobs: Vec::new(),
+            derive_worker: false,
         }
     }
 }
@@ -118,7 +130,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/timeline/place", post(place_clip))
         .route("/api/timeline/assemble", post(assemble))
         .route("/api/clips/update", post(update_clip))
+        .route("/api/clips/split", post(split_clip))
+        .route("/api/clips/move", post(move_clip))
         .route("/api/clips/delete", post(delete_clip))
+        .route("/api/shots/resolve", post(resolve_duration))
         .route("/api/tracks/mute", post(mute_track))
         .route("/api/subtitles", post(add_cue))
         .route("/api/subtitles/update", post(update_cue))
@@ -127,6 +142,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/settings", post(update_settings))
         .route("/api/media/:id", get(media_file))
         .route("/api/derived/:id/:kind", get(derived_file))
+        .route("/api/strip/:id/:index", get(strip_frame))
         .route("/api/preview/frame", get(preview_frame))
         .route("/api/export", post(start_export))
         .route("/api/export/status", get(export_status))
@@ -179,6 +195,195 @@ fn lock(state: &AppState) -> Result<std::sync::MutexGuard<'_, Session>, ApiError
         .map_err(|_| ApiError(VediaError::new("internal", "内部锁失效")))
 }
 
+fn enqueue_pending(state: &AppState) {
+    let start = {
+        let Ok(mut session) = state.session.lock() else {
+            return;
+        };
+        let Some(editor) = session.editor.as_ref() else {
+            return;
+        };
+        let pending: Vec<(String, String)> = editor
+            .project
+            .assets
+            .iter()
+            .filter(|asset| crate::derive::asset_needs_derived(asset))
+            .map(|asset| (asset.id.clone(), asset.original_name.clone()))
+            .collect();
+        for (asset_id, name) in pending {
+            let busy = session.derive_jobs.iter().any(|job| {
+                job.asset_id == asset_id && job.stage != "done" && job.stage != "failed"
+            });
+            if busy {
+                continue;
+            }
+            session
+                .derive_jobs
+                .retain(|job| job.asset_id != asset_id);
+            session.derive_jobs.push(DeriveJob {
+                asset_id,
+                name,
+                stage: "queued".into(),
+                progress: 0.0,
+            });
+        }
+        let has_queued = session
+            .derive_jobs
+            .iter()
+            .any(|job| job.stage == "queued");
+        if has_queued && !session.derive_worker {
+            session.derive_worker = true;
+            true
+        } else {
+            false
+        }
+    };
+    if start {
+        let state = state.clone();
+        tokio::spawn(async move {
+            derive_worker(state).await;
+        });
+    }
+}
+
+async fn derive_worker(state: AppState) {
+    loop {
+        let work = {
+            let Ok(mut session) = state.session.lock() else {
+                return;
+            };
+            let Some(index) = session
+                .derive_jobs
+                .iter()
+                .position(|job| job.stage == "queued")
+            else {
+                session.derive_jobs.retain(|job| job.stage != "done");
+                session.derive_worker = false;
+                return;
+            };
+            let asset_id = session.derive_jobs[index].asset_id.clone();
+            let prepared = session.editor.as_ref().and_then(|editor| {
+                let asset = editor.project.asset(&asset_id).ok()?;
+                if !crate::derive::asset_needs_derived(asset) {
+                    return None;
+                }
+                Some(WorkItem {
+                    project_id: editor.project.id.clone(),
+                    asset: asset.clone(),
+                    dir: editor.dir.clone(),
+                    fps: editor.project.settings.fps.clone(),
+                })
+            });
+            if prepared.is_none() {
+                session.derive_jobs[index].stage = if session.editor.is_none() {
+                    "failed".into()
+                } else {
+                    "done".into()
+                };
+                session.derive_jobs[index].progress = 1.0;
+                continue;
+            }
+            session.derive_jobs[index].stage = "thumbnail".into();
+            session.derive_jobs[index].progress = 0.02;
+            prepared.unwrap()
+        };
+        let progress_state = state.clone();
+        let commit_state = state.clone();
+        let asset_id = work.asset.id.clone();
+        let project_id = work.project_id.clone();
+        let mut asset = work.asset;
+        let dir = work.dir;
+        let fps = work.fps;
+        let progress_id = asset_id.clone();
+        let commit_id = asset_id.clone();
+        let commit_project = project_id.clone();
+        let generated = tokio::task::spawn_blocking(move || {
+            crate::derive::generate(
+                &dir,
+                &mut asset,
+                &fps,
+                &move |stage, frac| {
+                    if let Ok(mut session) = progress_state.session.lock() {
+                        if let Some(job) = session
+                            .derive_jobs
+                            .iter_mut()
+                            .find(|job| job.asset_id == progress_id)
+                        {
+                            job.stage = stage.to_string();
+                            job.progress = frac;
+                        }
+                    }
+                },
+                &move |derived| {
+                    if let Ok(mut session) = commit_state.session.lock() {
+                        let same_project = session
+                            .editor
+                            .as_ref()
+                            .is_some_and(|editor| editor.project.id == commit_project);
+                        if same_project {
+                            if let Some(editor) = session.editor.as_mut() {
+                                if let Ok(slot) = editor.project.asset_mut(&commit_id) {
+                                    slot.derived = derived.clone();
+                                }
+                                editor.project.updated_at = crate::timeutil::now_iso();
+                                let _ = editor.save_file();
+                            }
+                        }
+                    }
+                },
+            )
+            .map(|_| asset.derived)
+        })
+        .await;
+        if let Ok(mut session) = state.session.lock() {
+            let same_project = session
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.project.id == project_id);
+            if same_project {
+                if let Ok(derived) = generated.as_ref().map(|inner| inner.as_ref()) {
+                    if let Ok(files) = derived {
+                        if let Some(editor) = session.editor.as_mut() {
+                            if let Ok(slot) = editor.project.asset_mut(&asset_id) {
+                                slot.derived = (*files).clone();
+                            }
+                            let _ = editor.save_file();
+                        }
+                    }
+                }
+            }
+            if let Some(job) = session
+                .derive_jobs
+                .iter_mut()
+                .find(|job| job.asset_id == asset_id)
+            {
+                let failed = generated.is_err()
+                    || generated
+                        .as_ref()
+                        .ok()
+                        .and_then(|inner| inner.as_ref().err())
+                        .is_some();
+                if failed {
+                    job.stage = "failed".into();
+                } else {
+                    job.stage = "done".into();
+                    job.progress = 1.0;
+                }
+            }
+            session
+                .derive_jobs
+                .retain(|job| job.stage != "done");
+        }
+    }
+}
+
+struct WorkItem {
+    project_id: String,
+    asset: crate::model::Asset,
+    dir: std::path::PathBuf,
+    fps: String,
+}
+
 fn suggested_parent() -> String {
     std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
@@ -221,6 +426,7 @@ fn view(session: &Session, notice: Option<String>) -> Value {
             "error": session.export_error,
             "output_file": session.export_output,
         },
+        "derive_jobs": session.derive_jobs,
         "notice": notice,
     })
 }
@@ -270,6 +476,7 @@ async fn style() -> Response {
 }
 
 async fn get_session(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    enqueue_pending(&state);
     let session = lock(&state)?;
     Ok(Json(view(&session, None)))
 }
@@ -299,6 +506,7 @@ async fn create_project(
     )?;
     let mut session = lock(&state)?;
     session.editor = Some(editor);
+    session.derive_jobs.clear();
     clear_export(&mut session);
     Ok(Json(view(&session, Some("项目已创建".into()))))
 }
@@ -313,10 +521,15 @@ async fn open_project(
     Json(body): Json<OpenBody>,
 ) -> Result<Json<Value>, ApiError> {
     let editor = Editor::open(FsPath::new(body.path.trim()))?;
-    let mut session = lock(&state)?;
-    session.editor = Some(editor);
-    clear_export(&mut session);
-    Ok(Json(view(&session, Some("项目已打开".into()))))
+    let body = {
+        let mut session = lock(&state)?;
+        session.editor = Some(editor);
+        session.derive_jobs.clear();
+        clear_export(&mut session);
+        view(&session, Some("项目已打开".into()))
+    };
+    enqueue_pending(&state);
+    Ok(Json(body))
 }
 
 async fn save_project(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
@@ -326,15 +539,23 @@ async fn save_project(State(state): State<AppState>) -> Result<Json<Value>, ApiE
 }
 
 async fn undo(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let mut session = lock(&state)?;
-    require(&mut session)?.undo()?;
-    Ok(Json(view(&session, Some("已撤销".into()))))
+    let body = {
+        let mut session = lock(&state)?;
+        require(&mut session)?.undo()?;
+        view(&session, Some("已撤销".into()))
+    };
+    enqueue_pending(&state);
+    Ok(Json(body))
 }
 
 async fn redo(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let mut session = lock(&state)?;
-    require(&mut session)?.redo()?;
-    Ok(Json(view(&session, Some("已重做".into()))))
+    let body = {
+        let mut session = lock(&state)?;
+        require(&mut session)?.redo()?;
+        view(&session, Some("已重做".into()))
+    };
+    enqueue_pending(&state);
+    Ok(Json(body))
 }
 
 async fn import_files(
@@ -416,6 +637,9 @@ async fn import_files(
             notice.push_str(" 另有文件失败：");
             notice.push_str(&err.message);
         }
+        drop(session);
+        enqueue_pending(&state);
+        let session = lock(&state)?;
         return Ok(Json(view(&session, Some(notice))));
     }
 }
@@ -445,10 +669,15 @@ async fn import_mock(
         with_audio: body.with_audio.unwrap_or(true),
         label: body.label.unwrap_or_else(|| "测试".into()),
     });
-    let mut session = lock(&state)?;
-    session.editor = Some(editor);
-    let report = result?;
-    Ok(Json(view(&session, Some(report.message))))
+    let message = {
+        let mut session = lock(&state)?;
+        session.editor = Some(editor);
+        let report = result?;
+        report.message
+    };
+    enqueue_pending(&state);
+    let session = lock(&state)?;
+    Ok(Json(view(&session, Some(message))))
 }
 
 #[derive(Deserialize)]
@@ -696,6 +925,7 @@ struct ClipBody {
     source_in_us: Option<i64>,
     source_out_us: Option<i64>,
     timeline_start_us: Option<i64>,
+    timeline_duration_us: Option<i64>,
 }
 
 async fn update_clip(
@@ -708,8 +938,67 @@ async fn update_clip(
         body.source_in_us,
         body.source_out_us,
         body.timeline_start_us,
+        body.timeline_duration_us,
     )?;
     Ok(Json(view(&session, None)))
+}
+
+#[derive(Deserialize)]
+struct SplitBody {
+    clip_id: String,
+    at_us: i64,
+}
+
+async fn split_clip(
+    State(state): State<AppState>,
+    Json(body): Json<SplitBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    require(&mut session)?.split_clip(&body.clip_id, body.at_us)?;
+    Ok(Json(view(
+        &session,
+        Some("已在播放头分割片段。撤销可以把它合回去。".into()),
+    )))
+}
+
+#[derive(Deserialize)]
+struct MoveClipBody {
+    clip_id: String,
+    direction: Option<i32>,
+    to_index: Option<usize>,
+}
+
+async fn move_clip(
+    State(state): State<AppState>,
+    Json(body): Json<MoveClipBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    if let Some(index) = body.to_index {
+        require(&mut session)?.move_clip_to(&body.clip_id, index)?;
+    } else {
+        require(&mut session)?.move_clip(&body.clip_id, body.direction.unwrap_or(0))?;
+    }
+    Ok(Json(view(&session, Some("已调整片段顺序。".into()))))
+}
+
+#[derive(Deserialize)]
+struct ResolveBody {
+    shot_id: String,
+    action: String,
+}
+
+async fn resolve_duration(
+    State(state): State<AppState>,
+    Json(body): Json<ResolveBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    require(&mut session)?.resolve_duration(&body.shot_id, &body.action)?;
+    let notice = if body.action == "accept" {
+        "已确认保持现状。装配仍按原来的时长规则，不会改源文件。"
+    } else {
+        "已把较长的一条收到和另一条一样长。时间线不会自动改，需要的话再按镜头装配。"
+    };
+    Ok(Json(view(&session, Some(notice.into()))))
 }
 
 async fn delete_clip(
@@ -865,6 +1154,39 @@ async fn media_file(
         };
         let full = editor.dir.join(rel);
         if !inside(&editor.dir, &full) {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        full
+    };
+    serve_path(path, request).await
+}
+
+async fn strip_frame(
+    State(state): State<AppState>,
+    Path((id, index)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let index: u32 = match index.parse() {
+        Ok(index) => index,
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    let path = {
+        let session = match lock(&state) {
+            Ok(session) => session,
+            Err(err) => return err.into_response(),
+        };
+        let Some(editor) = &session.editor else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if editor.project.asset(&id).is_err() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let full = editor
+            .dir
+            .join("cache/strips")
+            .join(&id)
+            .join(format!("{index:03}.jpg"));
+        if !inside(&editor.dir.join("cache/strips"), &full) {
             return StatusCode::BAD_REQUEST.into_response();
         }
         full

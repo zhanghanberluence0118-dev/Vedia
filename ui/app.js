@@ -7,8 +7,18 @@ let playing = false;
 let pxPerSec = 70;
 let playTimer = 0;
 let lastTick = 0;
-let lastFrameBucket = -1;
 let frameFallback = new Set();
+let nativeFallback = new Set();
+let compare = null;
+let compareAudio = null;
+let drag = null;
+let previewOverride = null;
+let frameBusy = false;
+let frameQueued = null;
+let seekRaf = 0;
+let seekWanted = null;
+let derivePoll = 0;
+let lastPreciseAt = 0;
 const audioEls = new Map();
 
 const TRACKS = [
@@ -85,13 +95,16 @@ function applySession(data) {
   if (!data || !Object.prototype.hasOwnProperty.call(data, "project")) return;
   session = data;
   if (data.notice) toast(data.notice, false);
+  else toast("", false);
   render();
+  watchDerive();
 }
 
 async function loadSession() {
   const data = await api("/api/session");
   session = data;
   render();
+  watchDerive();
 }
 
 function sourceRange() {
@@ -127,8 +140,44 @@ function render() {
   renderStructure();
   renderMedia();
   renderTimeline();
+  renderDerive();
   document.getElementById("timecode").textContent = formatUs(playheadUs);
   syncPreview(playheadUs, { force: !playing });
+}
+
+function frameUs() {
+  const fps = project()?.settings?.fps || "25/1";
+  const [n, d] = fps.split("/").map(Number);
+  if (!n) return 40000;
+  return Math.max(1, Math.round((1000000 * (d || 1)) / n));
+}
+
+function findShot(id) {
+  for (const episode of project()?.episodes || []) {
+    for (const scene of episode.scenes) {
+      const shot = scene.shots.find((item) => item.id === id);
+      if (shot) return shot;
+    }
+  }
+  return null;
+}
+
+function findClip(id) {
+  const episode = activeEpisode();
+  if (!episode) return null;
+  for (const track of episode.tracks) {
+    const clip = track.clips.find((item) => item.id === id);
+    if (clip) return { clip, kind: track.kind };
+  }
+  return null;
+}
+
+function versionSpanUs(version, asset) {
+  if (!version) return null;
+  const inn = version.source_in_us || 0;
+  const out = version.source_out_us || asset?.probe?.duration_us;
+  if (out == null || out <= inn) return asset?.kind === "image" ? null : null;
+  return out - inn;
 }
 
 function renderBanner() {
@@ -164,7 +213,82 @@ function renderFooter() {
   const preview = tools?.preview_video_encoder ? `预览代理 ${tools.preview_video_encoder}` : "预览使用抽帧";
   const gpl = tools?.configuration_has_gpl ? "系统 FFmpeg 带 --enable-gpl，Vedia 只把它当外部程序调用" : "";
   const x264 = tools?.libx264_present ? "检测到 libx264，但默认不用" : "";
-  document.getElementById("status").textContent = [dir, enc, preview, gpl, x264, "空格播放，Ctrl+Z 撤销，Delete 删除选中片段"].filter(Boolean).join(" · ");
+  document.getElementById("status").textContent = [dir, enc, preview, gpl, x264, "空格播放，拖边缘修剪，S 分割，Delete 删除，Ctrl+Z 撤销"].filter(Boolean).join(" · ");
+}
+
+function renderDerive() {
+  const jobs = (session?.derive_jobs || []).filter((job) => job.stage !== "done");
+  const bar = document.getElementById("derive-bar");
+  if (!bar) return;
+  if (!jobs.length) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  const job = jobs[0];
+  const labels = {
+    queued: "排队",
+    thumbnail: "缩略图",
+    waveform: "波形",
+    strip: "预览条",
+    proxy: "预览代理",
+    failed: "失败",
+    done: "完成",
+  };
+  const pct = Math.round((job.progress || 0) * 100);
+  document.getElementById("derive-fill").style.width = `${pct}%`;
+  document.getElementById("derive-text").textContent = `后台生成 ${job.name}：${labels[job.stage] || job.stage} ${pct}% · 还有 ${jobs.length} 个任务。导入已经返回，可以继续剪。`;
+}
+
+function watchDerive() {
+  const jobs = session?.derive_jobs || [];
+  const pending = (project()?.assets || []).some((asset) =>
+    ["thumbnail_status", "waveform_status", "proxy_status"].some((key) => asset.derived[key] === "pending"));
+  const active = pending || jobs.some((job) => job.stage !== "done" && job.stage !== "failed");
+  if (!active || derivePoll) return;
+  const tick = async () => {
+    const still = (project()?.assets || []).some((asset) =>
+      ["thumbnail_status", "waveform_status", "proxy_status"].some((key) => asset.derived[key] === "pending"))
+      || (session?.derive_jobs || []).some((job) => job.stage !== "done" && job.stage !== "failed");
+    if (!still) {
+      derivePoll = 0;
+      renderDerive();
+      return;
+    }
+    try {
+      const data = await api("/api/session");
+      const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+      if (drag || typing) {
+        if (session) session.derive_jobs = data.derive_jobs || [];
+        renderDerive();
+      } else {
+        const before = JSON.stringify((session?.project?.assets || []).map((asset) => [asset.id, asset.derived]));
+        session = data;
+        const after = JSON.stringify((data.project?.assets || []).map((asset) => [asset.id, asset.derived]));
+        if (before !== after) render();
+        else renderDerive();
+      }
+    } catch (err) {
+      toast(err.message, true);
+    }
+    derivePoll = setTimeout(tick, 700);
+  };
+  derivePoll = setTimeout(tick, 400);
+}
+
+function confirmShots() {
+  const found = [];
+  for (const episode of project().episodes) {
+    for (const scene of episode.scenes) {
+      for (const shot of scene.shots) {
+        const timing = session.shot_timings?.[shot.id];
+        if (timing?.status === "needs_confirm" || shot.duration_status === "needs_confirm") {
+          found.push(shot);
+        }
+      }
+    }
+  }
+  return found;
 }
 
 function renderStructure() {
@@ -174,6 +298,14 @@ function renderStructure() {
   let html = `<h2>${esc(p.name)}</h2><div class="meta">${esc(session.project_dir || "")}</div>`;
   html += `<div class="row"><select data-change="aspect">${["9:16", "16:9", "1:1"].map((a) => `<option ${p.settings.aspect === a ? "selected" : ""}>${a}</option>`).join("")}</select>`;
   html += `<select data-change="fps">${["24/1", "25/1", "30/1", "30000/1001"].map((f) => `<option ${p.settings.fps === f ? "selected" : ""}>${f}</option>`).join("")}</select></div>`;
+  const pending = confirmShots();
+  if (pending.length) {
+    html += `<div class="warn-box"><span>时长待确认 ${pending.length}</span>`;
+    for (const shot of pending) {
+      html += `<button type="button" data-action="select-shot" data-id="${shot.id}">${esc(shot.title)}</button>`;
+    }
+    html += `</div>`;
+  }
   html += `<div class="row"><button type="button" data-action="add-episode">新建集</button></div>`;
   for (const episode of p.episodes) {
     const on = episode.id === ep.id ? "selected" : "";
@@ -197,12 +329,39 @@ function renderStructure() {
   document.getElementById("structure").scrollTop = scroll;
 }
 
+function versionChips(shot, slot) {
+  const data = shot.slots[slot];
+  if (!data.versions.length) return "";
+  let html = `<div class="versions">`;
+  for (const version of data.versions) {
+    const asset = project().assets.find((item) => item.id === version.asset_id);
+    const current = data.current_version_id === version.id;
+    const comparing = compare && compare.shotId === shot.id && compare.slot === slot && compare.versionId === version.id;
+    const thumb = slot === "picture" && asset?.derived.thumbnail_status === "ready" ? `/api/derived/${asset.id}/thumb` : "";
+    const span = versionSpanUs(version, asset);
+    const dur = span ? `${usToSec(span)}s` : "";
+    html += `<button type="button" class="chip ${current ? "current" : ""} ${comparing ? "comparing" : ""}" data-action="compare-version" data-shot="${shot.id}" data-slot="${slot}" data-version="${version.id}">${thumb ? `<img src="${thumb}" alt="">` : ""}${esc(version.label)}${current ? " 当前" : ""} ${esc(dur)}</button>`;
+  }
+  html += `</div>`;
+  return html;
+}
+
 function renderShot(shot) {
   const timing = session.shot_timings?.[shot.id];
   const selected = shot.id === selectedShot ? "selected" : "";
-  let html = `<div class="card ${selected}" data-shot-id="${shot.id}"><div class="row"><strong>${esc(shot.title)}</strong><span class="meta" title="${esc(shot.id)}">ID ${esc(shot.id.slice(0, 8))}</span></div>`;
+  const needs = timing?.status === "needs_confirm" || shot.duration_status === "needs_confirm";
+  let html = `<div class="card ${selected}" data-shot-id="${shot.id}"><div class="row"><strong>${esc(shot.title)}</strong>`;
+  if (needs) html += `<span class="badge">时长待确认</span>`;
+  else if ((shot.duration_warning || timing?.warning || "").includes("已确认")) html += `<span class="badge quiet">已确认</span>`;
+  html += `<span class="meta" title="${esc(shot.id)}">ID ${esc(shot.id.slice(0, 8))}</span></div>`;
+  html += `<div class="row"><button type="button" data-action="move-shot" data-id="${shot.id}" data-dir="-1">上移</button><button type="button" data-action="move-shot" data-id="${shot.id}" data-dir="1">下移</button></div>`;
   html += `<div class="meta">装配时长 ${timing ? usToSec(timing.duration_us) : "?"} 秒</div>`;
+  html += versionChips(shot, "picture");
+  html += versionChips(shot, "voice");
   if (shot.duration_warning || timing?.warning) html += `<div class="warn">${esc(shot.duration_warning || timing.warning)}</div>`;
+  if (needs) {
+    html += `<div class="row"><button type="button" data-action="resolve-duration" data-id="${shot.id}" data-how="shorten_longer">缩短较长的一条</button><button type="button" data-action="resolve-duration" data-id="${shot.id}" data-how="accept">保持现状</button></div>`;
+  }
   if (shot.id === selectedShot) {
     html += `<input data-change="shot-title" data-id="${shot.id}" value="${esc(shot.title)}">`;
     html += `<textarea data-change="shot-description" data-id="${shot.id}" placeholder="画面描述">${esc(shot.picture_description)}</textarea>`;
@@ -212,7 +371,7 @@ function renderShot(shot) {
     if (shot.duration_locked) {
       html += `<input data-change="manual-duration" data-id="${shot.id}" type="number" min="0.1" step="0.1" value="${usToSec(shot.manual_duration_us || timing?.duration_us || 3000000)}">`;
     }
-    html += `<div class="row"><button type="button" data-action="move-shot" data-id="${shot.id}" data-dir="-1">上移</button><button type="button" data-action="move-shot" data-id="${shot.id}" data-dir="1">下移</button><button type="button" data-action="delete-shot" data-id="${shot.id}">删除镜头</button><button type="button" data-action="dialogue-cue" data-id="${shot.id}">台词做成字幕</button></div>`;
+    html += `<div class="row"><button type="button" data-action="delete-shot" data-id="${shot.id}">删除镜头</button><button type="button" data-action="dialogue-cue" data-id="${shot.id}">台词做成字幕</button></div>`;
     for (const [slot, label] of [["picture", "画面"], ["voice", "配音"], ["original", "原声"]]) {
       const data = shot.slots[slot];
       html += `<h3>${label}</h3>`;
@@ -220,7 +379,7 @@ function renderShot(shot) {
       for (const version of data.versions) {
         const asset = project().assets.find((a) => a.id === version.asset_id);
         const current = data.current_version_id === version.id;
-        html += `<div class="row"><label><input type="radio" name="${shot.id}-${slot}" data-action="use-version" data-shot="${shot.id}" data-slot="${slot}" data-version="${version.id}" ${current ? "checked" : ""}> ${esc(version.label)} ${esc(asset ? asset.original_name : "")}</label><button type="button" data-action="delete-version" data-shot="${shot.id}" data-slot="${slot}" data-version="${version.id}">删除版本</button></div>`;
+        html += `<div class="row"><span>${esc(version.label)} ${esc(asset ? asset.original_name : "")}${current ? " · 当前" : ""}</span><button type="button" data-action="use-version" data-shot="${shot.id}" data-slot="${slot}" data-version="${version.id}">用作当前</button><button type="button" data-action="delete-version" data-shot="${shot.id}" data-slot="${slot}" data-version="${version.id}">删除版本</button></div>`;
       }
       html += `<button type="button" data-action="add-version" data-shot="${shot.id}" data-slot="${slot}">把选中素材加入${label}</button>`;
     }
@@ -257,11 +416,17 @@ function renderMedia() {
     const selected = asset.id === selectedAsset ? "selected" : "";
     const dur = probe.duration_us ? `${usToSec(probe.duration_us)} 秒` : asset.kind;
     const size = probe.display_width ? `${probe.display_width}×${probe.display_height}` : "";
+    const job = (session.derive_jobs || []).find((item) => item.asset_id === asset.id && item.stage !== "done");
+    const pending = ["thumbnail_status", "waveform_status", "proxy_status"].some((key) => asset.derived[key] === "pending");
+    const stage = job ? `后台 ${job.stage} ${Math.round((job.progress || 0) * 100)}%` : (pending ? "等待后台生成" : `代理 ${asset.derived.proxy_status} · 波形 ${asset.derived.waveform_status}`);
+    const width = job ? Math.round((job.progress || 0) * 100) : 0;
     return `<article class="asset ${selected}" draggable="true" data-asset-id="${asset.id}">
       ${thumb ? `<img src="${thumb}" alt="">` : `<div class="meta">${esc(asset.kind)}</div>`}
       <div><strong>${esc(asset.original_name)}</strong>
       <div class="meta">${esc(asset.kind)} · ${esc(dur)} ${esc(size)} · ${esc(asset.source)}</div>
-      <div class="meta">代理 ${esc(asset.derived.proxy_status)} · 波形 ${esc(asset.derived.waveform_status)}</div></div></article>`;
+      <div class="meta">${esc(stage)}</div>
+      ${job ? `<div class="bar"><span style="width:${width}%"></span></div>` : ""}
+      </div></article>`;
   }).join("") || `<p class="hint">把文件拖到这里，或使用上面的文件选择。也可以生成本地测试素材。</p>`;
 }
 
@@ -270,21 +435,37 @@ function renderTimeline() {
   const scroll = document.querySelector("#timeline .tl-scroll")?.scrollLeft || 0;
   const end = timelineEnd();
   const width = Math.max(900, (end / 1e6) * pxPerSec + 240);
-  let html = `<div class="tl-scroll" id="tl-scroll"><div class="tl-inner" style="width:${width}px">`;
-  html += `<div class="ruler" data-lane="1">${ticks(width)}</div>`;
+  const found = selectedClip ? findClip(selectedClip) : null;
+  const clip = found?.clip;
+  let html = `<div class="tl-tools">`;
+  html += `<button type="button" data-action="split-clip">在播放头分割</button>`;
+  html += `<button type="button" data-action="delete-clip" ${clip ? "" : "disabled"}>删除</button>`;
+  html += `<button type="button" data-action="move-clip" data-dir="-1" ${clip ? "" : "disabled"}>前移</button>`;
+  html += `<button type="button" data-action="move-clip" data-dir="1" ${clip ? "" : "disabled"}>后移</button>`;
+  html += `<label>入点<input data-change="clip-in" data-id="${clip ? clip.id : ""}" type="number" min="0" step="0.1" ${clip ? "" : "disabled"} value="${clip ? usToSec(clip.source_in_us) : ""}"></label>`;
+  html += `<label>出点<input data-change="clip-out" data-id="${clip ? clip.id : ""}" type="number" min="0" step="0.1" ${clip ? "" : "disabled"} value="${clip ? usToSec(clip.source_out_us) : ""}"></label>`;
+  if (!clip) html += `<span class="meta">选中片段后可修剪、分割、删除或改顺序</span>`;
+  html += `</div><div class="tl-body"><div class="tl-labels"><div class="ruler-spacer"></div>`;
   for (const [kind, label] of TRACKS) {
-    const track = ep.tracks.find((t) => t.kind === kind);
-    html += `<div class="lane" data-track="${kind}" data-lane="1"><span class="lane-label">${label} <button type="button" data-action="mute" data-track="${kind}">${track?.muted ? "取消静音" : "静音"}</button></span>`;
-    for (const clip of track?.clips || []) html += clipHtml(clip, kind);
+    const track = ep.tracks.find((item) => item.kind === kind);
+    html += `<div class="lane-label">${label} <button type="button" data-action="mute" data-track="${kind}">${track?.muted ? "取消静音" : "静音"}</button></div>`;
+  }
+  html += `<div class="lane-label">字幕</div></div>`;
+  html += `<div class="tl-scroll" id="tl-scroll"><div class="tl-inner" style="width:${width}px">`;
+  html += `<div class="ruler" data-lane="1">${ticks(width)}</div>`;
+  for (const [kind] of TRACKS) {
+    const track = ep.tracks.find((item) => item.kind === kind);
+    html += `<div class="lane" data-track="${kind}" data-lane="1">`;
+    for (const item of track?.clips || []) html += clipHtml(item, kind);
     html += `</div>`;
   }
-  html += `<div class="lane" data-lane="1"><span class="lane-label">字幕</span>`;
+  html += `<div class="lane" data-lane="1">`;
   for (const cue of ep.subtitles) {
     const left = (cue.start_us / 1e6) * pxPerSec;
     const w = Math.max(8, ((cue.end_us - cue.start_us) / 1e6) * pxPerSec);
     html += `<div class="clip kind-subtitle" style="left:${left}px;width:${w}px">${esc(cue.text)}</div>`;
   }
-  html += `</div><div class="playhead" style="left:${(playheadUs / 1e6) * pxPerSec}px"></div></div></div>`;
+  html += `</div><div class="playhead" style="left:${(playheadUs / 1e6) * pxPerSec}px"></div></div></div></div>`;
   document.getElementById("timeline").innerHTML = html;
   const scroller = document.getElementById("tl-scroll");
   if (scroller) scroller.scrollLeft = scroll;
@@ -303,7 +484,7 @@ function clipHtml(clip, kind) {
   const w = Math.max(8, (clip.timeline_duration_us / 1e6) * pxPerSec);
   const asset = project().assets.find((a) => a.id === clip.asset_id);
   const wave = asset && asset.derived.waveform_status === "ready" ? `background-image:linear-gradient(rgba(0,0,0,.35),rgba(0,0,0,.35)),url(/api/derived/${asset.id}/wave);background-size:100% 100%;` : "";
-  return `<div class="clip kind-${kind} ${clip.id === selectedClip ? "selected" : ""}" data-clip-id="${clip.id}" style="left:${left}px;width:${w}px;${wave}">${esc(clip.label)}${clip.hold_last_frame ? " · 末帧" : ""}</div>`;
+  return `<div class="clip kind-${kind} ${clip.id === selectedClip ? "selected" : ""}" data-clip-id="${clip.id}" style="left:${left}px;width:${w}px;${wave}"><span class="handle left" data-edge="in"></span>${esc(clip.label)}${clip.hold_last_frame ? " · 末帧" : ""}<span class="handle right" data-edge="out"></span></div>`;
 }
 
 function timelineEnd() {
@@ -328,8 +509,171 @@ function updateSubs(us) {
   document.getElementById("preview-subs").textContent = cues.map((c) => c.text).join("\n");
 }
 
+function playableUrl(asset) {
+  if (!asset || asset.kind !== "video" || frameFallback.has(asset.id)) return null;
+  if (asset.derived.proxy_status === "ready") return `/api/derived/${asset.id}/proxy`;
+  const ext = (asset.original_name.split(".").pop() || "").toLowerCase();
+  if (!nativeFallback.has(asset.id) && (ext === "mp4" || ext === "webm")) return `/api/media/${asset.id}`;
+  return null;
+}
+
+function stripUrl(asset, sourceUs) {
+  const count = asset?.derived?.strip_count || 0;
+  const step = asset?.derived?.strip_step_us || 0;
+  if (!count || !step) return null;
+  const index = Math.max(0, Math.min(count - 1, Math.floor(sourceUs / step)));
+  return `/api/strip/${asset.id}/${index}`;
+}
+
+function seekVideo(video, seconds, scrub) {
+  seekWanted = { video, seconds: Math.max(0, seconds), scrub: !!scrub };
+  if (seekRaf) return;
+  seekRaf = requestAnimationFrame(() => {
+    seekRaf = 0;
+    const want = seekWanted;
+    if (!want || !want.video) return;
+    if (want.video.readyState < 1) return;
+    if (Math.abs(want.video.currentTime - want.seconds) < 0.04) return;
+    if (want.scrub && typeof want.video.fastSeek === "function") want.video.fastSeek(want.seconds);
+    else want.video.currentTime = want.seconds;
+  });
+}
+
+function ensureVideo(video, url, key) {
+  if (video.dataset.srcUrl === url && video.dataset.clipKey === key) return;
+  video.dataset.srcUrl = url;
+  video.dataset.clipKey = key;
+  video.src = url;
+}
+
+function requestPreciseFrame(us) {
+  frameQueued = Math.max(0, us);
+  if (frameBusy) return;
+  frameBusy = true;
+  const want = frameQueued;
+  const img = document.getElementById("preview-image");
+  const req = new Image();
+  req.onload = () => {
+    if (!compare && !previewOverride) img.src = req.src;
+    img.style.display = "block";
+    frameBusy = false;
+    if (frameQueued != null && Math.abs(frameQueued - want) > 120000) requestPreciseFrame(frameQueued);
+  };
+  req.onerror = () => { frameBusy = false; };
+  req.src = `/api/preview/frame?us=${Math.floor(want / 100000) * 100000}`;
+}
+
+function showAssetFrame(asset, sourceUs, opts = {}) {
+  const video = document.getElementById("preview-video");
+  const img = document.getElementById("preview-image");
+  sourceUs = Math.max(0, sourceUs);
+  if (!asset) {
+    video.pause();
+    video.style.display = "none";
+    img.style.display = "none";
+    return;
+  }
+  if (asset.kind === "image") {
+    video.pause();
+    video.style.display = "none";
+    img.src = `/api/media/${asset.id}`;
+    img.style.display = "block";
+    return;
+  }
+  const url = playableUrl(asset);
+  if (url && !opts.forceFrame) {
+    const key = `${opts.clipId || asset.id}:${url}`;
+    const driving = playing && !opts.scrub && !opts.force && video.dataset.clipKey === key && !video.paused;
+    ensureVideo(video, url, key);
+    if (!driving) seekVideo(video, sourceUs / 1e6, opts.scrub || opts.force);
+    video.style.display = "block";
+    img.style.display = "none";
+    if (playing && !compare && !previewOverride && !opts.scrub && video.paused) video.play().catch(() => {});
+    if (!playing || opts.scrub) video.pause();
+    return;
+  }
+  video.pause();
+  video.style.display = "none";
+  const strip = stripUrl(asset, sourceUs);
+  const thumb = asset.derived.thumbnail_status === "ready" ? `/api/derived/${asset.id}/thumb` : "";
+  if (opts.scrub) {
+    img.src = strip || thumb || img.src;
+    if (img.src) img.style.display = "block";
+    return;
+  }
+  if (strip && !opts.precise) {
+    img.src = strip;
+    img.style.display = "block";
+    return;
+  }
+  if (opts.precise || !strip) {
+    const now = performance.now();
+    if (!playing || now - lastPreciseAt > 700) {
+      lastPreciseAt = now;
+      requestPreciseFrame(opts.timelineUs ?? sourceUs);
+    } else if (strip || thumb) {
+      img.src = strip || thumb;
+    }
+    img.style.display = "block";
+  }
+}
+
+function stopCompareAudio() {
+  if (compareAudio) {
+    compareAudio.pause();
+    compareAudio.src = "";
+    compareAudio = null;
+  }
+}
+
+function showCompare() {
+  const shot = findShot(compare.shotId);
+  const slot = shot?.slots?.[compare.slot];
+  const version = slot?.versions?.find((item) => item.id === compare.versionId);
+  const asset = project().assets.find((item) => item.id === version?.asset_id);
+  const bar = document.getElementById("compare-bar");
+  const currentVersion = slot?.current_version_id === version?.id;
+  const key = `${compare.shotId}:${compare.slot}:${compare.versionId}:${currentVersion}`;
+  if (bar.dataset.key !== key) {
+    bar.dataset.key = key;
+    const current = currentVersion;
+    const kind = compare.slot === "voice" ? "配音" : compare.slot === "original" ? "原声" : "画面";
+    bar.innerHTML = `<span>正在比较${kind} ${esc(version?.label || "")}${current ? "（当前版本）" : ""}。切换当前版本不会改时间线。</span><button type="button" data-action="use-compared">用作当前版本</button><button type="button" data-action="clear-compare">返回时间线</button>`;
+  }
+  bar.hidden = false;
+  if (!asset || !version) return;
+  if (compare.slot === "voice" || compare.slot === "original") {
+    const url = `/api/media/${asset.id}`;
+    if (!compareAudio || compareAudio.dataset.url !== url) {
+      stopCompareAudio();
+      compareAudio = new Audio(url);
+      compareAudio.dataset.url = url;
+      compareAudio.currentTime = Math.max(0, (version.source_in_us || 0) / 1e6);
+      compareAudio.play().catch(() => {});
+    }
+    document.getElementById("preview-subs").textContent = "正在听这条声音，可和另一条版本来回点选";
+    return;
+  }
+  showAssetFrame(asset, version.source_in_us || 0, { scrub: true, clipId: `compare-${version.id}` });
+}
+
 function syncPreview(us, opts = {}) {
+  const bar = document.getElementById("compare-bar");
+  if (compare && !opts.ignoreCompare) {
+    updateSubs(us);
+    showCompare();
+    return;
+  }
+  if (bar) {
+    bar.hidden = true;
+    bar.dataset.key = "";
+  }
   updateSubs(us);
+  if (previewOverride) {
+    const asset = project().assets.find((item) => item.id === previewOverride.assetId);
+    showAssetFrame(asset, previewOverride.sourceUs, { scrub: true, clipId: `trim-${previewOverride.assetId}` });
+    return;
+  }
   const video = document.getElementById("preview-video");
   const img = document.getElementById("preview-image");
   const clip = pictureAt(us);
@@ -339,38 +683,24 @@ function syncPreview(us, opts = {}) {
     img.style.display = "none";
     return;
   }
-  const asset = project().assets.find((a) => a.id === clip.asset_id);
+  const asset = project().assets.find((item) => item.id === clip.asset_id);
   const into = us - clip.timeline_start_us;
   let sourceUs = clip.source_in_us + into;
-  if (sourceUs > clip.source_out_us) sourceUs = clip.source_out_us;
   const hold = clip.hold_last_frame && sourceUs >= clip.source_out_us - 1000;
-  const proxy = asset && asset.derived.proxy_status === "ready" && !frameFallback.has(asset.id) && !hold && asset.kind === "video";
-  if (proxy && !opts.forceFrame) {
-    const url = `/api/derived/${asset.id}/proxy`;
-    if (video.dataset.clipId !== clip.id) {
-      video.dataset.clipId = clip.id;
-      video.src = url;
-      video.onloadedmetadata = () => {
-        video.currentTime = (clip.source_in_us + Math.max(0, playheadUs - clip.timeline_start_us)) / 1e6;
-        if (playing) video.play().catch(() => {});
-      };
-    } else if (opts.force && Math.abs(video.currentTime * 1e6 - sourceUs) > 200000) {
-      video.currentTime = sourceUs / 1e6;
-    }
-    video.style.display = "block";
-    img.style.display = "none";
-    if (playing && video.paused) video.play().catch(() => {});
+  if (sourceUs > clip.source_out_us) sourceUs = Math.max(clip.source_in_us, clip.source_out_us - 1000);
+  if (hold) {
+    showAssetFrame(asset, sourceUs, { scrub: true, clipId: clip.id, force: opts.force });
+    video.pause();
     return;
   }
-  video.pause();
-  video.style.display = "none";
-  const bucket = Math.floor(us / 200000);
-  if (opts.force || bucket !== lastFrameBucket) {
-    lastFrameBucket = bucket;
-    img.src = `/api/preview/frame?us=${Math.max(0, us)}`;
-  }
-  if (asset?.kind === "image") img.src = `/api/media/${asset.id}`;
-  img.style.display = "block";
+  showAssetFrame(asset, sourceUs, {
+    scrub: opts.scrub,
+    force: opts.force,
+    precise: opts.precise || opts.forceFrame,
+    forceFrame: opts.forceFrame,
+    clipId: clip.id,
+    timelineUs: us,
+  });
 }
 
 function syncAudio(us, play) {
@@ -425,13 +755,31 @@ function tick(now) {
   if (!playing) return;
   const video = document.getElementById("preview-video");
   const clip = pictureAt(playheadUs);
-  if (video.style.display !== "none" && clip && video.dataset.clipId === clip.id && !video.paused && video.readyState >= 2) {
+  const videoKey = video.dataset.clipKey || "";
+  if (video.style.display !== "none" && clip && videoKey.startsWith(clip.id) && !video.paused && video.readyState >= 2 && !clip.hold_last_frame) {
     const rel = video.currentTime * 1e6 - clip.source_in_us;
     const next = clip.timeline_start_us + rel;
     if (video.currentTime * 1e6 >= clip.source_out_us - 30000) {
       setPlayhead(clip.timeline_start_us + clip.timeline_duration_us + 1000, { force: true });
     } else {
       setPlayhead(next, {});
+    }
+  } else if (video.style.display !== "none" && clip && videoKey.startsWith(clip.id) && clip.hold_last_frame) {
+    const sourceNow = clip.source_in_us + (playheadUs - clip.timeline_start_us);
+    if (sourceNow >= clip.source_out_us - 30000) {
+      video.pause();
+      const dt = now - lastTick;
+      lastTick = now;
+      const end = clip.timeline_start_us + clip.timeline_duration_us;
+      if (playheadUs + dt * 1000 >= end) setPlayhead(end + 1000, { force: true });
+      else setPlayhead(playheadUs + dt * 1000, { scrub: true });
+    } else if (!video.paused && video.readyState >= 2) {
+      const rel = video.currentTime * 1e6 - clip.source_in_us;
+      setPlayhead(clip.timeline_start_us + rel, {});
+    } else {
+      const dt = now - lastTick;
+      lastTick = now;
+      setPlayhead(playheadUs + dt * 1000, {});
     }
   } else {
     const dt = now - lastTick;
@@ -451,7 +799,7 @@ function tick(now) {
 async function upload(files) {
   const body = new FormData();
   for (const file of files) body.append("file", file);
-  toast("正在导入并生成缩略图、波形和预览代理…", false);
+  toast("正在复制并探测。缩略图和预览代理会在后台继续。", false);
   const data = await api("/api/import", { method: "POST", body });
   applySession(data);
 }
@@ -497,6 +845,16 @@ document.body.addEventListener("change", async (event) => {
       case "cue-text": await post("/api/subtitles/update", { cue_id: id, text: el.value }); break;
       case "cue-start": await post("/api/subtitles/update", { cue_id: id, start_us: secToUs(el.value) }); break;
       case "cue-end": await post("/api/subtitles/update", { cue_id: id, end_us: secToUs(el.value) }); break;
+      case "clip-in":
+      case "clip-out": {
+        const found = findClip(id);
+        if (!found) break;
+        const clip = found.clip;
+        const inn = el.dataset.change === "clip-in" ? secToUs(el.value) : clip.source_in_us;
+        const out = el.dataset.change === "clip-out" ? secToUs(el.value) : clip.source_out_us;
+        await post("/api/clips/update", { clip_id: id, source_in_us: inn, source_out_us: out });
+        break;
+      }
       default: break;
     }
   } catch (err) {
@@ -548,8 +906,57 @@ async function handleAction(el) {
     await post("/api/versions", { shot_id: el.dataset.shot || selectedShot, slot: el.dataset.slot, asset_id: selectedAsset, ...sourceRange() });
     return;
   }
+  if (action === "compare-version") {
+    selectedShot = el.dataset.shot;
+    const same = compare && compare.shotId === el.dataset.shot && compare.slot === el.dataset.slot && compare.versionId === el.dataset.version;
+    stopCompareAudio();
+    if (playing) { playing = false; document.getElementById("play-button").textContent = "播放"; cancelAnimationFrame(playTimer); }
+    compare = same ? null : { shotId: el.dataset.shot, slot: el.dataset.slot, versionId: el.dataset.version };
+    render();
+    return;
+  }
+  if (action === "use-compared") {
+    if (!compare) return;
+    await post("/api/versions/current", { shot_id: compare.shotId, slot: compare.slot, version_id: compare.versionId });
+    return;
+  }
+  if (action === "clear-compare") {
+    stopCompareAudio();
+    compare = null;
+    render();
+    return;
+  }
+  if (action === "select-shot") {
+    selectedShot = el.dataset.id;
+    render();
+    document.querySelector(`[data-shot-id="${selectedShot}"]`)?.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  if (action === "resolve-duration") {
+    stopCompareAudio();
+    compare = null;
+    await post("/api/shots/resolve", { shot_id: el.dataset.id, action: el.dataset.how });
+    return;
+  }
   if (action === "use-version") {
     await post("/api/versions/current", { shot_id: el.dataset.shot, slot: el.dataset.slot, version_id: el.dataset.version });
+    return;
+  }
+  if (action === "split-clip") {
+    const at = clipToSplit();
+    if (!at) { toast("先把播放头放进要分割的片段", true); return; }
+    await post("/api/clips/split", { clip_id: at.id, at_us: Math.round(playheadUs) });
+    return;
+  }
+  if (action === "delete-clip") {
+    if (!selectedClip) { toast("先选中片段", true); return; }
+    await post("/api/clips/delete", { clip_id: selectedClip });
+    selectedClip = null;
+    return;
+  }
+  if (action === "move-clip") {
+    if (!selectedClip) { toast("先选中片段", true); return; }
+    await post("/api/clips/move", { clip_id: selectedClip, direction: Number(el.dataset.dir) });
     return;
   }
   if (action === "delete-version") {
@@ -640,21 +1047,191 @@ timeline.addEventListener("drop", async (event) => {
     await post("/api/timeline/place", { asset_id: id, track: track.dataset.track, timeline_start_us: playheadUs, ...sourceRange() });
   } catch (err) { toast(err.message, true); }
 });
-timeline.addEventListener("click", (event) => {
-  if (event.target.closest("button")) return;
+function clipToSplit() {
+  const selected = findClip(selectedClip);
+  if (selected) {
+    const clip = selected.clip;
+    const end = clip.timeline_start_us + clip.timeline_duration_us;
+    if (playheadUs > clip.timeline_start_us && playheadUs < end) return clip;
+  }
+  return pictureAt(playheadUs);
+}
+
+function timelineUs(event) {
   const inner = document.querySelector(".tl-inner");
-  if (!inner) return;
+  if (!inner) return 0;
   const x = event.clientX - inner.getBoundingClientRect().left;
-  const clip = event.target.closest("[data-clip-id]");
-  if (clip) selectedClip = clip.dataset.clipId;
-  setPlayhead(Math.max(0, (x / pxPerSec) * 1e6), { force: true });
-  if (clip) renderTimeline();
+  return Math.max(0, (x / pxPerSec) * 1e6);
+}
+
+function trimPayload(state, clientX) {
+  const dx = clientX - state.originX;
+  const delta = Math.round((dx / pxPerSec) * 1e6);
+  const clip = state.clip;
+  const frame = frameUs();
+  const asset = project().assets.find((item) => item.id === clip.asset_id);
+  const mediaEnd = asset?.kind === "image" ? clip.source_in_us + 30 * 60 * 1e6 : (asset?.probe?.duration_us ?? clip.source_out_us);
+  let inn = clip.source_in_us;
+  let out = clip.source_out_us;
+  let start = clip.timeline_start_us;
+  const span = Math.max(frame, out - inn);
+  const extra = clip.hold_last_frame ? Math.max(0, clip.timeline_duration_us - (clip.source_out_us - clip.source_in_us)) : 0;
+  if (state.edge === "in") {
+    const next = Math.max(0, Math.min(inn + delta, out - frame));
+    const applied = next - inn;
+    inn = next;
+    if (state.kind !== "picture") start = Math.max(0, start + applied);
+  } else if (clip.hold_last_frame && extra > 0 && delta > -(extra + frame)) {
+    const nextTimeline = Math.max(span, clip.timeline_duration_us + delta);
+    if (nextTimeline <= span + frame) out = inn + span;
+    const body = {
+      clip_id: clip.id,
+      source_in_us: Math.round(inn),
+      source_out_us: Math.round(out),
+      timeline_duration_us: Math.round(Math.max(out - inn, nextTimeline)),
+    };
+    if (state.kind !== "picture") body.timeline_start_us = Math.round(start);
+    return body;
+  } else {
+    out = Math.max(inn + frame, Math.min(mediaEnd, out + delta));
+  }
+  const timeline = Math.max(frame, (out - inn) + (state.edge === "in" ? extra : extra));
+  const body = {
+    clip_id: clip.id,
+    source_in_us: Math.round(inn),
+    source_out_us: Math.round(out),
+    timeline_duration_us: Math.round(timeline),
+  };
+  if (state.kind !== "picture") body.timeline_start_us = Math.round(start);
+  return body;
+}
+
+function dropIndex(clipId, us) {
+  const found = findClip(clipId);
+  if (!found) return 0;
+  const track = activeEpisode().tracks.find((item) => item.kind === found.kind);
+  const clips = [...(track?.clips || [])].filter((clip) => clip.id !== clipId)
+    .sort((a, b) => a.timeline_start_us - b.timeline_start_us);
+  let index = 0;
+  for (const clip of clips) {
+    const mid = clip.timeline_start_us + clip.timeline_duration_us / 2;
+    if (us > mid) index += 1;
+  }
+  return index;
+}
+
+timeline.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || event.target.closest("button, input, select, a, .tl-labels")) return;
+  const handle = event.target.closest(".handle");
+  const clipEl = event.target.closest("[data-clip-id]");
+  const us = timelineUs(event);
+  if (playing) {
+    playing = false;
+    document.getElementById("play-button").textContent = "播放";
+    cancelAnimationFrame(playTimer);
+    document.getElementById("preview-video").pause();
+    for (const el of audioEls.values()) el.pause();
+  }
+  if (handle && clipEl) {
+    const found = findClip(clipEl.dataset.clipId);
+    if (!found) return;
+    selectedClip = found.clip.id;
+    drag = {
+      kind: "trim",
+      edge: handle.dataset.edge,
+      clipId: found.clip.id,
+      trackKind: found.kind,
+      originX: event.clientX,
+      clip: { ...found.clip },
+    };
+    drag.kind = found.kind === "picture" ? "picture" : found.kind;
+    drag.mode = "trim";
+    timeline.setPointerCapture(event.pointerId);
+    return;
+  }
+  if (clipEl) {
+    selectedClip = clipEl.dataset.clipId;
+    drag = { mode: "clip", clipId: clipEl.dataset.clipId, originX: event.clientX, originUs: us, moved: false };
+    timeline.setPointerCapture(event.pointerId);
+    return;
+  }
+  stopCompareAudio();
+  compare = null;
+  drag = { mode: "scrub" };
+  timeline.setPointerCapture(event.pointerId);
+  setPlayhead(us, { scrub: true });
+});
+
+timeline.addEventListener("pointermove", (event) => {
+  if (!drag) return;
+  if (drag.mode === "scrub") {
+    setPlayhead(timelineUs(event), { scrub: true });
+    return;
+  }
+  if (drag.mode === "clip") {
+    if (Math.abs(event.clientX - drag.originX) > 6) drag.moved = true;
+    if (drag.moved) {
+      document.querySelectorAll(".clip.drop-target").forEach((el) => el.classList.remove("drop-target"));
+      const index = dropIndex(drag.clipId, timelineUs(event));
+      const found = findClip(drag.clipId);
+      const track = activeEpisode()?.tracks.find((item) => item.kind === found?.kind);
+      const ordered = [...(track?.clips || [])].filter((clip) => clip.id !== drag.clipId)
+        .sort((a, b) => a.timeline_start_us - b.timeline_start_us);
+      const target = ordered[Math.min(index, ordered.length - 1)];
+      if (target) document.querySelector(`[data-clip-id="${target.id}"]`)?.classList.add("drop-target");
+    }
+    return;
+  }
+  if (drag.mode === "trim") {
+    const body = trimPayload(drag, event.clientX);
+    const el = document.querySelector(`[data-clip-id="${drag.clipId}"]`);
+    const start = body.timeline_start_us ?? drag.clip.timeline_start_us;
+    if (el) {
+      el.style.left = `${(start / 1e6) * pxPerSec}px`;
+      el.style.width = `${Math.max(8, (body.timeline_duration_us / 1e6) * pxPerSec)}px`;
+    }
+    previewOverride = { assetId: drag.clip.asset_id, sourceUs: drag.edge === "in" ? body.source_in_us : Math.max(body.source_in_us, body.source_out_us - frameUs()) };
+    const edgeUs = drag.edge === "in" ? start : start + body.timeline_duration_us - frameUs();
+    setPlayhead(Math.max(0, edgeUs), { scrub: true });
+  }
+});
+
+timeline.addEventListener("pointerup", async (event) => {
+  const state = drag;
+  drag = null;
+  previewOverride = null;
+  if (!state) return;
+  try {
+    if (state.mode === "scrub") {
+      setPlayhead(playheadUs, { precise: true, force: true });
+      return;
+    }
+    if (state.mode === "clip") {
+      if (!state.moved) {
+        setPlayhead(state.originUs, { precise: true, force: true });
+        renderTimeline();
+        return;
+      }
+      await post("/api/clips/move", { clip_id: state.clipId, to_index: dropIndex(state.clipId, timelineUs(event)) });
+      return;
+    }
+    if (state.mode === "trim") {
+      await post("/api/clips/update", trimPayload(state, event.clientX));
+    }
+  } catch (err) {
+    toast(err.message, true);
+    render();
+  }
 });
 
 document.getElementById("preview-video").addEventListener("error", () => {
+  const video = document.getElementById("preview-video");
   const clip = pictureAt(playheadUs);
-  if (clip?.asset_id) frameFallback.add(clip.asset_id);
-  syncPreview(playheadUs, { force: true, forceFrame: true });
+  const assetId = previewOverride?.assetId || compare && findShot(compare.shotId)?.slots?.[compare.slot]?.versions?.find((item) => item.id === compare.versionId)?.asset_id || clip?.asset_id;
+  if (!assetId) return;
+  if ((video.dataset.srcUrl || "").includes("/proxy")) frameFallback.add(assetId);
+  else nativeFallback.add(assetId);
+  syncPreview(playheadUs, { precise: true, forceFrame: true });
 });
 
 window.addEventListener("keydown", async (event) => {
@@ -669,6 +1246,13 @@ window.addEventListener("keydown", async (event) => {
   }
   if (event.key === "Delete" && selectedClip && !typing) {
     try { await post("/api/clips/delete", { clip_id: selectedClip }); selectedClip = null; } catch (err) { toast(err.message, true); }
+  }
+  if (event.key.toLowerCase() === "s" && !typing && !event.ctrlKey && !event.metaKey && project()) {
+    const at = clipToSplit();
+    if (!at) return;
+    event.preventDefault();
+    try { await post("/api/clips/split", { clip_id: at.id, at_us: Math.round(playheadUs) }); }
+    catch (err) { toast(err.message, true); }
   }
 });
 

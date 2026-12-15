@@ -1,10 +1,14 @@
 use crate::error::VediaError;
-use crate::model::{safe_relative, AssetKind, Project, TrackKind};
+use crate::model::{safe_relative, AssetKind, DerivedStatus, Project, TrackKind};
 use crate::probe::path_arg;
 use crate::timeutil::us_to_ffmpeg;
 use crate::tools::run_command;
 use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
+
+/// One frame grab at a time, so scrubbing cannot pile up ffmpeg processes.
+static FRAME_GATE: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone)]
 pub struct Located {
@@ -58,6 +62,7 @@ pub fn write_frame(
     us: i64,
     dest: &Path,
 ) -> Result<Located, VediaError> {
+    let _gate = FRAME_GATE.lock().unwrap_or_else(|err| err.into_inner());
     let hit = locate(project, us)?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|err| VediaError::io("创建预览目录", err))?;
@@ -88,7 +93,20 @@ pub fn write_frame(
         ]);
     } else {
         let asset = project.asset(hit.asset_id.as_deref().unwrap())?;
-        let media = dir.join(safe_relative(&asset.relative_path)?);
+        let media = if asset.derived.proxy_status == DerivedStatus::Ready {
+            if let Some(proxy) = asset.derived.proxy.as_deref() {
+                let proxy_path = dir.join(safe_relative(proxy)?);
+                if proxy_path.is_file() {
+                    proxy_path
+                } else {
+                    dir.join(safe_relative(&asset.relative_path)?)
+                }
+            } else {
+                dir.join(safe_relative(&asset.relative_path)?)
+            }
+        } else {
+            dir.join(safe_relative(&asset.relative_path)?)
+        };
         if !media.is_file() {
             return Err(VediaError::new(
                 "missing_media",

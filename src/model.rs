@@ -100,6 +100,12 @@ pub struct DerivedFiles {
     pub proxy: Option<String>,
     pub proxy_status: DerivedStatus,
     pub proxy_error: Option<String>,
+    /// Coarse preview frames written while the proxy is still encoding.
+    /// `strip_step_us` is the spacing; frame `i` is at `i * strip_step_us`.
+    #[serde(default)]
+    pub strip_count: u32,
+    #[serde(default)]
+    pub strip_step_us: i64,
 }
 
 impl Default for DerivedFiles {
@@ -114,6 +120,8 @@ impl Default for DerivedFiles {
             proxy: None,
             proxy_status: DerivedStatus::NotApplicable,
             proxy_error: None,
+            strip_count: 0,
+            strip_step_us: 0,
         }
     }
 }
@@ -166,6 +174,10 @@ pub struct Shot {
     pub manual_duration_us: Option<i64>,
     pub duration_status: DurationStatus,
     pub duration_warning: Option<String>,
+    /// User looked at a picture/voice length mismatch and chose to keep it.
+    /// Cleared when the slot versions change. Missing in older files means false.
+    #[serde(default)]
+    pub duration_acknowledged: bool,
     pub slots: ShotSlots,
 }
 
@@ -473,6 +485,7 @@ pub fn new_shot(number: u32, title: &str) -> Shot {
         manual_duration_us: None,
         duration_status: DurationStatus::Ok,
         duration_warning: None,
+        duration_acknowledged: false,
         slots: ShotSlots::default(),
     }
 }
