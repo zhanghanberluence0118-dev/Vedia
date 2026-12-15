@@ -231,6 +231,64 @@ pub fn run_command(bin: &str, args: &[String]) -> Result<std::process::Output, V
     }
 }
 
+/// Runs ffmpeg and reads `-progress pipe:1` from stdout. `on_progress` receives 0..1.
+pub fn run_ffmpeg_progress(
+    args: &[String],
+    duration_us: i64,
+    on_progress: &dyn Fn(f32),
+) -> Result<std::process::Output, VediaError> {
+    let mut child = Command::new("ffmpeg")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == ErrorKind::NotFound {
+                missing_tool("ffmpeg")
+            } else {
+                VediaError::io("ffmpeg", err)
+            }
+        })?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut stderr) = stderr {
+            use std::io::Read;
+            let _ = stderr.read_to_end(&mut buf);
+        }
+        buf
+    });
+    if let Some(stdout) = stdout {
+        use std::io::{BufRead, BufReader};
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { continue };
+            let us = if let Some(value) = line.strip_prefix("out_time_us=") {
+                value.trim().parse::<i64>().ok()
+            } else if let Some(value) = line.strip_prefix("out_time=") {
+                crate::timeutil::parse_timecode_to_us(value.trim())
+            } else {
+                None
+            };
+            if let Some(us) = us {
+                if duration_us > 0 {
+                    on_progress((us as f32 / duration_us as f32).clamp(0.0, 1.0));
+                }
+            }
+        }
+    }
+    let status = child
+        .wait()
+        .map_err(|err| VediaError::io("ffmpeg", err))?;
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout: Vec::new(),
+        stderr,
+    })
+}
+
 static CAPS: OnceLock<Toolchain> = OnceLock::new();
 
 #[cfg(test)]

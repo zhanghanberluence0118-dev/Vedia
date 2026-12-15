@@ -30,6 +30,10 @@
     <div id="export-fill"></div>
     <span id="export-text"></span>
   </div>
+  <div id="derive-bar" class="export-bar" hidden>
+    <div id="derive-fill"></div>
+    <span id="derive-text"></span>
+  </div>
   <section id="welcome">
     <div class="welcome-card">
       <h1>Vedia</h1>
@@ -63,6 +67,7 @@
         <div id="stage">
           <video id="preview-video" playsinline muted></video>
           <img id="preview-image" alt="">
+          <div id="compare-bar" hidden></div>
           <div id="preview-subs"></div>
         </div>
       </div>
@@ -71,7 +76,7 @@
     <aside id="media">
       <div class="media-tools">
         <h2>素材库</h2>
-        <p class="hint">导入只进入素材库。拖到轨道，或加入镜头槽位，才会上时间线。字幕文件会写入当前集的字幕轨。</p>
+        <p class="hint">导入只进入素材库，复制和探测完成后就返回。缩略图、波形和预览代理在后台继续，进度显示在上方。拖到轨道，或加入镜头槽位，才会上时间线。字幕文件会写入当前集的字幕轨。</p>
         <input id="file-input" type="file" multiple accept=".mp4,.mov,.mkv,.webm,.avi,.jpg,.jpeg,.png,.webp,.wav,.mp3,.m4a,.aac,.flac,.srt,.vtt,.ass">
         <div class="row">
           <select id="mock-kind">

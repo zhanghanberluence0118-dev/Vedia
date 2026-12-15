@@ -22,21 +22,32 @@ pub fn shot_timing(project: &Project, shot: &Shot) -> ShotTiming {
     let one = timeutil::frame_duration_us(&project.settings.fps).max(1);
     let (status, warning) = match (picture_us, voice_us) {
         (Some(picture), Some(voice)) if (picture - voice).abs() > one => {
-            let action = if shot.duration_locked {
-                "时长已锁定，装配会使用手动时长，不会改已有版本。"
-            } else if picture < voice {
-                "未锁定时，装配按配音时长，画面停在最后一帧，不改源文件。"
+            if shot.duration_acknowledged {
+                (
+                    DurationStatus::Ok,
+                    Some(format!(
+                        "已确认保持现状：画面 {} 秒，配音 {} 秒。装配不会改源文件。",
+                        format_secs(picture),
+                        format_secs(voice)
+                    )),
+                )
             } else {
-                "未锁定时，装配按配音时长截取时间线上的画面，不改源文件。"
-            };
-            (
-                DurationStatus::NeedsConfirm,
-                Some(format!(
-                    "画面 {} 秒，配音 {} 秒，时长不一致。{action}",
-                    format_secs(picture),
-                    format_secs(voice)
-                )),
-            )
+                let action = if shot.duration_locked {
+                    "时长已锁定，装配会使用手动时长，不会改已有版本。"
+                } else if picture < voice {
+                    "未锁定时，装配按配音时长，画面停在最后一帧，不改源文件。"
+                } else {
+                    "未锁定时，装配按配音时长截取时间线上的画面，不改源文件。"
+                };
+                (
+                    DurationStatus::NeedsConfirm,
+                    Some(format!(
+                        "画面 {} 秒，配音 {} 秒，时长不一致。{action}",
+                        format_secs(picture),
+                        format_secs(voice)
+                    )),
+                )
+            }
         }
         _ => (DurationStatus::Ok, None),
     };
@@ -258,6 +269,7 @@ pub fn patch_clip(
     source_in_us: Option<i64>,
     source_out_us: Option<i64>,
     timeline_start_us: Option<i64>,
+    timeline_duration_us: Option<i64>,
 ) -> Result<(), VediaError> {
     let index = project.active_index()?;
     let (kind, clip_index, asset_id, current_in, current_out, locked) = {
@@ -283,21 +295,40 @@ pub fn patch_clip(
     };
     let asset = project.asset(&asset_id)?.clone();
     check_source_range(&asset, inn, out)?;
+    let span = out - inn;
+    let (timeline, hold) = match timeline_duration_us {
+        Some(duration) => {
+            if duration <= 0 {
+                return Err(VediaError::new("invalid_trim", "片段时长必须大于 0。"));
+            }
+            if duration + 1_000 < span {
+                return Err(VediaError::new(
+                    "invalid_trim",
+                    "时间线不能比入点到出点更短。时间线没有被修改。",
+                ));
+            }
+            if duration > 30 * 60 * 1_000_000 {
+                return Err(VediaError::new("invalid_trim", "单个片段最长 30 分钟。"));
+            }
+            (duration, duration > span + 1_000)
+        }
+        None => (span, false),
+    };
     let episode = &mut project.episodes[index];
     if kind == TrackKind::Picture {
         let clip = &mut episode.track_mut(kind)?.clips[clip_index];
         clip.source_in_us = inn;
         clip.source_out_us = out;
-        clip.timeline_duration_us = out - inn;
-        clip.hold_last_frame = false;
+        clip.timeline_duration_us = if hold { timeline } else { span };
+        clip.hold_last_frame = hold;
         ripple_picture(episode);
         resync_linked(episode)?;
     } else {
         let mut updated = episode.track(kind)?.clips[clip_index].clone();
         updated.source_in_us = inn;
         updated.source_out_us = out;
-        updated.timeline_duration_us = out - inn;
-        updated.hold_last_frame = false;
+        updated.timeline_duration_us = if hold { timeline } else { span };
+        updated.hold_last_frame = hold;
         if let Some(start) = timeline_start_us {
             updated.timeline_start_us = start.max(0);
             updated.sync_picture_clip_id = None;
@@ -327,6 +358,301 @@ pub fn delete_clip(project: &mut Project, clip_id: &str) -> Result<(), VediaErro
     } else {
         episode.track_mut(kind)?.clips.retain(|c| c.id != clip_id);
     }
+    Ok(())
+}
+
+pub fn split_clip(project: &mut Project, clip_id: &str, at_us: i64) -> Result<String, VediaError> {
+    let index = project.active_index()?;
+    let fps = project.settings.fps.clone();
+    let min_us = timeutil::frame_duration_us(&fps).max(1);
+    let (kind, clip_index, locked) = {
+        let episode = &project.episodes[index];
+        let (kind, clip_index) = find_clip(episode, clip_id)?;
+        (kind, clip_index, episode.track(kind)?.locked)
+    };
+    if locked {
+        return Err(VediaError::new("locked", "这条轨道已锁定。"));
+    }
+    let original = project.episodes[index].track(kind)?.clips[clip_index].clone();
+    let (left, right) = split_one(&original, at_us, min_us)?;
+    let right_id = right.id.clone();
+    if kind == TrackKind::Picture {
+        let linked: Vec<Clip> = {
+            let episode = &project.episodes[index];
+            episode
+                .tracks
+                .iter()
+                .filter(|track| track.kind != TrackKind::Picture)
+                .flat_map(|track| track.clips.iter().cloned())
+                .filter(|clip| clip.sync_picture_clip_id.as_deref() == Some(clip_id))
+                .collect()
+        };
+        let media_end = original.timeline_start_us + (original.source_out_us - original.source_in_us);
+        let duplicate_audio = at_us < media_end - min_us
+            && right.source_out_us - right.source_in_us > min_us
+            && left.source_out_us - left.source_in_us > 0;
+        {
+            let episode = &mut project.episodes[index];
+            let clips = &mut episode.track_mut(kind)?.clips;
+            clips[clip_index] = left;
+            clips.insert(clip_index + 1, right);
+        }
+        if duplicate_audio {
+            for audio in linked {
+                let Some((audio_kind, audio_index)) = find_clip(&project.episodes[index], &audio.id).ok() else {
+                    continue;
+                };
+                if project.episodes[index]
+                    .track(audio_kind)
+                    .is_ok_and(|track| track.locked)
+                {
+                    continue;
+                }
+                let mut follow = audio;
+                follow.id = timeutil::new_id();
+                follow.sync_picture_clip_id = Some(right_id.clone());
+                let episode = &mut project.episodes[index];
+                episode.track_mut(audio_kind)?.clips.insert(audio_index + 1, follow);
+            }
+        }
+        let episode = &mut project.episodes[index];
+        ripple_picture(episode);
+        resync_linked(episode)?;
+    } else {
+        let mut left = left;
+        let mut right = right;
+        left.sync_picture_clip_id = None;
+        right.sync_picture_clip_id = None;
+        let episode = &mut project.episodes[index];
+        let clips = &mut episode.track_mut(kind)?.clips;
+        clips[clip_index] = left.clone();
+        ensure_no_overlap(clips, &right, Some(&right.id))?;
+        clips.insert(clip_index + 1, right);
+    }
+    Ok(right_id)
+}
+
+fn split_one(clip: &Clip, at_us: i64, min_us: i64) -> Result<(Clip, Clip), VediaError> {
+    let start = clip.timeline_start_us;
+    let end = start + clip.timeline_duration_us;
+    if at_us < start + min_us || at_us > end - min_us {
+        return Err(VediaError::new(
+            "invalid_trim",
+            "播放头要落在片段中间，两端至少留一帧。时间线没有被修改。",
+        ));
+    }
+    let left_timeline = at_us - start;
+    let right_timeline = end - at_us;
+    let media = (clip.source_out_us - clip.source_in_us).max(0);
+    let mut left = clip.clone();
+    let mut right = clip.clone();
+    right.id = timeutil::new_id();
+    right.timeline_start_us = at_us;
+    if left_timeline + 1_000 >= media {
+        let tail = min_us.min(media).max(1);
+        left.timeline_duration_us = left_timeline;
+        left.hold_last_frame = left_timeline > media + 1_000 || clip.hold_last_frame;
+        right.source_in_us = clip.source_out_us - tail;
+        right.source_out_us = clip.source_out_us;
+        right.timeline_duration_us = right_timeline;
+        right.hold_last_frame = right_timeline > tail + 1_000;
+    } else {
+        left.source_out_us = clip.source_in_us + left_timeline;
+        left.timeline_duration_us = left_timeline;
+        left.hold_last_frame = false;
+        right.source_in_us = left.source_out_us;
+        right.timeline_duration_us = right_timeline;
+        let right_media = right.source_out_us - right.source_in_us;
+        right.hold_last_frame = right_timeline > right_media + 1_000;
+    }
+    if left.timeline_duration_us <= 0 || right.timeline_duration_us <= 0 {
+        return Err(VediaError::new(
+            "invalid_trim",
+            "分割后的片段时长必须大于 0。时间线没有被修改。",
+        ));
+    }
+    Ok((left, right))
+}
+
+pub fn move_clip(project: &mut Project, clip_id: &str, direction: i32) -> Result<(), VediaError> {
+    if direction == 0 {
+        return Ok(());
+    }
+    let index = project.active_index()?;
+    let (kind, _) = find_clip(&project.episodes[index], clip_id)?;
+    let sorted = sorted_clip_ids(&project.episodes[index], kind);
+    let from = sorted
+        .iter()
+        .position(|id| id == clip_id)
+        .ok_or_else(|| VediaError::new("not_found", "片段不存在"))?;
+    let to = from as i32 + direction;
+    if to < 0 || to >= sorted.len() as i32 {
+        return Ok(());
+    }
+    move_clip_to(project, clip_id, to as usize)
+}
+
+pub fn move_clip_to(project: &mut Project, clip_id: &str, to_index: usize) -> Result<(), VediaError> {
+    let index = project.active_index()?;
+    let (kind, locked) = {
+        let episode = &project.episodes[index];
+        let (kind, _) = find_clip(episode, clip_id)?;
+        (kind, episode.track(kind)?.locked)
+    };
+    if locked {
+        return Err(VediaError::new("locked", "这条轨道已锁定。"));
+    }
+    let episode = &mut project.episodes[index];
+    if kind == TrackKind::Picture {
+        let mut clips = episode.track(kind)?.clips.clone();
+        clips.sort_by_key(|clip| (clip.timeline_start_us, clip.id.clone()));
+        let from = clips
+            .iter()
+            .position(|clip| clip.id == clip_id)
+            .ok_or_else(|| VediaError::new("not_found", "片段不存在"))?;
+        let to_index = to_index.min(clips.len().saturating_sub(1));
+        if from == to_index {
+            return Ok(());
+        }
+        let clip = clips.remove(from);
+        clips.insert(to_index, clip);
+        for (position, clip) in clips.iter_mut().enumerate() {
+            clip.timeline_start_us = position as i64;
+        }
+        episode.track_mut(kind)?.clips = clips;
+        ripple_picture(episode);
+        resync_linked(episode)?;
+        return Ok(());
+    }
+    let mut clips = episode.track(kind)?.clips.clone();
+    clips.sort_by_key(|clip| (clip.timeline_start_us, clip.id.clone()));
+    let from = clips
+        .iter()
+        .position(|clip| clip.id == clip_id)
+        .ok_or_else(|| VediaError::new("not_found", "片段不存在"))?;
+    let to_index = to_index.min(clips.len().saturating_sub(1));
+    if from == to_index {
+        return Ok(());
+    }
+    let step = if to_index > from { 1 } else { -1 };
+    let mut cursor = from as i32;
+    let starts_before: Vec<(String, i64)> = clips
+        .iter()
+        .map(|clip| (clip.id.clone(), clip.timeline_start_us))
+        .collect();
+    while cursor != to_index as i32 {
+        let next = cursor + step;
+        swap_adjacent_audio(&mut clips, cursor.min(next) as usize);
+        cursor = next;
+    }
+    for clip in &mut clips {
+        let moved = starts_before
+            .iter()
+            .any(|(id, start)| id == &clip.id && *start != clip.timeline_start_us);
+        if moved {
+            clip.sync_picture_clip_id = None;
+        }
+    }
+    let snapshot = clips.clone();
+    for clip in &snapshot {
+        ensure_no_overlap(&snapshot, clip, Some(&clip.id))?;
+    }
+    episode.track_mut(kind)?.clips = clips;
+    Ok(())
+}
+
+fn swap_adjacent_audio(clips: &mut [Clip], earlier: usize) {
+    let gap = (clips[earlier + 1].timeline_start_us
+        - (clips[earlier].timeline_start_us + clips[earlier].timeline_duration_us))
+    .max(0);
+    let start = clips[earlier].timeline_start_us;
+    clips.swap(earlier, earlier + 1);
+    clips[earlier].timeline_start_us = start;
+    clips[earlier + 1].timeline_start_us =
+        start + clips[earlier].timeline_duration_us + gap;
+}
+
+fn sorted_clip_ids(episode: &Episode, kind: TrackKind) -> Vec<String> {
+    let mut clips = episode
+        .track(kind)
+        .map(|track| track.clips.clone())
+        .unwrap_or_default();
+    clips.sort_by_key(|clip| (clip.timeline_start_us, clip.id.clone()));
+    clips.into_iter().map(|clip| clip.id).collect()
+}
+
+pub fn resolve_duration(project: &mut Project, shot_id: &str, action: &str) -> Result<(), VediaError> {
+    match action {
+        "accept" => {
+            project.shot_mut(shot_id)?.duration_acknowledged = true;
+            sync_shot_flags(project, shot_id)?;
+            Ok(())
+        }
+        "shorten_longer" => shorten_longer(project, shot_id),
+        _ => Err(VediaError::new(
+            "invalid_action",
+            "处理时长只能是 accept（保持现状）或 shorten_longer（把较长的一条收到和另一条一样长）。",
+        )),
+    }
+}
+
+fn shorten_longer(project: &mut Project, shot_id: &str) -> Result<(), VediaError> {
+    let shot = project.shot(shot_id)?.clone();
+    let timing = shot_timing(project, &shot);
+    let (Some(picture_us), Some(voice_us)) = (timing.picture_us, timing.voice_us) else {
+        return Err(VediaError::new(
+            "invalid_trim",
+            "要缩短较长的一条，这个镜头需要同时有视频画面和配音时长。图片画面没有可截的时长。",
+        ));
+    };
+    let one = timeutil::frame_duration_us(&project.settings.fps).max(1);
+    if (picture_us - voice_us).abs() <= one {
+        project.shot_mut(shot_id)?.duration_acknowledged = false;
+        sync_shot_flags(project, shot_id)?;
+        return Ok(());
+    }
+    let (slot, keep) = if picture_us > voice_us {
+        (SlotName::Picture, voice_us)
+    } else {
+        (SlotName::Voice, picture_us)
+    };
+    let version_id = project
+        .shot(shot_id)?
+        .slot(slot)
+        .current_version_id
+        .clone()
+        .ok_or_else(|| VediaError::new("not_found", "这个槽位没有当前版本"))?;
+    let asset_id = project
+        .shot(shot_id)?
+        .slot(slot)
+        .versions
+        .iter()
+        .find(|version| version.id == version_id)
+        .map(|version| version.asset_id.clone())
+        .ok_or_else(|| VediaError::new("not_found", "版本不存在"))?;
+    let asset = project.asset(&asset_id)?.clone();
+    let inn = project
+        .shot(shot_id)?
+        .slot(slot)
+        .versions
+        .iter()
+        .find(|version| version.id == version_id)
+        .map(|version| version.source_in_us)
+        .unwrap_or(0);
+    let new_out = inn + keep;
+    check_source_range(&asset, inn, new_out)?;
+    {
+        let version = project
+            .shot_mut(shot_id)?
+            .slot_mut(slot)
+            .versions
+            .iter_mut()
+            .find(|version| version.id == version_id)
+            .ok_or_else(|| VediaError::new("not_found", "版本不存在"))?;
+        version.source_out_us = Some(new_out);
+    }
+    project.shot_mut(shot_id)?.duration_acknowledged = false;
+    sync_shot_flags(project, shot_id)?;
     Ok(())
 }
 

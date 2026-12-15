@@ -72,7 +72,7 @@ pub fn prepare(
     project: &Project,
     source_path: &Path,
     source: AssetSource,
-    fps: &str,
+    _fps: &str,
 ) -> Result<PreparedImport, VediaError> {
     if matches!(source, AssetSource::Generated) {
         return Err(VediaError::new(
@@ -157,10 +157,7 @@ pub fn prepare(
         probe,
         derived: Default::default(),
     };
-    if let Err(err) = derive::generate(project_dir, &mut asset, fps) {
-        let _ = fs::remove_file(&dest);
-        return Err(err);
-    }
+    derive::mark_pending(&mut asset);
     Ok(PreparedImport {
         asset,
         cues,

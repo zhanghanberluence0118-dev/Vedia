@@ -1,3 +1,4 @@
+use crate::derive;
 use crate::error::VediaError;
 use crate::export::{self, ExportReport, ExportRuntime};
 use crate::ingest::{self, PreparedImport};
@@ -74,6 +75,7 @@ impl Editor {
             "cache/waves",
             "cache/proxies",
             "cache/frames",
+            "cache/strips",
             "export",
         ] {
             fs::create_dir_all(dest.join(sub))
@@ -254,13 +256,16 @@ impl Editor {
             }
             Ok(())
         })?;
-        let message = if reused {
+        let mut message = if reused {
             format!("已复用项目内副本，并向当前集字幕轨写入 {cues_added} 条。")
         } else if cues_added > 0 {
             format!("字幕已复制进项目，并写入当前集字幕轨 {cues_added} 条。字幕不进入镜头槽位。")
         } else {
-            "已复制进项目素材库。导入和放到时间线是分开的两步。".into()
+            "已复制进项目素材库。导入和放到时间线是分开的两步。".to_string()
         };
+        if !reused && derive::asset_needs_derived(&asset) {
+            message.push_str(" 缩略图、波形和预览代理在后台生成，导入不会等它们做完。");
+        }
         Ok(ImportReport {
             asset_id,
             reused,
@@ -519,9 +524,12 @@ impl Editor {
             };
             {
                 let shot = project.shot_mut(shot_id)?;
-                let slot = shot.slot_mut(slot);
-                slot.versions.push(version);
-                slot.current_version_id = Some(id.clone());
+                {
+                    let slot = shot.slot_mut(slot);
+                    slot.versions.push(version);
+                    slot.current_version_id = Some(id.clone());
+                }
+                shot.duration_acknowledged = false;
             }
             timeline::sync_shot_flags(project, shot_id)?;
             Ok(id)
@@ -537,11 +545,14 @@ impl Editor {
         self.mutate(|project| {
             {
                 let shot = project.shot_mut(shot_id)?;
-                let slot = shot.slot_mut(slot);
-                if !slot.versions.iter().any(|version| version.id == version_id) {
-                    return Err(VediaError::new("not_found", "这个版本不在该槽位里"));
+                {
+                    let slot = shot.slot_mut(slot);
+                    if !slot.versions.iter().any(|version| version.id == version_id) {
+                        return Err(VediaError::new("not_found", "这个版本不在该槽位里"));
+                    }
+                    slot.current_version_id = Some(version_id.to_string());
                 }
-                slot.current_version_id = Some(version_id.to_string());
+                shot.duration_acknowledged = false;
             }
             timeline::sync_shot_flags(project, shot_id)?;
             Ok(())
@@ -557,16 +568,19 @@ impl Editor {
         self.mutate(|project| {
             {
                 let shot = project.shot_mut(shot_id)?;
-                let slot = shot.slot_mut(slot);
-                let before = slot.versions.len();
-                slot.versions.retain(|version| version.id != version_id);
-                if slot.versions.len() == before {
-                    return Err(VediaError::new("not_found", "版本不存在"));
+                {
+                    let slot = shot.slot_mut(slot);
+                    let before = slot.versions.len();
+                    slot.versions.retain(|version| version.id != version_id);
+                    if slot.versions.len() == before {
+                        return Err(VediaError::new("not_found", "版本不存在"));
+                    }
+                    if slot.current_version_id.as_deref() == Some(version_id) {
+                        slot.current_version_id =
+                            slot.versions.last().map(|version| version.id.clone());
+                    }
                 }
-                if slot.current_version_id.as_deref() == Some(version_id) {
-                    slot.current_version_id =
-                        slot.versions.last().map(|version| version.id.clone());
-                }
+                shot.duration_acknowledged = false;
             }
             timeline::sync_shot_flags(project, shot_id)?;
             Ok(())
@@ -583,6 +597,7 @@ impl Editor {
         source_in_us: Option<i64>,
         source_out_us: Option<i64>,
         timeline_start_us: Option<i64>,
+        timeline_duration_us: Option<i64>,
     ) -> Result<(), VediaError> {
         self.mutate(|project| {
             timeline::patch_clip(
@@ -591,12 +606,54 @@ impl Editor {
                 source_in_us,
                 source_out_us,
                 timeline_start_us,
+                timeline_duration_us,
             )
         })
     }
 
+    pub fn split_clip(&mut self, clip_id: &str, at_us: i64) -> Result<String, VediaError> {
+        self.mutate(|project| timeline::split_clip(project, clip_id, at_us))
+    }
+
+    pub fn move_clip(&mut self, clip_id: &str, direction: i32) -> Result<(), VediaError> {
+        self.mutate(|project| timeline::move_clip(project, clip_id, direction))
+    }
+
+    pub fn move_clip_to(&mut self, clip_id: &str, to_index: usize) -> Result<(), VediaError> {
+        self.mutate(|project| timeline::move_clip_to(project, clip_id, to_index))
+    }
+
     pub fn delete_clip(&mut self, clip_id: &str) -> Result<(), VediaError> {
         self.mutate(|project| timeline::delete_clip(project, clip_id))
+    }
+
+    pub fn resolve_duration(&mut self, shot_id: &str, action: &str) -> Result<(), VediaError> {
+        self.mutate(|project| timeline::resolve_duration(project, shot_id, action))
+    }
+
+    /// Runs thumbnail, waveform, strip, and proxy work that import left pending.
+    /// The HTTP server does this in the background; tests call it directly.
+    pub fn finish_pending_derived(&mut self) -> Result<(), VediaError> {
+        let fps = self.project.settings.fps.clone();
+        let ids: Vec<String> = self
+            .project
+            .assets
+            .iter()
+            .filter(|asset| derive::asset_needs_derived(asset))
+            .map(|asset| asset.id.clone())
+            .collect();
+        for id in &ids {
+            let mut asset = self.project.asset(id)?.clone();
+            derive::generate(&self.dir, &mut asset, &fps, &|_, _| {}, &|_| {})?;
+            if let Ok(slot) = self.project.asset_mut(id) {
+                slot.derived = asset.derived;
+            }
+        }
+        if !ids.is_empty() {
+            self.project.updated_at = now_iso();
+            self.save_file()?;
+        }
+        Ok(())
     }
 
     pub fn set_track_muted(&mut self, kind: TrackKind, muted: bool) -> Result<(), VediaError> {

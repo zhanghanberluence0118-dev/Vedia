@@ -297,6 +297,7 @@ fn phase1_import_timeline_preview_export() {
     assert_eq!(again.asset_id, a.asset_id);
     assert_eq!(editor.project.assets.len(), 5);
 
+    {
     let asset_a = editor.project.asset(&a.asset_id).unwrap();
     assert!(asset_a.relative_path.starts_with("media/"));
     assert!(editor.dir.join(&asset_a.relative_path).is_file());
@@ -317,6 +318,24 @@ fn phase1_import_timeline_preview_export() {
     assert_eq!((probe.width, probe.height), (Some(1920), Some(1080)));
     assert_eq!(probe.frame_rate.as_deref(), Some("25/1"));
     assert!(probe.has_audio);
+    assert_eq!(
+        asset_a.derived.thumbnail_status,
+        vedia::model::DerivedStatus::Pending,
+        "导入应先返回，不等缩略图"
+    );
+    assert_eq!(
+        asset_a.derived.waveform_status,
+        vedia::model::DerivedStatus::Pending
+    );
+    assert_eq!(
+        asset_a.derived.proxy_status,
+        vedia::model::DerivedStatus::Pending
+    );
+    assert!(editor.dir.join(&asset_a.relative_path).is_file());
+    assert!(asset_a.derived.proxy.is_none());
+    }
+    editor.finish_pending_derived().unwrap();
+    let asset_a = editor.project.asset(&a.asset_id).unwrap();
     assert_eq!(
         asset_a.derived.thumbnail_status,
         vedia::model::DerivedStatus::Ready
@@ -413,7 +432,7 @@ fn phase1_import_timeline_preview_export() {
 
     let b_clip = picture.clips[1].id.clone();
     editor
-        .update_clip(&b_clip, Some(0), Some(2_000_000), None)
+        .update_clip(&b_clip, Some(0), Some(2_000_000), None, None)
         .unwrap();
     let picture = editor.project.episodes[0]
         .track(TrackKind::Picture)
@@ -422,7 +441,7 @@ fn phase1_import_timeline_preview_export() {
     assert_eq!(picture.clips[2].timeline_start_us, 6_000_000);
     assert_eq!(picture_timeline_end(&editor.project.episodes[0]), 9_000_000);
     editor
-        .update_clip(&b_clip, Some(0), Some(3_000_000), None)
+        .update_clip(&b_clip, Some(0), Some(3_000_000), None, None)
         .unwrap();
     assert_eq!(
         picture_timeline_end(&editor.project.episodes[0]),
@@ -431,7 +450,7 @@ fn phase1_import_timeline_preview_export() {
 
     let before = serde_json::to_string(&editor.project).unwrap();
     let err = editor
-        .update_clip(&b_clip, Some(1_000_000), Some(1_000_000), None)
+        .update_clip(&b_clip, Some(1_000_000), Some(1_000_000), None, None)
         .unwrap_err();
     assert_eq!(err.code, "invalid_trim");
     let duration = editor
@@ -444,7 +463,7 @@ fn phase1_import_timeline_preview_export() {
         .duration_us
         .unwrap();
     let err = editor
-        .update_clip(&b_clip, Some(0), Some(duration + 5_000_000), None)
+        .update_clip(&b_clip, Some(0), Some(duration + 5_000_000), None, None)
         .unwrap_err();
     assert_eq!(err.code, "invalid_trim");
     assert_eq!(serde_json::to_string(&editor.project).unwrap(), before);
