@@ -4,6 +4,7 @@ use crate::follow::TimelinePolicy;
 use crate::export::{self, ExportRuntime};
 use crate::model::{safe_relative, AssetKind, SlotName, TrackKind};
 use crate::preview;
+use crate::source::AssetSource;
 use crate::timeline::{self, PlaceRequest};
 use crate::tools::{self, ToolchainView};
 use axum::body::Body;
@@ -47,6 +48,8 @@ pub struct ImportJob {
     pub path: PathBuf,
     #[serde(skip)]
     pub project_id: String,
+    #[serde(skip)]
+    pub source: AssetSource,
 }
 
 pub struct Session {
@@ -342,13 +345,14 @@ async fn import_worker(state: AppState) {
             .and_then(|n| n.to_str())
             .unwrap_or(&job.name)
             .to_string();
+        let source = job.source;
         let prepared = tokio::task::spawn_blocking(move || {
             crate::ingest::adopt_staged(
                 &dir,
                 &project,
                 &path,
                 &name,
-                crate::source::AssetSource::LocalImport,
+                source,
                 &move |done, total| {
                     if let Ok(mut session) = progress_state.session.lock() {
                         if let Some(slot) = session.import_jobs.iter_mut().find(|item| item.id == job_id)
@@ -848,6 +852,7 @@ async fn import_files(
                 error: None,
                 path: staged.clone(),
                 project_id: project_id.clone(),
+                source: AssetSource::LocalImport,
             });
         }
         if let Err(err) = classified {
@@ -988,6 +993,7 @@ async fn import_mock(
             error: None,
             path: staged.clone(),
             project_id: project_id.clone(),
+            source: AssetSource::Mock,
         });
         (project_id, dir, width, height, fps, job_id, staged)
     };
@@ -1171,8 +1177,13 @@ async fn move_shot(
     let id = body
         .shot_id
         .ok_or_else(|| VediaError::new("not_found", "缺少镜头"))?;
-    require(&mut session)?.move_shot(&id, body.direction.unwrap_or(0))?;
-    Ok(Json(view(&session, None)))
+    let moved = require(&mut session)?.move_shot(&id, body.direction.unwrap_or(0))?;
+    let notice = if moved {
+        "已调整镜头顺序。"
+    } else {
+        "这个镜头已经在这一头。"
+    };
+    Ok(Json(view(&session, Some(notice.into()))))
 }
 
 async fn delete_shot(
@@ -1302,6 +1313,7 @@ struct ClipBody {
     source_out_us: Option<i64>,
     timeline_start_us: Option<i64>,
     timeline_duration_us: Option<i64>,
+    timeline: Option<String>,
 }
 
 async fn update_clip(
@@ -1309,20 +1321,23 @@ async fn update_clip(
     Json(body): Json<ClipBody>,
 ) -> Result<Json<Value>, ApiError> {
     let mut session = lock(&state)?;
-    require(&mut session)?.update_clip(
+    let policy = TimelinePolicy::parse(body.timeline.as_deref())?;
+    let notice = require(&mut session)?.update_clip_followed(
         &body.clip_id,
         body.source_in_us,
         body.source_out_us,
         body.timeline_start_us,
         body.timeline_duration_us,
+        policy,
     )?;
-    Ok(Json(view(&session, None)))
+    Ok(Json(view(&session, Some(notice))))
 }
 
 #[derive(Deserialize)]
 struct SplitBody {
     clip_id: String,
     at_us: i64,
+    timeline: Option<String>,
 }
 
 async fn split_clip(
@@ -1330,11 +1345,12 @@ async fn split_clip(
     Json(body): Json<SplitBody>,
 ) -> Result<Json<Value>, ApiError> {
     let mut session = lock(&state)?;
-    require(&mut session)?.split_clip(&body.clip_id, body.at_us)?;
-    Ok(Json(view(
-        &session,
-        Some("已在播放头分割片段。撤销可以把它合回去。".into()),
-    )))
+    let policy = TimelinePolicy::parse(body.timeline.as_deref())?;
+    let notice = match require(&mut session)?.split_clip_followed(&body.clip_id, body.at_us, policy)? {
+        Some(_) => "已在播放头分割片段。跟着画面的原声会一起分开。撤销可以把它合回去。",
+        None => "这段声音仍跟着画面，没有分割。",
+    };
+    Ok(Json(view(&session, Some(notice.into()))))
 }
 
 #[derive(Deserialize)]
@@ -1342,6 +1358,7 @@ struct MoveClipBody {
     clip_id: String,
     direction: Option<i32>,
     to_index: Option<usize>,
+    timeline: Option<String>,
 }
 
 async fn move_clip(
@@ -1349,12 +1366,14 @@ async fn move_clip(
     Json(body): Json<MoveClipBody>,
 ) -> Result<Json<Value>, ApiError> {
     let mut session = lock(&state)?;
-    if let Some(index) = body.to_index {
-        require(&mut session)?.move_clip_to(&body.clip_id, index)?;
-    } else {
-        require(&mut session)?.move_clip(&body.clip_id, body.direction.unwrap_or(0))?;
-    }
-    Ok(Json(view(&session, Some("已调整片段顺序。".into()))))
+    let policy = TimelinePolicy::parse(body.timeline.as_deref())?;
+    let (_moved, notice) = require(&mut session)?.move_clip_followed(
+        &body.clip_id,
+        body.direction,
+        body.to_index,
+        policy,
+    )?;
+    Ok(Json(view(&session, Some(notice))))
 }
 
 #[derive(Deserialize)]
@@ -1401,8 +1420,22 @@ async fn delete_clip(
     Json(body): Json<ClipBody>,
 ) -> Result<Json<Value>, ApiError> {
     let mut session = lock(&state)?;
-    require(&mut session)?.delete_clip(&body.clip_id)?;
-    Ok(Json(view(&session, Some("已删除片段".into()))))
+    let editor = require(&mut session)?;
+    let linked = editor.project.episodes.iter().any(|episode| {
+        episode.tracks.iter().any(|track| {
+            track
+                .clips
+                .iter()
+                .any(|clip| clip.sync_picture_clip_id.as_deref() == Some(body.clip_id.as_str()))
+        })
+    });
+    editor.delete_clip(&body.clip_id)?;
+    let notice = if linked {
+        "已删除片段。跟着它的原声也去掉了，后面的画面会补上空档。"
+    } else {
+        "已删除片段。如果这是画面，后面的片段会补上空档。"
+    };
+    Ok(Json(view(&session, Some(notice.into()))))
 }
 
 #[derive(Deserialize)]

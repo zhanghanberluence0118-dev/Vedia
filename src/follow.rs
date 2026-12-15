@@ -75,7 +75,12 @@ pub(crate) fn shot_on_timeline(project: &Project, shot_id: &str) -> bool {
 
 /// `before` is the project before the shot change. `changed` is a clone after
 /// the shot change and before any timeline edit.
-pub(crate) fn plan(before: &Project, changed: &Project, shot_id: &str) -> Result<Plan, VediaError> {
+pub(crate) fn plan(
+    before: &Project,
+    changed: &Project,
+    shot_id: &str,
+    apply_label: &str,
+) -> Result<Plan, VediaError> {
     if !shot_on_timeline(before, shot_id) {
         return Ok(Plan::Idle {
             notice: "时间线上还没有这一镜。".into(),
@@ -92,7 +97,13 @@ pub(crate) fn plan(before: &Project, changed: &Project, shot_id: &str) -> Result
     if before_faithful && effect.pushed.is_empty() {
         return Ok(Plan::Apply);
     }
-    Ok(Plan::Ask(describe(before, shot_id, &effect, before_faithful)))
+    Ok(Plan::Ask(describe(
+        before,
+        shot_id,
+        &effect,
+        before_faithful,
+        apply_label,
+    )))
 }
 
 pub(crate) fn matches_assembly(project: &Project, shot_id: &str) -> Result<bool, VediaError> {
@@ -315,6 +326,7 @@ fn describe(
     shot_id: &str,
     effect: &RetargetEffect,
     before_faithful: bool,
+    apply_label: &str,
 ) -> TimelineChoice {
     let title = before
         .shot(shot_id)
@@ -343,7 +355,7 @@ fn describe(
     TimelineChoice {
         summary,
         changes,
-        apply_label: "按新版本更新这一镜".into(),
+        apply_label: apply_label.to_string(),
         keep_label: "只改镜头，时间线不动".into(),
     }
 }

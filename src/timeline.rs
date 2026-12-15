@@ -270,6 +270,7 @@ pub fn patch_clip(
     source_out_us: Option<i64>,
     timeline_start_us: Option<i64>,
     timeline_duration_us: Option<i64>,
+    detach: bool,
 ) -> Result<(), VediaError> {
     let index = project.active_index()?;
     let (kind, clip_index, asset_id, current_in, current_out, locked) = {
@@ -331,6 +332,8 @@ pub fn patch_clip(
         updated.hold_last_frame = hold;
         if let Some(start) = timeline_start_us {
             updated.timeline_start_us = start.max(0);
+        }
+        if detach {
             updated.sync_picture_clip_id = None;
         }
         let others = episode.track(kind)?.clips.clone();
@@ -474,9 +477,9 @@ fn split_one(clip: &Clip, at_us: i64, min_us: i64) -> Result<(Clip, Clip), Vedia
     Ok((left, right))
 }
 
-pub fn move_clip(project: &mut Project, clip_id: &str, direction: i32) -> Result<(), VediaError> {
+pub fn move_clip(project: &mut Project, clip_id: &str, direction: i32) -> Result<bool, VediaError> {
     if direction == 0 {
-        return Ok(());
+        return Ok(false);
     }
     let index = project.active_index()?;
     let (kind, _) = find_clip(&project.episodes[index], clip_id)?;
@@ -487,12 +490,12 @@ pub fn move_clip(project: &mut Project, clip_id: &str, direction: i32) -> Result
         .ok_or_else(|| VediaError::new("not_found", "片段不存在"))?;
     let to = from as i32 + direction;
     if to < 0 || to >= sorted.len() as i32 {
-        return Ok(());
+        return Ok(false);
     }
     move_clip_to(project, clip_id, to as usize)
 }
 
-pub fn move_clip_to(project: &mut Project, clip_id: &str, to_index: usize) -> Result<(), VediaError> {
+pub fn move_clip_to(project: &mut Project, clip_id: &str, to_index: usize) -> Result<bool, VediaError> {
     let index = project.active_index()?;
     let (kind, locked) = {
         let episode = &project.episodes[index];
@@ -512,7 +515,7 @@ pub fn move_clip_to(project: &mut Project, clip_id: &str, to_index: usize) -> Re
             .ok_or_else(|| VediaError::new("not_found", "片段不存在"))?;
         let to_index = to_index.min(clips.len().saturating_sub(1));
         if from == to_index {
-            return Ok(());
+            return Ok(false);
         }
         let clip = clips.remove(from);
         clips.insert(to_index, clip);
@@ -522,7 +525,7 @@ pub fn move_clip_to(project: &mut Project, clip_id: &str, to_index: usize) -> Re
         episode.track_mut(kind)?.clips = clips;
         ripple_picture(episode);
         resync_linked(episode)?;
-        return Ok(());
+        return Ok(true);
     }
     let mut clips = episode.track(kind)?.clips.clone();
     clips.sort_by_key(|clip| (clip.timeline_start_us, clip.id.clone()));
@@ -532,7 +535,7 @@ pub fn move_clip_to(project: &mut Project, clip_id: &str, to_index: usize) -> Re
         .ok_or_else(|| VediaError::new("not_found", "片段不存在"))?;
     let to_index = to_index.min(clips.len().saturating_sub(1));
     if from == to_index {
-        return Ok(());
+        return Ok(false);
     }
     let step = if to_index > from { 1 } else { -1 };
     let mut cursor = from as i32;
@@ -558,7 +561,7 @@ pub fn move_clip_to(project: &mut Project, clip_id: &str, to_index: usize) -> Re
         ensure_no_overlap(&snapshot, clip, Some(&clip.id))?;
     }
     episode.track_mut(kind)?.clips = clips;
-    Ok(())
+    Ok(true)
 }
 
 fn swap_adjacent_audio(clips: &mut [Clip], earlier: usize) {

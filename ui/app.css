@@ -266,7 +266,7 @@ h2, h3 { margin: 8px 0; font-size: 14px; }
 footer { border-top: 1px solid var(--line); border-bottom: 0; color: var(--muted); font-size: 12px; min-height: 36px; }
 #toast {
   position: fixed;
-  bottom: 48px;
+  top: 60px;
   left: 50%;
   transform: translateX(-50%);
   background: #2a2418;

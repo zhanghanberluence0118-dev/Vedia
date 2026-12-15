@@ -21,6 +21,8 @@ let derivePoll = 0;
 let lastPreciseAt = 0;
 let shownSlot = 0;
 let choiceOpen = false;
+let createOpen = false;
+let focusRestore = null;
 let receiveNote = "";
 let scrubTimer = 0;
 const stillCache = new Map();
@@ -227,6 +229,11 @@ function render() {
   renderDerive();
   document.getElementById("timecode").textContent = formatUs(playheadUs);
   syncPreview(playheadUs, { force: !playing });
+  if (focusRestore) {
+    const target = document.querySelector(`[data-change="${focusRestore.change}"][data-id="${focusRestore.id}"]`);
+    focusRestore = null;
+    if (target) target.focus();
+  }
 }
 
 function frameUs() {
@@ -275,7 +282,7 @@ function renderExport() {
   const exp = session?.export;
   const bar = document.getElementById("export-bar");
   if (!exp) { bar.hidden = true; return; }
-  const active = exp.running || exp.error || exp.output_file;
+  const active = exp.running || !!exp.error;
   bar.hidden = !active;
   document.getElementById("export-fill").style.width = `${Math.round((exp.progress || 0) * 100)}%`;
   document.getElementById("export-text").textContent = exp.error || exp.message || "";
@@ -297,9 +304,18 @@ function renderFooter() {
   const preview = tools?.preview_video_encoder ? `预览代理 ${tools.preview_video_encoder}` : "预览使用抽帧";
   const gpl = tools?.configuration_has_gpl ? "系统 FFmpeg 带 --enable-gpl，Vedia 只把它当外部程序调用" : "";
   const x264 = tools?.libx264_present ? "检测到 libx264，但默认不用" : "";
-  document.getElementById("status").textContent = [dir, enc, preview, gpl, x264, "空格播放，拖边缘修剪，S 分割，Delete 删除，Ctrl+Z 撤销"].filter(Boolean).join(" · ");
+  document.getElementById("status").textContent = [dir, enc, preview, gpl, x264, "空格播放，拖边缘修剪，S 分割，Delete 删除，Ctrl+Z 撤销。刷新后，这次运行里的撤销还在。"].filter(Boolean).join(" · ");
 }
 
+function kindName(kind) {
+  return { video: "视频", audio: "音频", image: "图片", subtitle: "字幕" }[kind] || kind;
+}
+function statusName(status) {
+  return { ready: "就绪", pending: "等待", failed: "失败", not_applicable: "不适用" }[status] || status;
+}
+function sourceName(source) {
+  return { local_import: "本地导入", mock: "本地测试", generated: "外部生成" }[source] || source;
+}
 function stageLabel(stage) {
   return {
     receiving: "正在接收",
@@ -464,7 +480,15 @@ function renderStructure() {
     }
     html += `</div>`;
   }
-  html += `<div class="row"><button type="button" data-action="add-episode">新建集</button></div>`;
+  html += `<div class="row"><button type="button" data-action="add-episode">新建集</button><button type="button" data-action="show-create">新建项目</button></div>`;
+  html += `<p class="meta">名称、台词和字幕改完后，点到别处或按回车就会保存。</p>`;
+  if (createOpen) {
+    html += `<div class="card"><h3>新建项目</h3><p class="meta">当前项目已经写在磁盘上。新建会换成另一个项目，撤销不会带过去。</p>`;
+    html += `<input id="create-name" value="未命名短剧" placeholder="项目名称">`;
+    html += `<div class="row"><select id="create-aspect"><option>9:16</option><option selected>16:9</option><option>1:1</option></select>`;
+    html += `<select id="create-fps"><option>24/1</option><option selected>25/1</option><option>30/1</option><option>30000/1001</option></select></div>`;
+    html += `<div class="row"><button type="button" data-action="create-project-2">创建</button><button type="button" data-action="hide-create">取消</button></div></div>`;
+  }
   for (const episode of p.episodes) {
     const on = episode.id === ep.id ? "selected" : "";
     html += `<article class="card ${on}"><div class="row"><strong>${esc(episode.title)}</strong><button type="button" data-action="activate-episode" data-id="${episode.id}">作为当前集</button></div>`;
@@ -473,7 +497,7 @@ function renderStructure() {
     if (episode.id === ep.id) {
       for (const scene of episode.scenes) {
         html += `<h3>场 ${scene.number}</h3><input data-change="scene-description" data-id="${scene.id}" value="${esc(scene.description)}">`;
-        html += `<button type="button" data-action="add-shot" data-id="${scene.id}">新建镜头</button>`;
+        html += `<button type="button" data-action="add-shot" data-id="${scene.id}">在场 ${scene.number} 新建镜头</button>`;
         for (const shot of scene.shots) {
           html += renderShot(shot);
         }
@@ -497,7 +521,7 @@ function versionChips(shot, slot) {
     const comparing = compare && compare.shotId === shot.id && compare.slot === slot && compare.versionId === version.id;
     const thumb = slot === "picture" && asset?.derived.thumbnail_status === "ready" ? `/api/derived/${asset.id}/thumb` : "";
     const span = versionSpanUs(version, asset);
-    const dur = span ? `${usToSec(span)}s` : "";
+    const dur = span ? `${usToSec(span)}s` : (asset?.kind === "image" ? "静帧" : "");
     html += `<button type="button" class="chip ${current ? "current" : ""} ${comparing ? "comparing" : ""}" data-action="compare-version" data-shot="${shot.id}" data-slot="${slot}" data-version="${version.id}">${thumb ? `<img src="${thumb}" alt="">` : ""}${esc(version.label)}${current ? " 当前" : ""} ${esc(dur)}</button>`;
   }
   html += `</div>`;
@@ -550,7 +574,7 @@ function renderShot(shot) {
 function renderCues(episode) {
   let html = `<h3>字幕轨</h3><button type="button" data-action="add-cue">在播放头添加字幕</button>`;
   for (const cue of episode.subtitles) {
-    html += `<div class="card"><input data-change="cue-text" data-id="${cue.id}" value="${esc(cue.text)}"><div class="row"><input data-change="cue-start" data-id="${cue.id}" type="number" step="0.1" value="${usToSec(cue.start_us)}"><input data-change="cue-end" data-id="${cue.id}" type="number" step="0.1" value="${usToSec(cue.end_us)}"><button type="button" data-action="delete-cue" data-id="${cue.id}">删除</button></div></div>`;
+    html += `<div class="card"><input data-change="cue-text" data-id="${cue.id}" title="字幕文本" value="${esc(cue.text)}"><div class="row"><label>开始秒<input data-change="cue-start" data-id="${cue.id}" type="number" step="0.1" value="${usToSec(cue.start_us)}"></label><label>结束秒<input data-change="cue-end" data-id="${cue.id}" type="number" step="0.1" value="${usToSec(cue.end_us)}"></label><button type="button" data-action="delete-cue" data-id="${cue.id}">删除</button></div></div>`;
   }
   return html;
 }
@@ -577,19 +601,19 @@ function renderMedia() {
     const probe = asset.probe || {};
     const thumb = asset.derived.thumbnail_status === "ready" ? `/api/derived/${asset.id}/thumb` : "";
     const selected = asset.id === selectedAsset ? "selected" : "";
-    const dur = probe.duration_us ? `${usToSec(probe.duration_us)} 秒` : asset.kind;
+    const dur = probe.duration_us ? `${usToSec(probe.duration_us)} 秒` : (asset.kind === "image" ? "图片" : kindName(asset.kind));
     const size = probe.display_width ? `${probe.display_width}×${probe.display_height}` : "";
     const job = (session.derive_jobs || []).find((item) => item.asset_id === asset.id && item.stage !== "done");
     const pending = ["thumbnail_status", "waveform_status", "proxy_status"].some((key) => asset.derived[key] === "pending");
     const problems = [asset.derived.thumbnail_error, asset.derived.waveform_error, asset.derived.proxy_error].filter(Boolean);
     const stage = job
       ? `${stageLabel(job.stage)} ${Math.round((job.progress || 0) * 100)}%${job.error ? ` · ${job.error}` : ""}`
-      : (problems[0] || (pending ? "等待后台生成" : `代理 ${asset.derived.proxy_status} · 波形 ${asset.derived.waveform_status}`));
+      : (problems[0] || (pending ? "等待后台生成" : `代理 ${statusName(asset.derived.proxy_status)} · 波形 ${statusName(asset.derived.waveform_status)}`));
     const width = job ? Math.round((job.progress || 0) * 100) : 0;
     return `<article class="asset ${selected}" draggable="true" data-asset-id="${asset.id}">
-      ${thumb ? `<img src="${thumb}" alt="">` : `<div class="meta">${esc(asset.kind)}</div>`}
+      ${thumb ? `<img src="${thumb}" alt="">` : `<div class="meta">${esc(kindName(asset.kind))}</div>`}
       <div><strong>${esc(asset.original_name)}</strong>
-      <div class="meta">${esc(asset.kind)} · ${esc(dur)} ${esc(size)} · ${esc(asset.source)}</div>
+      <div class="meta">${esc(kindName(asset.kind))} · ${esc(dur)} ${esc(size)} · ${esc(sourceName(asset.source))}</div>
       <div class="meta">${esc(stage)}</div>
       ${job ? `<div class="bar"><span style="width:${width}%"></span></div>` : ""}
       </div></article>`;
@@ -616,7 +640,9 @@ function renderTimeline() {
     const track = ep.tracks.find((item) => item.kind === kind);
     html += `<div class="lane-label">${label} <button type="button" data-action="mute" data-track="${kind}">${track?.muted ? "取消静音" : "静音"}</button></div>`;
   }
-  html += `<div class="lane-label">字幕</div></div>`;
+  const cueLanes = layoutCues(ep.subtitles || []);
+  const cueRows = Math.max(1, cueLanes.reduce((max, lane) => Math.max(max, lane + 1), 1));
+  html += `<div class="lane-label" style="height:${cueRows * 48}px">字幕</div></div>`;
   html += `<div class="tl-scroll" id="tl-scroll"><div class="tl-inner" style="width:${width}px">`;
   html += `<div class="ruler" data-lane="1">${ticks(width)}</div>`;
   for (const [kind] of TRACKS) {
@@ -625,16 +651,29 @@ function renderTimeline() {
     for (const item of track?.clips || []) html += clipHtml(item, kind);
     html += `</div>`;
   }
-  html += `<div class="lane" data-lane="1">`;
-  for (const cue of ep.subtitles) {
+  html += `<div class="lane" data-lane="1" style="height:${cueRows * 48}px">`;
+  ep.subtitles.forEach((cue, index) => {
     const left = (cue.start_us / 1e6) * pxPerSec;
     const w = Math.max(8, ((cue.end_us - cue.start_us) / 1e6) * pxPerSec);
-    html += `<div class="clip kind-subtitle" style="left:${left}px;width:${w}px">${esc(cue.text)}</div>`;
-  }
+    const top = 8 + (cueLanes[index] || 0) * 36;
+    html += `<div class="clip kind-subtitle" style="left:${left}px;width:${w}px;top:${top}px">${esc(cue.text)}</div>`;
+  });
   html += `</div><div class="playhead" style="left:${(playheadUs / 1e6) * pxPerSec}px"></div></div></div></div>`;
   document.getElementById("timeline").innerHTML = html;
   const scroller = document.getElementById("tl-scroll");
   if (scroller) scroller.scrollLeft = scroll;
+}
+
+function layoutCues(cues) {
+  const lanes = [];
+  cues.forEach((cue, index) => {
+    let lane = 0;
+    while (cues.slice(0, index).some((other, otherIndex) => lanes[otherIndex] === lane && cue.start_us < other.end_us - 1000 && other.start_us < cue.end_us - 1000)) {
+      lane += 1;
+    }
+    lanes.push(lane);
+  });
+  return lanes;
 }
 
 function ticks(width) {
@@ -651,7 +690,8 @@ function clipHtml(clip, kind) {
   const asset = project().assets.find((a) => a.id === clip.asset_id);
   const wave = asset && asset.derived.waveform_status === "ready" ? `background-image:linear-gradient(rgba(0,0,0,.35),rgba(0,0,0,.35)),url(/api/derived/${asset.id}/wave);background-size:100% 100%;` : "";
   const at = (clip.timeline_start_us / 1e6).toFixed(1);
-  return `<div class="clip kind-${kind} ${clip.id === selectedClip ? "selected" : ""}" data-clip-id="${clip.id}" style="left:${left}px;width:${w}px;${wave}"><span class="handle left" data-edge="in"></span>${esc(clip.label)} · ${at}s${clip.hold_last_frame ? " · 末帧" : ""}<span class="handle right" data-edge="out"></span></div>`;
+  const link = clip.sync_picture_clip_id ? " · 跟随" : "";
+  return `<div class="clip kind-${kind} ${clip.id === selectedClip ? "selected" : ""}" data-clip-id="${clip.id}" style="left:${left}px;width:${w}px;${wave}"><span class="handle left" data-edge="in"></span>${esc(clip.label)} · ${at}s${link}${clip.hold_last_frame ? " · 末帧" : ""}<span class="handle right" data-edge="out"></span></div>`;
 }
 
 function timelineEnd() {
@@ -1064,7 +1104,7 @@ function tick(now) {
     const rel = video.currentTime * 1e6 - clip.source_in_us;
     const next = clip.timeline_start_us + rel;
     const remain = clip.source_out_us - video.currentTime * 1e6;
-    if (remain < 450000) primeNeighbor(playheadUs + 400000);
+    if (remain < 1000000) primeNeighbor(playheadUs + 800000);
     if (remain <= 40000) {
       const clips = sortedPictures();
       const index = clips.findIndex((item) => item.id === clip.id);
@@ -1089,7 +1129,7 @@ function tick(now) {
     if (sourceNow >= clip.source_out_us - 30000) {
       video.pause();
       const end = clip.timeline_start_us + clip.timeline_duration_us;
-      if (end - playheadUs < 500000) primeNeighbor(playheadUs + 400000);
+      if (end - playheadUs < 1000000) primeNeighbor(playheadUs + 800000);
       if (playheadUs + dt * 1000 >= end) setPlayhead(end + 1000, { force: true });
       else setPlayhead(playheadUs + dt * 1000, { scrub: true });
     } else if (!video.paused && video.readyState >= 2) {
@@ -1177,6 +1217,7 @@ document.body.addEventListener("click", async (event) => {
 document.body.addEventListener("change", async (event) => {
   const el = event.target.closest("[data-change]");
   if (!el || !project()) return;
+  focusRestore = { change: el.dataset.change, id: el.dataset.id || "" };
   try {
     const id = el.dataset.id;
     switch (el.dataset.change) {
@@ -1200,18 +1241,33 @@ document.body.addEventListener("change", async (event) => {
         const clip = found.clip;
         const inn = el.dataset.change === "clip-in" ? secToUs(el.value) : clip.source_in_us;
         const out = el.dataset.change === "clip-out" ? secToUs(el.value) : clip.source_out_us;
-        await post("/api/clips/update", { clip_id: id, source_in_us: inn, source_out_us: out });
+        const data = await postFollow("/api/clips/update", { clip_id: id, source_in_us: inn, source_out_us: out });
+        if (!data) render();
         break;
       }
       default: break;
     }
   } catch (err) {
+    focusRestore = null;
     toast(err.message, true);
+    render();
   }
 });
 
 async function handleAction(el) {
   const action = el.dataset.action;
+  if (action === "show-create") { createOpen = true; render(); return; }
+  if (action === "hide-create") { createOpen = false; render(); return; }
+  if (action === "create-project-2") {
+    await post("/api/projects", {
+      name: document.getElementById("create-name").value,
+      parent_dir: session?.suggested_parent || "",
+      aspect: document.getElementById("create-aspect").value,
+      fps: document.getElementById("create-fps").value,
+    });
+    createOpen = false;
+    return;
+  }
   if (action === "create-project") {
     await post("/api/projects", {
       name: document.getElementById("project-name").value,
@@ -1238,7 +1294,7 @@ async function handleAction(el) {
     if (busy) {
       const choice = await askChoice({
         summary: "按镜头装配会重写这一集的画面、配音和原声。",
-        changes: ["已经做过的分割、修剪和调序会被覆盖。", "音效、音乐和字幕会留下来。"],
+        changes: ["已经做过的分割、修剪和调序会被覆盖。", "直接放在画面、配音、原声上、没有挂到镜头的片段也会被换掉。", "音效、音乐和字幕会留下来。"],
         apply_label: "按镜头重排",
         keep_label: "先不装配",
       });
@@ -1324,7 +1380,8 @@ async function handleAction(el) {
   if (action === "split-clip") {
     const at = clipToSplit();
     if (!at) { toast("先把播放头放进要分割的片段", true); return; }
-    await post("/api/clips/split", { clip_id: at.id, at_us: Math.round(playheadUs) });
+    const data = await postFollow("/api/clips/split", { clip_id: at.id, at_us: Math.round(playheadUs) });
+    if (!data) render();
     return;
   }
   if (action === "delete-clip") {
@@ -1334,7 +1391,8 @@ async function handleAction(el) {
   }
   if (action === "move-clip") {
     if (!selectedClip) { toast("先选中片段", true); return; }
-    await post("/api/clips/move", { clip_id: selectedClip, direction: Number(el.dataset.dir) });
+    const data = await postFollow("/api/clips/move", { clip_id: selectedClip, direction: Number(el.dataset.dir) });
+    if (!data) render();
     return;
   }
   if (action === "delete-version") {
@@ -1606,11 +1664,13 @@ timeline.addEventListener("pointerup", async (event) => {
         renderTimeline();
         return;
       }
-      await post("/api/clips/move", { clip_id: state.clipId, to_index: dropIndex(state.clipId, timelineUs(event)) });
+      const moved = await postFollow("/api/clips/move", { clip_id: state.clipId, to_index: dropIndex(state.clipId, timelineUs(event)) });
+      if (!moved) render();
       return;
     }
     if (state.mode === "trim") {
-      await post("/api/clips/update", trimPayload(state, event.clientX));
+      const trimmed = await postFollow("/api/clips/update", trimPayload(state, event.clientX));
+      if (!trimmed) render();
     }
   } catch (err) {
     toast(err.message, true);
@@ -1645,7 +1705,10 @@ window.addEventListener("keydown", async (event) => {
     const at = clipToSplit();
     if (!at) return;
     event.preventDefault();
-    try { await post("/api/clips/split", { clip_id: at.id, at_us: Math.round(playheadUs) }); }
+    try {
+      const data = await postFollow("/api/clips/split", { clip_id: at.id, at_us: Math.round(playheadUs) });
+      if (!data) render();
+    }
     catch (err) { toast(err.message, true); }
   }
 });

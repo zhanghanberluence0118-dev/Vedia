@@ -5,7 +5,7 @@ use crate::export::{self, ExportReport, ExportRuntime};
 use crate::ingest::{self, PreparedImport};
 use crate::model::{
     apply_aspect, apply_fps, new_episode, new_scene, new_shot, parse_project_json,
-    validate_project, AssetKind, AudioMode, Project, Shot, SlotName, SubtitleCue, TrackKind,
+    validate_project, AssetKind, AudioMode, Clip, Project, Shot, SlotName, SubtitleCue, TrackKind,
     SCHEMA_VERSION,
 };
 use crate::source::AssetSource;
@@ -444,12 +444,12 @@ impl Editor {
         })
     }
 
-    pub fn move_shot(&mut self, shot_id: &str, direction: i32) -> Result<(), VediaError> {
+    pub fn move_shot(&mut self, shot_id: &str, direction: i32) -> Result<bool, VediaError> {
         let (e, s, h) = self.project.shot_location(shot_id)?;
         let len = self.project.episodes[e].scenes[s].shots.len();
         let next = h as i32 + direction;
-        if next < 0 || next >= len as i32 {
-            return Ok(());
+        if next < 0 || next >= len as i32 || direction == 0 {
+            return Ok(false);
         }
         self.mutate(|project| {
             let shots = &mut project.episodes[e].scenes[s].shots;
@@ -457,7 +457,7 @@ impl Editor {
             for (index, shot) in shots.iter_mut().enumerate() {
                 shot.number = index as u32 + 1;
             }
-            Ok(())
+            Ok(true)
         })
     }
 
@@ -516,6 +516,7 @@ impl Editor {
             shot_id,
             policy,
             "已加入新版本，并设为当前。",
+            "按新版本更新这一镜",
             |project| add_version_to(project, shot_id, slot, asset_id, source_in_us, source_out_us),
         )
     }
@@ -547,7 +548,7 @@ impl Editor {
         {
             return Ok("本来就是当前版本。".into());
         }
-        let (_unit, notice) = self.commit_followed(shot_id, policy, "已切换当前版本。", |project| {
+        let (_unit, notice) = self.commit_followed(shot_id, policy, "已切换当前版本。", "按新版本更新这一镜", |project| {
             {
                 let shot = project.shot_mut(shot_id)?;
                 {
@@ -582,7 +583,7 @@ impl Editor {
         version_id: &str,
         policy: TimelinePolicy,
     ) -> Result<String, VediaError> {
-        let (_unit, notice) = self.commit_followed(shot_id, policy, "已删除这个版本。", |project| {
+        let (_unit, notice) = self.commit_followed(shot_id, policy, "已删除这个版本。", "按剩下的版本更新这一镜", |project| {
             {
                 let shot = project.shot_mut(shot_id)?;
                 {
@@ -617,6 +618,57 @@ impl Editor {
         timeline_start_us: Option<i64>,
         timeline_duration_us: Option<i64>,
     ) -> Result<(), VediaError> {
+        self.update_clip_followed(
+            clip_id,
+            source_in_us,
+            source_out_us,
+            timeline_start_us,
+            timeline_duration_us,
+            TimelinePolicy::Auto,
+        )
+        .map(|_| ())
+    }
+
+    pub fn update_clip_followed(
+        &mut self,
+        clip_id: &str,
+        source_in_us: Option<i64>,
+        source_out_us: Option<i64>,
+        timeline_start_us: Option<i64>,
+        timeline_duration_us: Option<i64>,
+        policy: TimelinePolicy,
+    ) -> Result<String, VediaError> {
+        let (kind, clip) = find_active_clip(&self.project, clip_id)?;
+        let linked = clip.sync_picture_clip_id.is_some();
+        let changed = clip_fields_differ(
+            &clip,
+            source_in_us,
+            source_out_us,
+            timeline_start_us,
+            timeline_duration_us,
+        );
+        if linked && changed {
+            match policy {
+                TimelinePolicy::Auto => return Err(unlink_choice()),
+                TimelinePolicy::Keep => {
+                    return Ok("这段声音仍跟着画面，没有改。".into());
+                }
+                TimelinePolicy::Apply => {
+                    self.mutate(|project| {
+                        timeline::patch_clip(
+                            project,
+                            clip_id,
+                            source_in_us,
+                            source_out_us,
+                            timeline_start_us,
+                            timeline_duration_us,
+                            true,
+                        )
+                    })?;
+                    return Ok("已解开跟随，并改了这段声音。之后它不再跟着画面移动或修剪。".into());
+                }
+            }
+        }
         self.mutate(|project| {
             timeline::patch_clip(
                 project,
@@ -625,20 +677,89 @@ impl Editor {
                 source_out_us,
                 timeline_start_us,
                 timeline_duration_us,
+                false,
             )
-        })
+        })?;
+        let notice = if kind == TrackKind::Picture {
+            "已修剪画面。跟着它的原声会一起改。"
+        } else {
+            "已修剪。"
+        };
+        Ok(notice.into())
     }
 
     pub fn split_clip(&mut self, clip_id: &str, at_us: i64) -> Result<String, VediaError> {
-        self.mutate(|project| timeline::split_clip(project, clip_id, at_us))
+        match self.split_clip_followed(clip_id, at_us, TimelinePolicy::Auto)? {
+            Some(id) => Ok(id),
+            None => Err(VediaError::new("kept", "没有分割")),
+        }
     }
 
-    pub fn move_clip(&mut self, clip_id: &str, direction: i32) -> Result<(), VediaError> {
-        self.mutate(|project| timeline::move_clip(project, clip_id, direction))
+    pub fn split_clip_followed(
+        &mut self,
+        clip_id: &str,
+        at_us: i64,
+        policy: TimelinePolicy,
+    ) -> Result<Option<String>, VediaError> {
+        let (kind, clip) = find_active_clip(&self.project, clip_id)?;
+        if kind != TrackKind::Picture && clip.sync_picture_clip_id.is_some() {
+            match policy {
+                TimelinePolicy::Auto => return Err(unlink_choice()),
+                TimelinePolicy::Keep => return Ok(None),
+                TimelinePolicy::Apply => {}
+            }
+        }
+        let id = self.mutate(|project| timeline::split_clip(project, clip_id, at_us))?;
+        Ok(Some(id))
     }
 
-    pub fn move_clip_to(&mut self, clip_id: &str, to_index: usize) -> Result<(), VediaError> {
-        self.mutate(|project| timeline::move_clip_to(project, clip_id, to_index))
+    pub fn move_clip(&mut self, clip_id: &str, direction: i32) -> Result<bool, VediaError> {
+        Ok(self
+            .move_clip_followed(clip_id, Some(direction), None, TimelinePolicy::Auto)?
+            .0)
+    }
+
+    pub fn move_clip_to(&mut self, clip_id: &str, to_index: usize) -> Result<bool, VediaError> {
+        Ok(self
+            .move_clip_followed(clip_id, None, Some(to_index), TimelinePolicy::Auto)?
+            .0)
+    }
+
+    pub fn move_clip_followed(
+        &mut self,
+        clip_id: &str,
+        direction: Option<i32>,
+        to_index: Option<usize>,
+        policy: TimelinePolicy,
+    ) -> Result<(bool, String), VediaError> {
+        let (kind, from, to, touches) = audio_move_span(&self.project, clip_id, direction, to_index)?;
+        if from == to {
+            return Ok((false, "已经在这一头，没有移动。".into()));
+        }
+        if kind != TrackKind::Picture && touches {
+            match policy {
+                TimelinePolicy::Auto => return Err(unlink_choice()),
+                TimelinePolicy::Keep => {
+                    return Ok((false, "这些声音仍跟着画面，没有改顺序。".into()));
+                }
+                TimelinePolicy::Apply => {}
+            }
+        }
+        let moved = if let Some(index) = to_index {
+            self.mutate(|project| timeline::move_clip_to(project, clip_id, index))?
+        } else {
+            self.mutate(|project| timeline::move_clip(project, clip_id, direction.unwrap_or(0)))?
+        };
+        let notice = if !moved {
+            "已经在这一头，没有移动。"
+        } else if kind != TrackKind::Picture && touches {
+            "已改顺序，并解开了被挪动声音和画面的跟随。"
+        } else if kind == TrackKind::Picture {
+            "已调整画面顺序。跟着的原声会一起过去。"
+        } else {
+            "已调整片段顺序。"
+        };
+        Ok((moved, notice.into()))
     }
 
     pub fn delete_clip(&mut self, clip_id: &str) -> Result<(), VediaError> {
@@ -661,7 +782,7 @@ impl Editor {
         } else {
             "已把较长的一条收到和另一条一样长。"
         };
-        self.commit_followed(shot_id, policy, verb, |project| {
+        self.commit_followed(shot_id, policy, verb, "按这个时长更新这一镜", |project| {
             timeline::resolve_duration(project, shot_id, action)
         })
         .map(|(_unit, notice)| notice)
@@ -691,6 +812,7 @@ impl Editor {
         shot_id: &str,
         policy: TimelinePolicy,
         verb: &str,
+        apply_label: &str,
         change: impl Fn(&mut Project) -> Result<T, VediaError>,
     ) -> Result<(T, String), VediaError> {
         if policy == TimelinePolicy::Keep {
@@ -707,7 +829,7 @@ impl Editor {
             let before = self.project.clone();
             let mut changed = before.clone();
             change(&mut changed)?;
-            follow::plan(&before, &changed, shot_id)?
+            follow::plan(&before, &changed, shot_id, apply_label)?
         };
         match plan {
             follow::Plan::Idle { notice } => {
@@ -884,6 +1006,81 @@ impl Editor {
             .flat_map(|episode| episode.scenes.iter().flat_map(|scene| scene.shots.iter()))
             .collect()
     }
+}
+
+fn find_active_clip(project: &Project, clip_id: &str) -> Result<(TrackKind, Clip), VediaError> {
+    let episode = &project.episodes[project.active_index()?];
+    for track in &episode.tracks {
+        if let Some(clip) = track.clips.iter().find(|clip| clip.id == clip_id) {
+            return Ok((track.kind, clip.clone()));
+        }
+    }
+    Err(VediaError::new("not_found", "片段不存在"))
+}
+
+fn clip_fields_differ(
+    clip: &Clip,
+    source_in_us: Option<i64>,
+    source_out_us: Option<i64>,
+    timeline_start_us: Option<i64>,
+    timeline_duration_us: Option<i64>,
+) -> bool {
+    let inn = source_in_us.unwrap_or(clip.source_in_us);
+    let out = source_out_us.unwrap_or(clip.source_out_us);
+    if (inn - clip.source_in_us).abs() > 1_000 || (out - clip.source_out_us).abs() > 1_000 {
+        return true;
+    }
+    if timeline_start_us.is_some_and(|start| (start.max(0) - clip.timeline_start_us).abs() > 1_000) {
+        return true;
+    }
+    timeline_duration_us.is_some_and(|dur| (dur - clip.timeline_duration_us).abs() > 1_000)
+}
+
+fn audio_move_span(
+    project: &Project,
+    clip_id: &str,
+    direction: Option<i32>,
+    to_index: Option<usize>,
+) -> Result<(TrackKind, usize, usize, bool), VediaError> {
+    let (kind, _) = find_active_clip(project, clip_id)?;
+    let episode = &project.episodes[project.active_index()?];
+    let mut clips = episode.track(kind)?.clips.clone();
+    clips.sort_by_key(|clip| (clip.timeline_start_us, clip.id.clone()));
+    let from = clips
+        .iter()
+        .position(|clip| clip.id == clip_id)
+        .unwrap_or(0);
+    let to = if let Some(index) = to_index {
+        index.min(clips.len().saturating_sub(1))
+    } else {
+        let next = from as i32 + direction.unwrap_or(0);
+        if direction.unwrap_or(0) == 0 || next < 0 || next >= clips.len() as i32 {
+            from
+        } else {
+            next as usize
+        }
+    };
+    let lo = from.min(to);
+    let hi = from.max(to).min(clips.len().saturating_sub(1));
+    let touches = kind != TrackKind::Picture
+        && !clips.is_empty()
+        && clips[lo..=hi]
+            .iter()
+            .any(|clip| clip.sync_picture_clip_id.is_some());
+    Ok((kind, from, to, touches))
+}
+
+fn unlink_choice() -> VediaError {
+    choice_error(follow::TimelineChoice {
+        summary: "这段声音跟着画面。".into(),
+        changes: vec![
+            "改入点、出点、分割或顺序之后，被改到的声音就不再跟着画面移动、修剪和删除。".into(),
+            "如果旁边一段也被挤开，而且它本来跟着画面，会一起解开。".into(),
+            "画面上已经剪过的内容会保留。".into(),
+        ],
+        apply_label: "解开跟随并修改".into(),
+        keep_label: "保持跟随，不改这段声音".into(),
+    })
 }
 
 fn choice_error(choice: follow::TimelineChoice) -> VediaError {

@@ -367,6 +367,121 @@ fn confirm_leaves_a_matching_timeline_and_asks_after_a_trim() {
 }
 
 #[test]
+fn linked_sound_follows_the_picture_until_the_user_detaches_it() {
+    let root = scratch();
+    let mut editor = Editor::create(&root, "跟随", "16:9", "25/1").unwrap();
+    let video = mock(&mut editor, AssetKind::Video, 4_000_000, "red", "带声");
+    let other = mock(&mut editor, AssetKind::Video, 2_000_000, "blue", "另一");
+    editor
+        .place(vedia::timeline::PlaceRequest {
+            asset_id: video.clone(),
+            track: TrackKind::Picture,
+            timeline_start_us: None,
+            source_in_us: Some(0),
+            source_out_us: Some(3_000_000),
+        })
+        .unwrap();
+    editor
+        .place(vedia::timeline::PlaceRequest {
+            asset_id: other,
+            track: TrackKind::Picture,
+            timeline_start_us: None,
+            source_in_us: Some(0),
+            source_out_us: Some(2_000_000),
+        })
+        .unwrap();
+    let picture = pictures(&editor)[0].id.clone();
+    let original = editor.project.episodes[0]
+        .track(TrackKind::Original)
+        .unwrap()
+        .clips[0]
+        .id
+        .clone();
+    assert!(editor.project.episodes[0]
+        .track(TrackKind::Original)
+        .unwrap()
+        .clips[0]
+        .sync_picture_clip_id
+        .is_some());
+    editor
+        .update_clip(&picture, Some(0), Some(2_000_000), None, None)
+        .unwrap();
+    let sound = editor.project.episodes[0]
+        .track(TrackKind::Original)
+        .unwrap()
+        .clips
+        .iter()
+        .find(|clip| clip.id == original)
+        .unwrap()
+        .clone();
+    assert!(near(sound.source_out_us, 2_000_000));
+    assert!(sound.sync_picture_clip_id.is_some(), "修剪画面不应解开跟随");
+    editor.move_clip_to(&picture, 1).unwrap();
+    let sound = editor.project.episodes[0]
+        .track(TrackKind::Original)
+        .unwrap()
+        .clips
+        .iter()
+        .find(|clip| clip.id == original)
+        .unwrap()
+        .clone();
+    let picture_start = pictures(&editor)
+        .iter()
+        .find(|clip| clip.id == picture)
+        .unwrap()
+        .timeline_start_us;
+    assert_eq!(sound.timeline_start_us, picture_start);
+    let err = editor
+        .update_clip_followed(&original, Some(200_000), Some(2_000_000), None, None, TimelinePolicy::Auto)
+        .unwrap_err();
+    assert_eq!(err.code, "timeline_choice");
+    assert_eq!(
+        editor.project.episodes[0]
+            .track(TrackKind::Original)
+            .unwrap()
+            .clips
+            .iter()
+            .find(|clip| clip.id == original)
+            .unwrap()
+            .source_in_us,
+        sound.source_in_us
+    );
+    editor
+        .move_clip_followed(&original, Some(1), None, TimelinePolicy::Keep)
+        .unwrap();
+    assert!(editor.project.episodes[0]
+        .track(TrackKind::Original)
+        .unwrap()
+        .clips
+        .iter()
+        .find(|clip| clip.id == original)
+        .unwrap()
+        .sync_picture_clip_id
+        .is_some());
+    editor
+        .update_clip_followed(
+            &original,
+            Some(200_000),
+            Some(2_000_000),
+            None,
+            None,
+            TimelinePolicy::Apply,
+        )
+        .unwrap();
+    let detached = editor.project.episodes[0]
+        .track(TrackKind::Original)
+        .unwrap()
+        .clips
+        .iter()
+        .find(|clip| clip.id == original)
+        .unwrap()
+        .clone();
+    assert!(detached.sync_picture_clip_id.is_none());
+    assert!(near(detached.source_in_us, 200_000));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn staged_import_reports_probe_failure_without_keeping_the_file() {
     let root = scratch();
     let mut editor = Editor::create(&root, "导入", "16:9", "25/1").unwrap();
