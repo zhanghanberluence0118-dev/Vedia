@@ -19,12 +19,13 @@
     <button type="button" data-action="cancel-export" hidden>取消导出</button>
     <a id="export-link" hidden>下载成片</a>
     <a id="srt-link" href="/api/subtitles.srt" hidden>导出 SRT</a>
-    <label class="zoom">时间线
-      <input id="zoom" type="range" min="40" max="160" value="70">
+    <label class="zoom">缩放
+      <input id="zoom" type="range" min="40" max="160" value="70" aria-label="时间线缩放">
     </label>
     <span id="timecode">00:00:00.000</span>
     <button type="button" id="play-button" data-action="play" disabled>播放</button>
   </header>
+  <div id="toast" hidden></div>
   <div id="banner" class="banner" hidden></div>
   <div id="export-bar" class="export-bar" hidden>
     <div id="export-fill"></div>
@@ -64,11 +65,11 @@
     <aside id="structure"></aside>
     <section class="center">
       <div id="monitor-wrap">
+        <div id="compare-bar" hidden></div>
         <div id="stage">
           <video id="preview-video" playsinline muted preload="auto"></video>
           <video id="preview-video-b" playsinline muted preload="auto"></video>
           <img id="preview-image" alt="">
-          <div id="compare-bar" hidden></div>
           <div id="preview-subs"></div>
         </div>
       </div>
@@ -78,7 +79,11 @@
       <div class="media-tools">
         <h2>素材库</h2>
         <p class="hint">文件一接收就可以继续剪。核对、探测、缩略图和预览代理都在后台做，失败会写在素材上。拖到轨道或加入镜头，才会上时间线。字幕会写入当前集的字幕轨。</p>
-        <input id="file-input" type="file" multiple accept=".mp4,.mov,.mkv,.webm,.avi,.jpg,.jpeg,.png,.webp,.wav,.mp3,.m4a,.aac,.flac,.srt,.vtt,.ass">
+        <div class="file-picker">
+          <button type="button" id="pick-files">选择文件</button>
+          <span id="file-names">未选择文件</span>
+          <input id="file-input" class="file-native" type="file" multiple accept=".mp4,.mov,.mkv,.webm,.avi,.jpg,.jpeg,.png,.webp,.wav,.mp3,.m4a,.aac,.flac,.srt,.vtt,.ass">
+        </div>
         <div class="row">
           <select id="mock-kind">
             <option value="video">测试视频</option>
@@ -99,7 +104,7 @@
       <div id="media-list"></div>
     </aside>
   </div>
-  <footer id="status"></footer>
+  <footer id="status">空格播放 · 拖边缘修剪 · S 分割 · Delete 删除 · Ctrl+Z 撤销</footer>
   <div id="choice" class="choice" hidden>
     <div class="choice-card" role="dialog" aria-modal="true">
       <h2 id="choice-summary"></h2>
@@ -111,7 +116,6 @@
       </div>
     </div>
   </div>
-  <div id="toast" hidden></div>
   <script src="/app.js"></script>
 </body>
 </html>

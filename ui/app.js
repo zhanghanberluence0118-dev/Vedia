@@ -298,13 +298,21 @@ function renderExport() {
 }
 
 function renderFooter() {
+  document.getElementById("status").textContent = "空格播放 · 拖边缘修剪 · S 分割 · Delete 删除 · Ctrl+Z 撤销";
+}
+
+function toolsNote() {
   const tools = session?.tools;
-  const dir = session?.project_dir ? `项目目录 ${session.project_dir}` : "新建或打开一个项目文件夹";
-  const enc = tools ? `导出 ${tools.export_video_encoder}+${tools.export_audio_encoder}` : "";
-  const preview = tools?.preview_video_encoder ? `预览代理 ${tools.preview_video_encoder}` : "预览使用抽帧";
-  const gpl = tools?.configuration_has_gpl ? "系统 FFmpeg 带 --enable-gpl，Vedia 只把它当外部程序调用" : "";
-  const x264 = tools?.libx264_present ? "检测到 libx264，但默认不用" : "";
-  document.getElementById("status").textContent = [dir, enc, preview, gpl, x264, "空格播放，拖边缘修剪，S 分割，Delete 删除，Ctrl+Z 撤销。刷新后，这次运行里的撤销还在。"].filter(Boolean).join(" · ");
+  if (!tools) return "";
+  const parts = [
+    session?.project_dir ? `项目目录 ${session.project_dir}` : "",
+    `导出 ${tools.export_video_encoder}+${tools.export_audio_encoder}`,
+    tools.preview_video_encoder ? `预览代理 ${tools.preview_video_encoder}` : "预览使用抽帧",
+    tools.configuration_has_gpl ? "系统 FFmpeg 带 --enable-gpl，Vedia 只把它当外部程序调用" : "",
+    tools.libx264_present ? "检测到 libx264，但默认不用" : "",
+    "刷新页面后，这次运行里的撤销还在。",
+  ].filter(Boolean);
+  return `<details class="tools-fold"><summary>本机工具</summary><p>${esc(parts.join("。"))}</p></details>`;
 }
 
 function kindName(kind) {
@@ -469,7 +477,7 @@ function renderStructure() {
   const p = project();
   const ep = activeEpisode();
   const scroll = document.getElementById("structure").scrollTop;
-  let html = `<h2>${esc(p.name)}</h2><div class="meta">${esc(session.project_dir || "")}</div>`;
+  let html = `<h2>${esc(p.name)}</h2><div class="path" title="${esc(session.project_dir || "")}">${esc(session.project_dir || "")}</div>`;
   html += `<div class="row"><select data-change="aspect">${["9:16", "16:9", "1:1"].map((a) => `<option ${p.settings.aspect === a ? "selected" : ""}>${a}</option>`).join("")}</select>`;
   html += `<select data-change="fps">${["24/1", "25/1", "30/1", "30000/1001"].map((f) => `<option ${p.settings.fps === f ? "selected" : ""}>${f}</option>`).join("")}</select></div>`;
   const pending = confirmShots();
@@ -491,8 +499,12 @@ function renderStructure() {
   }
   for (const episode of p.episodes) {
     const on = episode.id === ep.id ? "selected" : "";
-    html += `<article class="card ${on}"><div class="row"><strong>${esc(episode.title)}</strong><button type="button" data-action="activate-episode" data-id="${episode.id}">作为当前集</button></div>`;
-    html += `<input data-change="episode-title" data-id="${episode.id}" value="${esc(episode.title)}">`;
+    html += `<article class="card ${on}">`;
+    if (episode.id === ep.id) {
+      html += `<input data-change="episode-title" data-id="${episode.id}" value="${esc(episode.title)}" aria-label="集名称">`;
+    } else {
+      html += `<div class="row"><strong>${esc(episode.title)}</strong><button type="button" data-action="activate-episode" data-id="${episode.id}">作为当前集</button></div>`;
+    }
     html += `<button type="button" data-action="add-scene" data-id="${episode.id}">新建场</button>`;
     if (episode.id === ep.id) {
       for (const scene of episode.scenes) {
@@ -507,14 +519,16 @@ function renderStructure() {
     html += `</article>`;
   }
   html += `<label>打开其他项目 <input id="open-path-2" placeholder="项目目录"></label><button type="button" data-action="open-project-2">打开</button>`;
+  html += toolsNote();
   document.getElementById("structure").innerHTML = html;
   document.getElementById("structure").scrollTop = scroll;
 }
 
-function versionChips(shot, slot) {
+function versionChips(shot, slot, withDelete) {
   const data = shot.slots[slot];
   if (!data.versions.length) return "";
-  let html = `<div class="versions">`;
+  const slotName = slot === "picture" ? "画面" : slot === "voice" ? "配音" : "原声";
+  let html = `<div class="versions" aria-label="${slotName}版本">`;
   for (const version of data.versions) {
     const asset = project().assets.find((item) => item.id === version.asset_id);
     const current = data.current_version_id === version.id;
@@ -522,7 +536,11 @@ function versionChips(shot, slot) {
     const thumb = slot === "picture" && asset?.derived.thumbnail_status === "ready" ? `/api/derived/${asset.id}/thumb` : "";
     const span = versionSpanUs(version, asset);
     const dur = span ? `${usToSec(span)}s` : (asset?.kind === "image" ? "静帧" : "");
-    html += `<button type="button" class="chip ${current ? "current" : ""} ${comparing ? "comparing" : ""}" data-action="compare-version" data-shot="${shot.id}" data-slot="${slot}" data-version="${version.id}">${thumb ? `<img src="${thumb}" alt="">` : ""}${esc(version.label)}${current ? " 当前" : ""} ${esc(dur)}</button>`;
+    const file = asset ? asset.original_name : "";
+    html += `<button type="button" class="chip ${current ? "current" : ""} ${comparing ? "comparing" : ""}" data-action="compare-version" data-shot="${shot.id}" data-slot="${slot}" data-version="${version.id}" title="${esc(file)}">${thumb ? `<img src="${thumb}" alt="">` : ""}${esc(version.label)}${current ? " 当前" : ""} ${esc(dur)}</button>`;
+    if (withDelete) {
+      html += `<button type="button" data-action="delete-version" data-shot="${shot.id}" data-slot="${slot}" data-version="${version.id}" title="删除${esc(version.label)}">删除</button>`;
+    }
   }
   html += `</div>`;
   return html;
@@ -532,21 +550,28 @@ function renderShot(shot) {
   const timing = session.shot_timings?.[shot.id];
   const selected = shot.id === selectedShot ? "selected" : "";
   const needs = timing?.status === "needs_confirm" || shot.duration_status === "needs_confirm";
-  let html = `<div class="card ${selected}" data-shot-id="${shot.id}"><div class="row"><strong>${esc(shot.title)}</strong>`;
-  if (needs) html += `<span class="badge">时长待确认</span>`;
-  else if ((shot.duration_warning || timing?.warning || "").includes("已确认")) html += `<span class="badge quiet">已确认</span>`;
-  html += `<span class="meta" title="${esc(shot.id)}">ID ${esc(shot.id.slice(0, 8))}</span></div>`;
+  let html = `<div class="card ${selected}" data-shot-id="${shot.id}">`;
+  if (shot.id !== selectedShot) {
+    html += `<div class="row"><strong>${esc(shot.title)}</strong>`;
+    if (needs) html += `<span class="badge">时长待确认</span>`;
+    else if ((shot.duration_warning || timing?.warning || "").includes("已确认")) html += `<span class="badge quiet">已确认</span>`;
+    html += `</div>`;
+  } else {
+    html += `<div class="row">`;
+    if (needs) html += `<span class="badge">时长待确认</span>`;
+    else if ((shot.duration_warning || timing?.warning || "").includes("已确认")) html += `<span class="badge quiet">已确认</span>`;
+    html += `</div><input data-change="shot-title" data-id="${shot.id}" value="${esc(shot.title)}" aria-label="镜头名称">`;
+  }
   html += `<div class="row"><button type="button" data-action="move-shot" data-id="${shot.id}" data-dir="-1">上移</button><button type="button" data-action="move-shot" data-id="${shot.id}" data-dir="1">下移</button></div>`;
   html += `<div class="meta">装配时长 ${timing ? usToSec(timing.duration_us) : "?"} 秒</div>`;
-  html += versionChips(shot, "picture");
-  html += versionChips(shot, "voice");
+  html += versionChips(shot, "picture", shot.id === selectedShot);
+  html += versionChips(shot, "voice", shot.id === selectedShot);
   if (shot.duration_warning || timing?.warning) html += `<div class="warn">${esc(shot.duration_warning || timing.warning)}</div>`;
   if (needs) {
     html += `<div class="meta">缩短或确认后，时间线上的这一镜会跟着变。如果这段被手动剪过，会先问你。</div>`;
     html += `<div class="row"><button type="button" data-action="resolve-duration" data-id="${shot.id}" data-how="shorten_longer" title="把较长的画面或配音收到和另一条一样长，并更新这一镜的时间线">把较长的收到一样长</button><button type="button" data-action="resolve-duration" data-id="${shot.id}" data-how="accept" title="保持现在的时长。时间线如果已经对上，就只做个记号">保持现状</button></div>`;
   }
   if (shot.id === selectedShot) {
-    html += `<input data-change="shot-title" data-id="${shot.id}" value="${esc(shot.title)}">`;
     html += `<textarea data-change="shot-description" data-id="${shot.id}" placeholder="画面描述">${esc(shot.picture_description)}</textarea>`;
     html += `<textarea data-change="shot-dialogue" data-id="${shot.id}" placeholder="台词或旁白">${esc(shot.dialogue_text)}</textarea>`;
     html += `<select data-change="audio-mode" data-id="${shot.id}">${[["narration", "旁白"], ["original", "原声"], ["mixed", "混合"]].map(([v, n]) => `<option value="${v}" ${shot.audio_mode === v ? "selected" : ""}>${n}</option>`).join("")}</select>`;
@@ -555,17 +580,8 @@ function renderShot(shot) {
       html += `<input data-change="manual-duration" data-id="${shot.id}" type="number" min="0.1" step="0.1" value="${usToSec(shot.manual_duration_us || timing?.duration_us || 3000000)}">`;
     }
     html += `<div class="row"><button type="button" data-action="delete-shot" data-id="${shot.id}">删除镜头</button><button type="button" data-action="dialogue-cue" data-id="${shot.id}">台词做成字幕</button></div>`;
-    for (const [slot, label] of [["picture", "画面"], ["voice", "配音"], ["original", "原声"]]) {
-      const data = shot.slots[slot];
-      html += `<h3>${label}</h3>`;
-      if (!data.versions.length) html += `<div class="meta">还没有版本</div>`;
-      for (const version of data.versions) {
-        const asset = project().assets.find((a) => a.id === version.asset_id);
-        const current = data.current_version_id === version.id;
-        html += `<div class="row"><span>${esc(version.label)} ${esc(asset ? asset.original_name : "")}${current ? " · 当前" : ""}</span><button type="button" data-action="use-version" data-shot="${shot.id}" data-slot="${slot}" data-version="${version.id}">用作当前</button><button type="button" data-action="delete-version" data-shot="${shot.id}" data-slot="${slot}" data-version="${version.id}">删除版本</button></div>`;
-      }
-      html += `<button type="button" data-action="add-version" data-shot="${shot.id}" data-slot="${slot}">把选中素材用作${label}</button>`;
-    }
+    html += `<div class="row"><select id="use-slot" aria-label="用到哪个槽"><option value="picture">画面</option><option value="voice">配音</option><option value="original">原声</option></select><button type="button" data-action="add-version-picked" data-shot="${shot.id}">把选中素材用作这个槽</button></div>`;
+    if (!shot.slots.original.versions.length) html += `<div class="meta">原声还没有版本。点上面的小图可以比较画面和配音。</div>`;
   }
   html += `</div>`;
   return html;
@@ -580,18 +596,7 @@ function renderCues(episode) {
 }
 
 function renderMedia() {
-  const buttons = [
-    ["add-version-toolbar", "picture", "加入并用作画面"],
-    ["add-version-toolbar", "voice", "加入并用作配音"],
-    ["add-version-toolbar", "original", "加入并用作原声"],
-    ["place", "picture", "追加到画面轨"],
-    ["place", "voice", "放到配音轨"],
-    ["place", "original", "放到原声轨"],
-    ["place", "sound_effect", "放到音效轨"],
-    ["place", "music", "放到音乐轨"],
-  ];
-  document.getElementById("place-buttons").innerHTML = buttons.map(([action, slot, label]) =>
-    `<button type="button" data-action="${action}" data-slot="${slot}" data-track="${slot}">${label}</button>`).join("");
+  document.getElementById("place-buttons").innerHTML = `<div class="place-primary"><button type="button" data-action="place" data-track="picture">放到画面轨</button><button type="button" data-action="add-version-toolbar" data-slot="picture">用作这一镜的画面</button></div><details class="place-more"><summary>其他轨道和槽位</summary><div class="row"><button type="button" data-action="place" data-track="voice">配音轨</button><button type="button" data-action="place" data-track="original">原声轨</button><button type="button" data-action="place" data-track="sound_effect">音效轨</button><button type="button" data-action="place" data-track="music">音乐轨</button></div><div class="row"><button type="button" data-action="add-version-toolbar" data-slot="voice">用作配音</button><button type="button" data-action="add-version-toolbar" data-slot="original">用作原声</button></div></details>`;
   const assets = project().assets;
   const incoming = (session.import_jobs || []).filter((job) => job.stage !== "done").map((job) => {
     const bad = job.stage === "failed";
@@ -628,13 +633,13 @@ function renderTimeline() {
   const found = selectedClip ? findClip(selectedClip) : null;
   const clip = found?.clip;
   let html = `<div class="tl-tools">`;
-  html += `<button type="button" data-action="split-clip">在播放头分割</button>`;
+  html += `<div class="tl-group"><button type="button" data-action="split-clip">分割</button>`;
   html += `<button type="button" data-action="delete-clip" ${clip ? "" : "disabled"}>删除</button>`;
   html += `<button type="button" data-action="move-clip" data-dir="-1" ${clip ? "" : "disabled"}>前移</button>`;
-  html += `<button type="button" data-action="move-clip" data-dir="1" ${clip ? "" : "disabled"}>后移</button>`;
-  html += `<label>入点<input data-change="clip-in" data-id="${clip ? clip.id : ""}" type="number" min="0" step="0.1" ${clip ? "" : "disabled"} value="${clip ? usToSec(clip.source_in_us) : ""}"></label>`;
-  html += `<label>出点<input data-change="clip-out" data-id="${clip ? clip.id : ""}" type="number" min="0" step="0.1" ${clip ? "" : "disabled"} value="${clip ? usToSec(clip.source_out_us) : ""}"></label>`;
-  if (!clip) html += `<span class="meta">选中片段后可修剪、分割、删除或改顺序</span>`;
+  html += `<button type="button" data-action="move-clip" data-dir="1" ${clip ? "" : "disabled"}>后移</button></div>`;
+  html += `<div class="tl-group"><label>入点<input data-change="clip-in" data-id="${clip ? clip.id : ""}" type="number" min="0" step="0.1" ${clip ? "" : "disabled"} value="${clip ? usToSec(clip.source_in_us) : ""}"></label>`;
+  html += `<label>出点<input data-change="clip-out" data-id="${clip ? clip.id : ""}" type="number" min="0" step="0.1" ${clip ? "" : "disabled"} value="${clip ? usToSec(clip.source_out_us) : ""}"></label></div>`;
+  if (!clip) html += `<span class="meta">先选中一段</span>`;
   html += `</div><div class="tl-body"><div class="tl-labels"><div class="ruler-spacer"></div>`;
   for (const [kind, label] of TRACKS) {
     const track = ep.tracks.find((item) => item.kind === kind);
@@ -1323,10 +1328,11 @@ async function handleAction(el) {
     return;
   }
   if (action === "move-shot") { await post("/api/shots/move", { shot_id: el.dataset.id, direction: Number(el.dataset.dir) }); return; }
-  if (action === "add-version" || action === "add-version-toolbar") {
+  if (action === "add-version" || action === "add-version-toolbar" || action === "add-version-picked") {
     if (!selectedAsset || !(el.dataset.shot || selectedShot)) { toast("先选中镜头和素材", true); return; }
     const shotId = el.dataset.shot || selectedShot;
-    const data = await postFollow("/api/versions", { shot_id: shotId, slot: el.dataset.slot, asset_id: selectedAsset, ...sourceRange() });
+    const slot = action === "add-version-picked" ? document.getElementById("use-slot").value : el.dataset.slot;
+    const data = await postFollow("/api/versions", { shot_id: shotId, slot, asset_id: selectedAsset, ...sourceRange() });
     if (data) rememberShotClip(shotId);
     return;
   }
@@ -1441,10 +1447,20 @@ async function pollExport() {
   else toast(data.message || "导出结束", false);
 }
 
+document.getElementById("pick-files").addEventListener("click", () => {
+  document.getElementById("file-input").click();
+});
 document.getElementById("file-input").addEventListener("change", async (event) => {
-  if (!event.target.files?.length) return;
-  try { await upload(event.target.files); } catch (err) { toast(err.message, true); }
+  const files = event.target.files;
+  const names = document.getElementById("file-names");
+  if (!files?.length) {
+    if (names) names.textContent = "未选择文件";
+    return;
+  }
+  if (names) names.textContent = files.length === 1 ? files[0].name : `已选 ${files.length} 个文件`;
+  try { await upload(files); } catch (err) { toast(err.message, true); }
   event.target.value = "";
+  if (names) names.textContent = "未选择文件";
 });
 
 document.getElementById("zoom").addEventListener("input", (event) => {
