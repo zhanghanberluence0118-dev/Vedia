@@ -773,6 +773,7 @@ fn view(session: &Session, notice: Option<String>) -> Value {
         "can_redo": redo,
         "checkpoints": session.editor.as_ref().map(|editor| editor.checkpoints()).unwrap_or_default(),
         "shot_timings": timings,
+        "review": session.editor.as_ref().map(|editor| crate::review::episode_review(&editor.project, &editor.dir)).unwrap_or_default(),
         "tools": toolchain_json(&tools::current().view()),
         "export": {
             "running": session.export_running,

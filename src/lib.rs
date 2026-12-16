@@ -13,6 +13,7 @@ pub mod export;
 pub mod ingest;
 pub mod model;
 pub mod preview;
+pub mod review;
 pub mod probe;
 pub mod source;
 pub mod subtitles;

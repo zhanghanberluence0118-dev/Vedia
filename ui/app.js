@@ -137,7 +137,8 @@ function askChoice(payload) {
     apply.onclick = () => finish("apply");
     keep.onclick = () => finish("keep");
     cancel.onclick = () => finish(null);
-    (payload.hide_keep ? cancel : keep).focus();
+    const focus = payload.focus === "apply" ? apply : (payload.hide_keep ? cancel : keep);
+    focus.focus();
   });
 }
 
@@ -473,10 +474,10 @@ function watchDerive() {
         if (!drag && !typing && !choiceOpen) renderMedia();
       } else {
         const before = JSON.stringify((session?.project?.assets || []).map((asset) => [asset.id, asset.derived, asset.original_name]));
-        const jobsBefore = JSON.stringify([session?.import_jobs, session?.derive_jobs]);
+        const jobsBefore = JSON.stringify([session?.import_jobs, session?.derive_jobs, session?.review]);
         session = data;
         const after = JSON.stringify((data.project?.assets || []).map((asset) => [asset.id, asset.derived, asset.original_name]));
-        const jobsAfter = JSON.stringify([data.import_jobs, data.derive_jobs]);
+        const jobsAfter = JSON.stringify([data.import_jobs, data.derive_jobs, data.review]);
         if (before !== after || jobsBefore !== jobsAfter) render();
         else renderDerive();
       }
@@ -488,19 +489,24 @@ function watchDerive() {
   derivePoll = setTimeout(tick, 400);
 }
 
-function confirmShots() {
-  const found = [];
-  for (const episode of project().episodes) {
-    for (const scene of episode.scenes) {
-      for (const shot of scene.shots) {
-        const timing = session.shot_timings?.[shot.id];
-        if (timing?.status === "needs_confirm" || shot.duration_status === "needs_confirm") {
-          found.push(shot);
-        }
-      }
-    }
+function reviewHtml() {
+  const items = session?.review || [];
+  if (!items.length) return `<p class="review-ok">这一集没有要处理的出片问题。</p>`;
+  const blocks = items.filter((item) => item.severity === "block").length;
+  const warns = items.length - blocks;
+  const was = document.querySelector("#review");
+  const opened = was ? was.open : true;
+  let summary = "出片检查";
+  if (blocks && warns) summary += ` · ${blocks} 处要处理，${warns} 处留意`;
+  else if (blocks) summary += ` · ${blocks} 处要处理`;
+  else summary += ` · ${warns} 处留意`;
+  let html = `<details id="review" class="review" ${opened ? "open" : ""}><summary>${summary}</summary>`;
+  for (const item of items) {
+    const kind = item.severity === "block" ? "review-block" : "review-warn";
+    html += `<button type="button" class="${kind}" data-action="jump-review" data-shot="${esc(item.shot_id || "")}" data-clip="${esc(item.clip_id || "")}" data-at="${item.at_us == null ? "" : item.at_us}">${esc(item.message)}</button>`;
   }
-  return found;
+  html += `</details>`;
+  return html;
 }
 
 function renderStructure() {
@@ -510,14 +516,7 @@ function renderStructure() {
   let html = `<h2>${esc(p.name)}</h2><div class="path" title="${esc(session.project_dir || "")}">${esc(session.project_dir || "")}</div>`;
   html += `<div class="row"><select data-change="aspect">${["9:16", "16:9", "1:1"].map((a) => `<option ${p.settings.aspect === a ? "selected" : ""}>${a}</option>`).join("")}</select>`;
   html += `<select data-change="fps">${["24/1", "25/1", "30/1", "30000/1001"].map((f) => `<option ${p.settings.fps === f ? "selected" : ""}>${f}</option>`).join("")}</select></div>`;
-  const pending = confirmShots();
-  if (pending.length) {
-    html += `<div class="warn-box"><span>时长待确认 ${pending.length}</span>`;
-    for (const shot of pending) {
-      html += `<button type="button" data-action="select-shot" data-id="${shot.id}">${esc(shot.title)}</button>`;
-    }
-    html += `</div>`;
-  }
+  html += reviewHtml();
   html += `<div class="row"><button type="button" data-action="add-episode">新建集</button><button type="button" data-action="show-create">新建项目</button></div>`;
   html += `<p class="meta">名称、台词和字幕改完后，点到别处或按回车就会保存。</p>`;
   if (createOpen) {
@@ -1427,8 +1426,35 @@ async function handleAction(el) {
     return;
   }
   if (action === "export") {
+    const items = session?.review || [];
+    const blocks = items.filter((item) => item.severity === "block");
+    if (items.length) {
+      const lines = items.map((item) => item.message);
+      if (blocks.some((item) => item.code === "missing_media")) {
+        lines.push("缺了文件时，导出会停住，不会写出成片。");
+      }
+      const choice = await askChoice({
+        summary: blocks.length
+          ? "这一集还有不能放心出片的问题。可以回去补，也可以仍然导出。"
+          : "这一集还有几处可以留意。可以回去看，也可以现在导出。",
+        changes: lines,
+        apply_label: "仍然导出",
+        keep_label: "回去处理",
+        focus: blocks.length ? "keep" : "apply",
+      });
+      if (choice !== "apply") return;
+    }
     await post("/api/export", { file_name: "episode.mp4" });
     pollExport();
+    return;
+  }
+  if (action === "jump-review") {
+    if (el.dataset.shot) selectedShot = el.dataset.shot;
+    if (el.dataset.clip) selectedClip = el.dataset.clip;
+    render();
+    if (el.dataset.shot) document.querySelector(`[data-shot-id="${el.dataset.shot}"]`)?.scrollIntoView({ block: "nearest" });
+    if (el.dataset.at !== "") setPlayhead(Number(el.dataset.at), { precise: true, force: true });
+    if (el.dataset.clip) document.querySelector(`[data-clip-id="${el.dataset.clip}"]`)?.scrollIntoView({ block: "nearest", inline: "center" });
     return;
   }
   if (action === "cancel-export") { await post("/api/export/cancel"); pollExport(); return; }
