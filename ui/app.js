@@ -3,7 +3,9 @@ let playheadUs = 0;
 let selectedAsset = null;
 let selectedShot = null;
 let selectedClip = null;
+let selectedCue = null;
 let playing = false;
+let shuttle = 0;
 let pxPerSec = 70;
 let playTimer = 0;
 let lastTick = 0;
@@ -306,8 +308,8 @@ function renderExport() {
 
 function renderFooter() {
   const el = document.getElementById("status");
-  el.textContent = "空格播放 · ←→逐帧 · ↑↓切点 · S 分割 · Delete · Ctrl+Z";
-  el.title = "按住 Shift 一次移动十帧。Home 到开头，End 到结尾。吸附在时间线工具条，按住 Alt 暂时不对齐。";
+  el.textContent = "空格 / JKL · ←→逐帧 · Q 从这开始 · W 到这结束 · S 分割";
+  el.title = "J 倒放，K 暂停，L 播放。连按 J 或 L 加快，最快四倍。Shift+方向键一次十帧。Home 到开头，End 到结尾。Q 把播放头前面的部分剪掉，W 把播放头后面的部分剪掉。[ ] 把头或尾收进一帧，按住 Shift 放出一帧。↑↓ 跳到画面切点。吸附在时间线工具条，按住 Alt 拖动时暂时不对齐。";
 }
 
 function formatCheckpoint(iso) {
@@ -673,13 +675,14 @@ function renderTimeline() {
   const width = Math.max(900, (end / 1e6) * pxPerSec + 240);
   const found = selectedClip ? findClip(selectedClip) : null;
   const clip = found?.clip;
+  const frameStep = (frameUs() / 1e6).toFixed(3);
   let html = `<div class="tl-tools">`;
   html += `<div class="tl-group"><button type="button" data-action="split-clip">分割</button>`;
   html += `<button type="button" data-action="delete-clip" ${clip ? "" : "disabled"}>删除</button>`;
   html += `<button type="button" data-action="move-clip" data-dir="-1" ${clip ? "" : "disabled"}>前移</button>`;
   html += `<button type="button" data-action="move-clip" data-dir="1" ${clip ? "" : "disabled"}>后移</button></div>`;
-  html += `<div class="tl-group"><label>入点<input data-change="clip-in" data-id="${clip ? clip.id : ""}" type="number" min="0" step="0.1" ${clip ? "" : "disabled"} value="${clip ? usToSec(clip.source_in_us) : ""}"></label>`;
-  html += `<label>出点<input data-change="clip-out" data-id="${clip ? clip.id : ""}" type="number" min="0" step="0.1" ${clip ? "" : "disabled"} value="${clip ? usToSec(clip.source_out_us) : ""}"></label></div>`;
+  html += `<div class="tl-group"><label>入点<input data-change="clip-in" data-id="${clip ? clip.id : ""}" type="number" min="0" step="${frameStep}" ${clip ? "" : "disabled"} value="${clip ? usToSec(clip.source_in_us) : ""}"></label>`;
+  html += `<label>出点<input data-change="clip-out" data-id="${clip ? clip.id : ""}" type="number" min="0" step="${frameStep}" ${clip ? "" : "disabled"} value="${clip ? usToSec(clip.source_out_us) : ""}"></label></div>`;
   if (!clip) html += `<span class="meta">先选中一段</span>`;
   html += `<label class="snap-toggle" title="靠近画面切点、片段边缘或播放头时对齐。按住 Alt 暂时关掉。"><input id="snap-toggle" type="checkbox" ${snapEnabled ? "checked" : ""}> 吸附</label>`;
   html += `</div><div class="tl-body"><div class="tl-labels"><div class="ruler-spacer"></div>`;
@@ -703,7 +706,7 @@ function renderTimeline() {
     const left = (cue.start_us / 1e6) * pxPerSec;
     const w = Math.max(8, ((cue.end_us - cue.start_us) / 1e6) * pxPerSec);
     const top = 8 + (cueLanes[index] || 0) * 36;
-    html += `<div class="clip kind-subtitle" data-cue-id="${cue.id}" style="left:${left}px;width:${w}px;top:${top}px">${esc(cue.text)}</div>`;
+    html += `<div class="clip kind-subtitle ${cue.id === selectedCue ? "selected" : ""}" data-cue-id="${cue.id}" style="left:${left}px;width:${w}px;top:${top}px">${esc(cue.text)}</div>`;
   });
   html += `</div><div class="playhead" style="left:${(playheadUs / 1e6) * pxPerSec}px"></div><div class="snap-guide" hidden><span>对齐</span></div></div></div></div>`;
   document.getElementById("timeline").innerHTML = html;
@@ -1107,7 +1110,9 @@ function showCompare() {
     bar.dataset.key = key;
     const current = currentVersion;
     const kind = compare.slot === "voice" ? "配音" : compare.slot === "original" ? "原声" : "画面";
-    bar.innerHTML = `<span>正在比较${kind} ${esc(version?.label || "")}${current ? "（当前版本）" : ""}。用作当前版本后，时间线上的这一镜会跟着换。</span><button type="button" data-action="use-compared">用作当前版本</button><button type="button" data-action="clear-compare">返回时间线</button>`;
+    const placed = pictureSpan(compare.shotId);
+    const follow = placed ? "用作当前版本后，时间线上的这一镜会跟着换。" : "时间线上还没有这一镜，用作当前版本只改镜头。";
+    bar.innerHTML = `<span>正在比较${kind} ${esc(version?.label || "")}${current ? "（当前版本）" : ""}。${follow}</span><button type="button" data-action="use-compared">用作当前版本</button><button type="button" data-action="clear-compare">返回时间线</button>`;
   }
   bar.hidden = false;
   if (!asset || !version) return;
@@ -1187,11 +1192,25 @@ function syncAudio(us, play) {
         audioEls.set(clip.id, el);
       }
       const local = (clip.source_in_us + (us - clip.timeline_start_us)) / 1e6;
+      const rate = Math.max(1, shuttle || 1);
+      if (el.playbackRate !== rate) el.playbackRate = rate;
       if (Math.abs(el.currentTime - local) > 0.35) el.currentTime = Math.max(0, local);
-      if (play && el.paused) el.play().catch(() => {});
+      if (play && shuttle > 0 && el.paused) el.play().catch(() => {});
+      if (shuttle < 0) el.pause();
     }
   }
   for (const [id, el] of audioEls) if (!active.has(id)) el.pause();
+}
+
+function revealPlayhead() {
+  const scroller = document.getElementById("tl-scroll");
+  if (!scroller) return;
+  const x = (playheadUs / 1e6) * pxPerSec;
+  const margin = 72;
+  const left = scroller.scrollLeft;
+  const right = left + scroller.clientWidth;
+  if (x < left + margin) scroller.scrollLeft = Math.max(0, x - margin);
+  else if (x > right - margin) scroller.scrollLeft = Math.max(0, x - scroller.clientWidth + margin);
 }
 
 function setPlayhead(us, opts) {
@@ -1202,28 +1221,34 @@ function setPlayhead(us, opts) {
   if (head) head.style.left = `${(playheadUs / 1e6) * pxPerSec}px`;
   document.getElementById("timecode").textContent = formatUs(playheadUs);
   syncPreview(playheadUs, opts || {});
-  if (playing) syncAudio(playheadUs, true);
+  if (playing && shuttle > 0) syncAudio(playheadUs, true);
+  if (!opts?.scrub || opts?.follow) revealPlayhead();
 }
 
 function togglePlay() {
-  playing = !playing;
-  document.getElementById("play-button").textContent = playing ? "暂停" : "播放";
-  if (!playing) {
-    cancelAnimationFrame(playTimer);
-    pauseVideos();
-    for (const el of audioEls.values()) el.pause();
-    return;
-  }
-  if (playheadUs >= timelineEnd()) playheadUs = 0;
-  lastTick = performance.now();
-  syncPreview(playheadUs, { force: true });
-  playTimer = requestAnimationFrame(tick);
+  if (playing) setShuttle(0);
+  else setShuttle(1);
 }
 
 function tick(now) {
   if (!playing) return;
   const dt = Math.min(80, Math.max(0, now - lastTick));
   lastTick = now;
+  if (shuttle < 0) {
+    const next = playheadUs + dt * 1000 * shuttle;
+    if (next <= 0) {
+      setPlayhead(0, { scrub: true, follow: true, force: true });
+      setShuttle(0);
+      return;
+    }
+    setPlayhead(next, { scrub: true, follow: true });
+    playTimer = requestAnimationFrame(tick);
+    return;
+  }
+  const speed = Math.max(1, shuttle || 1);
+  for (const video of deck()) {
+    if (video.playbackRate !== speed) video.playbackRate = speed;
+  }
   prefetchAudio(playheadUs);
   const video = activeVideo();
   const clip = pictureAt(playheadUs);
@@ -1258,16 +1283,16 @@ function tick(now) {
       video.pause();
       const end = clip.timeline_start_us + clip.timeline_duration_us;
       if (end - playheadUs < 1000000) primeNeighbor(playheadUs + 800000);
-      if (playheadUs + dt * 1000 >= end) setPlayhead(end + 1000, { force: true });
-      else setPlayhead(playheadUs + dt * 1000, { scrub: true });
+      if (playheadUs + dt * 1000 * speed >= end) setPlayhead(end + 1000, { force: true });
+      else setPlayhead(playheadUs + dt * 1000 * speed, { scrub: true, follow: true });
     } else if (!video.paused && video.readyState >= 2) {
       const rel = video.currentTime * 1e6 - clip.source_in_us;
       setPlayhead(clip.timeline_start_us + rel, {});
     } else {
-      setPlayhead(playheadUs + dt * 1000, {});
+      setPlayhead(playheadUs + dt * 1000 * speed, {});
     }
   } else {
-    const next = playheadUs + dt * 1000;
+    const next = playheadUs + dt * 1000 * speed;
     if (next >= timelineEnd()) {
       playing = false;
       document.getElementById("play-button").textContent = "播放";
@@ -1545,10 +1570,7 @@ async function handleAction(el) {
     return;
   }
   if (action === "split-clip") {
-    const at = clipToSplit();
-    if (!at) { toast("先把播放头放进要分割的片段", true); return; }
-    const data = await postFollow("/api/clips/split", { clip_id: at.id, at_us: Math.round(playheadUs) });
-    if (!data) render();
+    await splitAtPlayhead();
     return;
   }
   if (action === "delete-clip") {
@@ -1692,7 +1714,10 @@ document.getElementById("file-input").addEventListener("change", async (event) =
 
 document.getElementById("zoom").addEventListener("input", (event) => {
   pxPerSec = Number(event.target.value);
-  if (project()) renderTimeline();
+  if (project()) {
+    renderTimeline();
+    revealPlayhead();
+  }
 });
 
 const media = document.getElementById("media");
@@ -1738,14 +1763,31 @@ timeline.addEventListener("drop", async (event) => {
     await post("/api/timeline/place", { asset_id: id, track: track.dataset.track, timeline_start_us: playheadUs, ...sourceRange() });
   } catch (err) { toast(err.message, true); }
 });
+function insideClip(clip) {
+  if (!clip) return false;
+  const frame = frameUs();
+  const start = clip.timeline_start_us;
+  const end = start + clip.timeline_duration_us;
+  return playheadUs >= start + frame && playheadUs <= end - frame;
+}
+
 function clipToSplit() {
   const selected = findClip(selectedClip);
-  if (selected) {
-    const clip = selected.clip;
-    const end = clip.timeline_start_us + clip.timeline_duration_us;
-    if (playheadUs > clip.timeline_start_us && playheadUs < end) return clip;
+  if (selected && insideClip(selected.clip)) return selected.clip;
+  const picture = pictureAt(playheadUs);
+  if (picture && insideClip(picture)) return picture;
+  return null;
+}
+
+async function splitAtPlayhead() {
+  const at = clipToSplit();
+  if (!at) {
+    const near = pictureAt(playheadUs) || findClip(selectedClip)?.clip;
+    toast(near ? "播放头要落在片段中间，两端至少留一帧" : "先把播放头放进要分割的片段", true);
+    return;
   }
-  return pictureAt(playheadUs);
+  const data = await postFollow("/api/clips/split", { clip_id: at.id, at_us: Math.round(playheadUs) });
+  if (!data) render();
 }
 
 function snapping(event) {
@@ -1958,6 +2000,7 @@ timeline.addEventListener("pointerdown", (event) => {
     for (const el of audioEls.values()) el.pause();
   }
   if (handle && clipEl) {
+    selectedCue = null;
     const found = findClip(clipEl.dataset.clipId);
     if (!found) return;
     selectedClip = found.clip.id;
@@ -1973,6 +2016,7 @@ timeline.addEventListener("pointerdown", (event) => {
     return;
   }
   if (clipEl) {
+    selectedCue = null;
     const found = findClip(clipEl.dataset.clipId);
     selectedClip = clipEl.dataset.clipId;
     if (found && found.kind !== "picture") {
@@ -2090,8 +2134,11 @@ timeline.addEventListener("pointerup", async (event) => {
     }
     if (state.mode === "slide-cue") {
       if (!state.moved) {
+        selectedCue = state.cueId;
+        focusRestore = { change: "cue-text", id: state.cueId };
         setPlayhead(state.originUs, { precise: true, force: true });
-        renderTimeline();
+        render();
+        document.querySelector(`[data-change="cue-text"][data-id="${state.cueId}"]`)?.scrollIntoView({ block: "nearest" });
         return;
       }
       await post("/api/subtitles/update", {
@@ -2121,14 +2168,178 @@ for (const video of deck()) video.addEventListener("error", () => {
   syncPreview(playheadUs, { precise: true, forceFrame: true });
 });
 
-function pausePlayback() {
-  if (!playing) return;
-  playing = false;
+function setShuttle(rate) {
+  shuttle = rate;
   const button = document.getElementById("play-button");
-  if (button) button.textContent = "播放";
+  if (!rate) {
+    playing = false;
+    if (button) button.textContent = "播放";
+    cancelAnimationFrame(playTimer);
+    for (const video of deck()) video.playbackRate = 1;
+    pauseVideos();
+    for (const el of audioEls.values()) {
+      el.playbackRate = 1;
+      el.pause();
+    }
+    return;
+  }
+  playing = true;
+  const forward = rate > 0;
+  if (button) button.textContent = rate === 1 ? "暂停" : (forward ? `${rate}×` : `倒放 ${Math.abs(rate)}×`);
+  const speed = Math.abs(rate);
+  for (const video of deck()) video.playbackRate = speed;
+  for (const el of audioEls.values()) el.playbackRate = speed;
+  if (!forward) {
+    pauseVideos();
+    for (const el of audioEls.values()) el.pause();
+  }
+  if (forward && playheadUs >= timelineEnd()) playheadUs = 0;
+  lastTick = performance.now();
   cancelAnimationFrame(playTimer);
-  pauseVideos();
-  for (const el of audioEls.values()) el.pause();
+  if (forward) syncPreview(playheadUs, { force: true });
+  playTimer = requestAnimationFrame(tick);
+}
+
+function pausePlayback() {
+  setShuttle(0);
+}
+
+function mediaOutUs(clip) {
+  const asset = project().assets.find((item) => item.id === clip.asset_id);
+  if (!asset) return clip.source_out_us;
+  if (asset.kind === "image") return clip.source_in_us + 30 * 60 * 1e6;
+  return asset.probe?.duration_us ?? clip.source_out_us;
+}
+
+function clipForTrim() {
+  const selected = findClip(selectedClip);
+  if (selected && insideClip(selected.clip)) return selected;
+  const picture = pictureAt(playheadUs);
+  if (picture && insideClip(picture)) return findClip(picture.id);
+  const episode = activeEpisode();
+  for (const track of episode?.tracks || []) {
+    for (const clip of track.clips) {
+      if (insideClip(clip)) return { kind: track.kind, clip };
+    }
+  }
+  return null;
+}
+
+function clipForNudge() {
+  const selected = findClip(selectedClip);
+  if (selected) return selected;
+  const picture = pictureAt(playheadUs);
+  if (picture) return findClip(picture.id);
+  return null;
+}
+
+async function applyTrim(found, inn, out, timeline, start) {
+  const frame = frameUs();
+  inn = Math.round(inn);
+  out = Math.round(out);
+  timeline = Math.round(timeline);
+  if (out - inn < frame || timeline < frame) {
+    toast("至少留一帧", true);
+    return null;
+  }
+  const body = {
+    clip_id: found.clip.id,
+    source_in_us: inn,
+    source_out_us: out,
+    timeline_duration_us: timeline,
+  };
+  if (found.kind !== "picture" && start != null) body.timeline_start_us = Math.round(Math.max(0, start));
+  selectedClip = found.clip.id;
+  return postFollow("/api/clips/update", body);
+}
+
+async function trimToPlayhead(edge) {
+  if (!project()) return;
+  pausePlayback();
+  const found = clipForTrim();
+  if (!found) {
+    toast("先把播放头放进片段，离两端至少一帧", true);
+    return;
+  }
+  const clip = found.clip;
+  const frame = frameUs();
+  const start = clip.timeline_start_us;
+  const sourceSpan = clip.source_out_us - clip.source_in_us;
+  const extra = clip.hold_last_frame ? Math.max(0, clip.timeline_duration_us - sourceSpan) : 0;
+  if (edge === "in") {
+    const delta = playheadUs - start;
+    if (delta < frame || clip.timeline_duration_us - delta < frame) {
+      toast("至少留一帧", true);
+      return;
+    }
+    if (playheadUs > start + sourceSpan - frame) {
+      toast("播放头在末帧停住的部分，用 W 改结束", true);
+      return;
+    }
+    const inn = clip.source_in_us + delta;
+    if (inn < 0 || inn > clip.source_out_us - frame) {
+      toast("素材到这里为止", true);
+      return;
+    }
+    const data = await applyTrim(found, inn, clip.source_out_us, (clip.source_out_us - inn) + extra, found.kind === "picture" ? null : start + delta);
+    if (data && found.kind === "picture") setPlayhead(start, { precise: true, force: true });
+    return;
+  }
+  const desired = playheadUs - start + frame;
+  if (desired < frame || desired > clip.timeline_duration_us) {
+    toast("至少留一帧", true);
+    return;
+  }
+  let out = clip.source_out_us;
+  let timeline = desired;
+  if (desired <= sourceSpan) {
+    out = clip.source_in_us + desired;
+    timeline = desired;
+  } else if (clip.hold_last_frame && desired <= clip.timeline_duration_us) {
+    timeline = desired;
+  } else {
+    toast("素材到这里为止", true);
+    return;
+  }
+  if (Math.abs(timeline - clip.timeline_duration_us) < 1000 && Math.abs(out - clip.source_out_us) < 1000) {
+    toast("这一帧已经是结尾");
+    return;
+  }
+  await applyTrim(found, clip.source_in_us, out, timeline, found.kind === "picture" ? null : start);
+}
+
+async function nudgeEdge(edge, dir) {
+  if (!project()) return;
+  pausePlayback();
+  const found = clipForNudge();
+  if (!found) {
+    toast("先选中片段，或把播放头放进片段", true);
+    return;
+  }
+  const clip = found.clip;
+  const frame = frameUs();
+  const sourceSpan = clip.source_out_us - clip.source_in_us;
+  const extra = clip.hold_last_frame ? Math.max(0, clip.timeline_duration_us - sourceSpan) : 0;
+  if (edge === "in") {
+    const inn = clip.source_in_us + dir * frame;
+    if (inn < 0 || inn > clip.source_out_us - frame) {
+      toast("素材到这里为止", true);
+      return;
+    }
+    const start = found.kind === "picture" ? null : clip.timeline_start_us + dir * frame;
+    await applyTrim(found, inn, clip.source_out_us, (clip.source_out_us - inn) + extra, start);
+    return;
+  }
+  if (dir < 0 && extra >= frame) {
+    await applyTrim(found, clip.source_in_us, clip.source_out_us, clip.timeline_duration_us - frame, found.kind === "picture" ? null : clip.timeline_start_us);
+    return;
+  }
+  const out = clip.source_out_us + dir * frame;
+  if (out > mediaOutUs(clip) || out < clip.source_in_us + frame) {
+    toast("素材到这里为止", true);
+    return;
+  }
+  await applyTrim(found, clip.source_in_us, out, (out - clip.source_in_us) + extra, found.kind === "picture" ? null : clip.timeline_start_us);
 }
 
 function nudgePlayhead(us) {
@@ -2155,6 +2366,31 @@ window.addEventListener("keydown", async (event) => {
   const typing = event.target.closest && event.target.closest("input, textarea, select");
   if (choiceOpen) return;
   if (!typing && !event.ctrlKey && !event.metaKey && !event.altKey && project()) {
+    if (event.code === "KeyJ" || event.code === "KeyK" || event.code === "KeyL") {
+      event.preventDefault();
+      if (event.code === "KeyK") setShuttle(0);
+      else if (event.code === "KeyL") {
+        const next = shuttle >= 1 ? Math.min(4, shuttle * 2) : 1;
+        setShuttle(next);
+      } else {
+        const next = shuttle <= -1 ? Math.max(-4, shuttle * 2) : -1;
+        setShuttle(next);
+      }
+      return;
+    }
+    if (event.code === "KeyQ" || event.code === "KeyW") {
+      event.preventDefault();
+      try { await trimToPlayhead(event.code === "KeyQ" ? "in" : "out"); }
+      catch (err) { toast(err.message, true); }
+      return;
+    }
+    if (event.code === "BracketLeft" || event.code === "BracketRight") {
+      event.preventDefault();
+      const dir = event.code === "BracketLeft" ? (event.shiftKey ? -1 : 1) : (event.shiftKey ? 1 : -1);
+      try { await nudgeEdge(event.code === "BracketLeft" ? "in" : "out", dir); }
+      catch (err) { toast(err.message, true); }
+      return;
+    }
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
       const frames = event.shiftKey ? 10 : 1;
@@ -2190,13 +2426,8 @@ window.addEventListener("keydown", async (event) => {
     try { await post("/api/clips/delete", { clip_id: selectedClip }); } catch (err) { toast(err.message, true); }
   }
   if (event.key.toLowerCase() === "s" && !typing && !event.ctrlKey && !event.metaKey && project()) {
-    const at = clipToSplit();
-    if (!at) return;
     event.preventDefault();
-    try {
-      const data = await postFollow("/api/clips/split", { clip_id: at.id, at_us: Math.round(playheadUs) });
-      if (!data) render();
-    }
+    try { await splitAtPlayhead(); }
     catch (err) { toast(err.message, true); }
   }
 });
