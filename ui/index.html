@@ -19,12 +19,13 @@
     <button type="button" data-action="cancel-export" hidden>取消导出</button>
     <a id="export-link" hidden>下载成片</a>
     <a id="srt-link" href="/api/subtitles.srt" hidden>导出 SRT</a>
-    <label class="zoom">时间线
-      <input id="zoom" type="range" min="40" max="160" value="70">
+    <label class="zoom">缩放
+      <input id="zoom" type="range" min="40" max="160" value="70" aria-label="时间线缩放">
     </label>
     <span id="timecode">00:00:00.000</span>
     <button type="button" id="play-button" data-action="play" disabled>播放</button>
   </header>
+  <div id="toast" hidden></div>
   <div id="banner" class="banner" hidden></div>
   <div id="export-bar" class="export-bar" hidden>
     <div id="export-fill"></div>
@@ -64,10 +65,11 @@
     <aside id="structure"></aside>
     <section class="center">
       <div id="monitor-wrap">
+        <div id="compare-bar" hidden></div>
         <div id="stage">
-          <video id="preview-video" playsinline muted></video>
+          <video id="preview-video" playsinline muted preload="auto"></video>
+          <video id="preview-video-b" playsinline muted preload="auto"></video>
           <img id="preview-image" alt="">
-          <div id="compare-bar" hidden></div>
           <div id="preview-subs"></div>
         </div>
       </div>
@@ -76,8 +78,13 @@
     <aside id="media">
       <div class="media-tools">
         <h2>素材库</h2>
-        <p class="hint">导入只进入素材库，复制和探测完成后就返回。缩略图、波形和预览代理在后台继续，进度显示在上方。拖到轨道，或加入镜头槽位，才会上时间线。字幕文件会写入当前集的字幕轨。</p>
-        <input id="file-input" type="file" multiple accept=".mp4,.mov,.mkv,.webm,.avi,.jpg,.jpeg,.png,.webp,.wav,.mp3,.m4a,.aac,.flac,.srt,.vtt,.ass">
+        <p class="hint">文件一接收就可以继续剪。核对、探测、缩略图和预览代理都在后台做，失败会写在素材上。拖到轨道或加入镜头，才会上时间线。字幕会写入当前集的字幕轨。</p>
+        <div class="file-picker">
+          <button type="button" id="pick-files">选择文件</button>
+          <span id="file-names">未选择文件</span>
+          <input id="file-input" class="file-native" type="file" multiple accept=".mp4,.mov,.mkv,.webm,.avi,.jpg,.jpeg,.png,.webp,.wav,.mp3,.m4a,.aac,.flac,.srt,.vtt,.ass">
+          <input id="fix-file" class="file-native" type="file" accept=".mp4,.mov,.mkv,.webm,.avi,.jpg,.jpeg,.png,.webp,.wav,.mp3,.m4a,.aac,.flac">
+        </div>
         <div class="row">
           <select id="mock-kind">
             <option value="video">测试视频</option>
@@ -85,7 +92,7 @@
             <option value="image">测试图片</option>
           </select>
           <select id="mock-color">
-            <option>red</option><option>blue</option><option>green</option><option>white</option><option>black</option>
+            <option value="red">红</option><option value="blue">蓝</option><option value="green">绿</option><option value="white">白</option><option value="black">黑</option>
           </select>
           <button type="button" data-action="mock">生成本地测试素材</button>
         </div>
@@ -98,8 +105,18 @@
       <div id="media-list"></div>
     </aside>
   </div>
-  <footer id="status"></footer>
-  <div id="toast" hidden></div>
+  <footer id="status" title="J 倒放，K 暂停，L 播放。连按 J 或 L 加快，最快四倍。Shift+方向键一次十帧。Home 到开头，End 到结尾。Q 把播放头前面的部分剪掉，W 把播放头后面的部分剪掉。[ ] 把头或尾收进一帧，按住 Shift 放出一帧。↑↓ 跳到画面切点。吸附在时间线工具条，按住 Alt 拖动时暂时不对齐。">空格 / JKL · ←→逐帧 · Q 从这开始 · W 到这结束 · S 分割</footer>
+  <div id="choice" class="choice" hidden>
+    <div class="choice-card" role="dialog" aria-modal="true">
+      <h2 id="choice-summary"></h2>
+      <ul id="choice-changes"></ul>
+      <div class="row">
+        <button type="button" id="choice-apply"></button>
+        <button type="button" id="choice-keep"></button>
+        <button type="button" id="choice-cancel">取消</button>
+      </div>
+    </div>
+  </div>
   <script src="/app.js"></script>
 </body>
 </html>

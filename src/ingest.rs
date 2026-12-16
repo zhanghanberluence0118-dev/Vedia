@@ -176,9 +176,16 @@ fn read_cues(path: &Path, ext: &str) -> Result<Vec<crate::model::SubtitleCue>, V
 }
 
 pub fn hash_file(path: &Path) -> Result<String, VediaError> {
+    hash_file_with(path, &|_, _| {})
+}
+
+pub fn hash_file_with(path: &Path, progress: &dyn Fn(u64, u64)) -> Result<String, VediaError> {
+    let total = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
     let mut file = File::open(path).map_err(|err| VediaError::io("读取文件", err))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
+    let mut done = 0u64;
+    let mut reported = 0u64;
     loop {
         let n = file
             .read(&mut buf)
@@ -187,8 +194,136 @@ pub fn hash_file(path: &Path) -> Result<String, VediaError> {
             break;
         }
         hasher.update(&buf[..n]);
+        done += n as u64;
+        if done == total || done - reported >= 1024 * 1024 {
+            progress(done, total);
+            reported = done;
+        }
     }
+    progress(done, total);
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Hash, probe, and move a file that already sits in the project tree.
+/// On failure the staged file is removed. A matching sha reuses the existing asset.
+pub fn adopt_staged(
+    project_dir: &Path,
+    project: &Project,
+    staged_path: &Path,
+    original_name: &str,
+    source: AssetSource,
+    progress: &dyn Fn(u64, u64),
+) -> Result<PreparedImport, VediaError> {
+    let fail = |err: VediaError| {
+        let _ = fs::remove_file(staged_path);
+        err
+    };
+    if matches!(source, AssetSource::Generated) {
+        return Err(fail(VediaError::new(
+            "generation_not_connected",
+            "不能把外部生成结果直接登记进来。这一阶段不连接生成平台。",
+        )));
+    }
+    let (kind, ext) = classify(original_name).map_err(fail)?;
+    let meta = fs::metadata(staged_path).map_err(|err| {
+        fail(if err.kind() == std::io::ErrorKind::NotFound {
+            VediaError::new("not_found", "找不到要导入的文件")
+        } else {
+            VediaError::io("读取文件", err)
+        })
+    })?;
+    check_size(kind, meta.len()).map_err(fail)?;
+    let sha256 = hash_file_with(staged_path, progress).map_err(fail)?;
+    if let Some(existing) = project.assets.iter().find(|asset| asset.sha256 == sha256) {
+        let cues = if kind == AssetKind::Subtitle {
+            read_cues(staged_path, &ext).map_err(fail)?
+        } else {
+            Vec::new()
+        };
+        let _ = fs::remove_file(staged_path);
+        return Ok(PreparedImport {
+            asset: existing.clone(),
+            cues,
+            reused: true,
+        });
+    }
+    let cues = if kind == AssetKind::Subtitle {
+        read_cues(staged_path, &ext).map_err(fail)?
+    } else {
+        Vec::new()
+    };
+    let mut probe = if kind == AssetKind::Subtitle {
+        None
+    } else {
+        Some(probe_file(staged_path).map_err(fail)?)
+    };
+    if let Some(info) = probe.as_mut() {
+        match kind {
+            AssetKind::Video if !info.has_video => {
+                return Err(fail(VediaError::new(
+                    "probe_failed",
+                    "这个视频文件里没有视频流",
+                )));
+            }
+            AssetKind::Audio if !info.has_audio => {
+                return Err(fail(VediaError::new(
+                    "probe_failed",
+                    "这个音频文件里没有音轨",
+                )));
+            }
+            AssetKind::Video | AssetKind::Audio if info.duration_us.unwrap_or(0) <= 0 => {
+                return Err(fail(VediaError::new(
+                    "probe_failed",
+                    "探测不到时长，已拒绝导入",
+                )));
+            }
+            AssetKind::Image => {
+                info.duration_us = None;
+                info.has_audio = false;
+            }
+            _ => {}
+        }
+    }
+    let id = timeutil::new_id();
+    let file_name = sanitize_file_name(original_name);
+    let relative_path = format!("media/{id}/{file_name}");
+    let dest = project_dir.join(&relative_path);
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|err| fail(VediaError::io("创建素材目录", err)))?;
+    }
+    move_into_place(staged_path, &dest).map_err(fail)?;
+    let mut asset = Asset {
+        id,
+        relative_path,
+        original_name: original_name.to_string(),
+        kind,
+        sha256,
+        bytes: meta.len(),
+        source,
+        external_provider: None,
+        external_job_id: None,
+        external_asset_id: None,
+        probe,
+        derived: Default::default(),
+    };
+    derive::mark_pending(&mut asset);
+    Ok(PreparedImport {
+        asset,
+        cues,
+        reused: false,
+    })
+}
+
+fn move_into_place(from: &Path, dest: &Path) -> Result<(), VediaError> {
+    match fs::rename(from, dest) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
+            fs::copy(from, dest).map_err(|err| VediaError::io("复制进项目", err))?;
+            let _ = fs::remove_file(from);
+            Ok(())
+        }
+        Err(err) => Err(VediaError::io("放入素材库", err)),
+    }
 }
 
 pub fn sanitize_file_name(name: &str) -> String {

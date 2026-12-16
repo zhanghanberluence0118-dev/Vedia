@@ -312,6 +312,10 @@ pub struct SubtitleCue {
     pub end_us: i64,
     pub text: String,
     pub shot_id: Option<String>,
+    /// When set with `shot_id`, the cue stays with that shot's picture.
+    /// Editing the cue's own in or out point clears it.
+    #[serde(default)]
+    pub follows_shot: bool,
 }
 
 impl Project {

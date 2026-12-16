@@ -4,6 +4,7 @@ use std::fmt;
 pub struct VediaError {
     pub code: &'static str,
     pub message: String,
+    pub details: Option<serde_json::Value>,
 }
 
 impl VediaError {
@@ -11,7 +12,13 @@ impl VediaError {
         Self {
             code,
             message: message.into(),
+            details: None,
         }
+    }
+
+    pub fn with_details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(details);
+        self
     }
 
     pub fn io(action: &str, err: std::io::Error) -> Self {
