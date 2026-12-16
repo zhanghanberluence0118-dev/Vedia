@@ -321,6 +321,7 @@ impl Editor {
                     self.project = backup;
                     return Err(err);
                 }
+                timeline::sync_following_cues(&backup, &mut self.project);
                 self.project.updated_at = now_iso();
                 self.undo.push(snap);
                 if self.undo.len() > UNDO_LIMIT {
@@ -589,11 +590,6 @@ impl Editor {
             }
             timeline::ripple_picture(&mut project.episodes[e]);
             timeline::resync_linked(&mut project.episodes[e])?;
-            for cue in &mut project.episodes[e].subtitles {
-                if cue.shot_id.as_deref() == Some(shot_id) {
-                    cue.shot_id = None;
-                }
-            }
             project.episodes[e].scenes[s].shots.remove(h);
             for (index, shot) in project.episodes[e].scenes[s].shots.iter_mut().enumerate() {
                 shot.number = index as u32 + 1;
@@ -1009,6 +1005,116 @@ impl Editor {
         self.mutate(timeline::assemble_active)
     }
 
+    /// Put one shot on the timeline without rewriting the other shots.
+    /// A placeholder that is already there goes through the usual confirm step.
+    pub fn place_shot_followed(
+        &mut self,
+        shot_id: &str,
+        policy: TimelinePolicy,
+    ) -> Result<String, VediaError> {
+        let shot = self.project.shot(shot_id)?.clone();
+        let Some(version) = shot.slots.picture.current() else {
+            return Err(VediaError::new("no_picture", "这一镜还没有画面，不能放到时间线上。"));
+        };
+        let asset = self.project.asset(&version.asset_id)?;
+        if !matches!(asset.kind, crate::model::AssetKind::Video | crate::model::AssetKind::Image) {
+            return Err(VediaError::new("no_picture", "这一镜的画面不是视频或图片。"));
+        }
+        if follow::shot_on_timeline(&self.project, shot_id) {
+            return self
+                .commit_followed(
+                    shot_id,
+                    policy,
+                    "已按这一镜更新时间线。",
+                    "按这一镜更新时间线",
+                    |_project| Ok(()),
+                )
+                .map(|(_value, notice): ((), String)| notice);
+        }
+        self.mutate(|project| timeline::append_shot(project, shot_id))
+    }
+
+    /// Point an existing asset at a new local file. Versions and clips keep the same id.
+    pub fn replace_asset_file(&mut self, asset_id: &str, source: &Path) -> Result<String, VediaError> {
+        let existing = self.project.asset(asset_id)?.clone();
+        let original_name = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("media")
+            .to_string();
+        let (kind, _) = ingest::classify(&original_name)?;
+        if kind != existing.kind {
+            return Err(VediaError::new(
+                "wrong_kind",
+                "新文件的类型和原来的不一样，没有替换。",
+            ));
+        }
+        let meta = fs::metadata(source).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                VediaError::new("not_found", "找不到要换上的文件")
+            } else {
+                VediaError::io("读取文件", err)
+            }
+        })?;
+        ingest::check_size(kind, meta.len())?;
+        let rel = format!(
+            "media/{asset_id}/{}",
+            ingest::sanitize_file_name(&original_name)
+        );
+        let dest = self.dir.join(&rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|err| VediaError::io("创建素材目录", err))?;
+        }
+        fs::copy(source, &dest).map_err(|err| VediaError::io("放入项目", err))?;
+        let sha = match ingest::hash_file(&dest) {
+            Ok(sha) => sha,
+            Err(err) => {
+                let _ = fs::remove_file(&dest);
+                return Err(err);
+            }
+        };
+        let probe = if matches!(kind, crate::model::AssetKind::Subtitle) {
+            None
+        } else {
+            match crate::probe::probe_file(&dest) {
+                Ok(probe) => Some(probe),
+                Err(err) => {
+                    let _ = fs::remove_file(&dest);
+                    return Err(err);
+                }
+            }
+        };
+        let old_rel = existing.relative_path.clone();
+        let duration = probe.as_ref().and_then(|probe| probe.duration_us);
+        let mut clamped = false;
+        let result = self.mutate(|project| {
+            let asset = project.asset_mut(asset_id)?;
+            asset.relative_path = rel.clone();
+            asset.original_name = original_name.clone();
+            asset.bytes = meta.len();
+            asset.sha256 = sha.clone();
+            asset.probe = probe.clone();
+            asset.source = crate::source::AssetSource::LocalImport;
+            derive::mark_pending(asset);
+            if let Some(duration) = duration {
+                clamped = clamp_asset_range(project, asset_id, duration)?;
+            }
+            Ok(())
+        });
+        if result.is_err() {
+            let _ = fs::remove_file(&dest);
+            return result.map(|_| String::new());
+        }
+        if old_rel != rel {
+            let _ = fs::remove_file(self.dir.join(old_rel));
+        }
+        let mut notice = "已换上新文件。镜头、版本和时间线上的引用还是原来的。".to_string();
+        if clamped {
+            notice.push_str("新文件更短，出点已收到文件结尾。");
+        }
+        Ok(notice)
+    }
+
     pub fn add_cue(
         &mut self,
         start_us: i64,
@@ -1031,7 +1137,8 @@ impl Editor {
                 start_us,
                 end_us,
                 text: text.trim().to_string(),
-                shot_id,
+                shot_id: shot_id.clone(),
+                follows_shot: shot_id.is_some(),
             };
             let id = cue.id.clone();
             let index = project.active_index()?;
@@ -1054,6 +1161,9 @@ impl Editor {
                 .iter_mut()
                 .find(|cue| cue.id == cue_id)
                 .ok_or_else(|| VediaError::new("not_found", "字幕不存在"))?;
+            if start_us.is_some() || end_us.is_some() {
+                cue.follows_shot = false;
+            }
             if let Some(start) = start_us {
                 cue.start_us = start;
             }
@@ -1266,6 +1376,72 @@ fn add_version_to(
     }
     timeline::sync_shot_flags(project, shot_id)?;
     Ok(id)
+}
+
+fn clamp_asset_range(project: &mut Project, asset_id: &str, duration: i64) -> Result<bool, VediaError> {
+    let frame = timeutil::frame_duration_us(&project.settings.fps).max(1);
+    if duration < frame {
+        return Err(VediaError::new("invalid_trim", "新文件太短，没有替换。"));
+    }
+    let mut clamped = false;
+    for episode in &mut project.episodes {
+        for scene in &mut episode.scenes {
+            for shot in &mut scene.shots {
+                for slot in [
+                    &mut shot.slots.picture,
+                    &mut shot.slots.voice,
+                    &mut shot.slots.original,
+                ] {
+                    for version in &mut slot.versions {
+                        if version.asset_id != asset_id {
+                            continue;
+                        }
+                        if version.source_in_us >= duration {
+                            version.source_in_us = 0;
+                        }
+                        if version.source_out_us.is_some_and(|out| out > duration) {
+                            version.source_out_us = Some(duration);
+                            clamped = true;
+                        }
+                    }
+                }
+            }
+        }
+        let mut picture_changed = false;
+        for track in &mut episode.tracks {
+            let kind = track.kind;
+            for clip in &mut track.clips {
+                if clip.asset_id.as_deref() != Some(asset_id) {
+                    continue;
+                }
+                if clip.source_in_us >= duration {
+                    clip.source_in_us = 0;
+                }
+                if clip.source_out_us > duration {
+                    clip.source_out_us = duration;
+                    clamped = true;
+                }
+                let span = (clip.source_out_us - clip.source_in_us).max(frame);
+                clip.source_out_us = clip.source_in_us + span;
+                if !clip.hold_last_frame {
+                    if kind == TrackKind::Picture && clip.timeline_duration_us != span {
+                        picture_changed = true;
+                    }
+                    clip.timeline_duration_us = span;
+                } else if clip.timeline_duration_us < span {
+                    clip.timeline_duration_us = span;
+                    if kind == TrackKind::Picture {
+                        picture_changed = true;
+                    }
+                }
+            }
+        }
+        if picture_changed {
+            timeline::ripple_picture(episode);
+            timeline::resync_linked(episode)?;
+        }
+    }
+    Ok(clamped)
 }
 
 fn checkpoint_name_ok(name: &str) -> bool {

@@ -27,6 +27,7 @@ let receiveNote = "";
 let scrubTimer = 0;
 let scrubDir = 1;
 let focusSent = "";
+let fixIntent = null;
 let snapEnabled = true;
 try { snapEnabled = localStorage.getItem("vedia-snap") !== "0"; } catch { snapEnabled = true; }
 const stillCache = new Map();
@@ -491,11 +492,11 @@ function watchDerive() {
 
 function reviewHtml() {
   const items = session?.review || [];
-  if (!items.length) return `<p class="review-ok">这一集没有要处理的出片问题。</p>`;
+  if (!items.length) return "";
   const blocks = items.filter((item) => item.severity === "block").length;
   const warns = items.length - blocks;
   const was = document.querySelector("#review");
-  const opened = was ? was.open : true;
+  const opened = was ? was.open : false;
   let summary = "出片检查";
   if (blocks && warns) summary += ` · ${blocks} 处要处理，${warns} 处留意`;
   else if (blocks) summary += ` · ${blocks} 处要处理`;
@@ -503,10 +504,21 @@ function reviewHtml() {
   let html = `<details id="review" class="review" ${opened ? "open" : ""}><summary>${summary}</summary>`;
   for (const item of items) {
     const kind = item.severity === "block" ? "review-block" : "review-warn";
-    html += `<button type="button" class="${kind}" data-action="jump-review" data-shot="${esc(item.shot_id || "")}" data-clip="${esc(item.clip_id || "")}" data-at="${item.at_us == null ? "" : item.at_us}">${esc(item.message)}</button>`;
+    html += `<div class="review-row"><button type="button" class="jump ${kind}" data-action="jump-review" data-shot="${esc(item.shot_id || "")}" data-clip="${esc(item.clip_id || "")}" data-at="${item.at_us == null ? "" : item.at_us}">${esc(item.message)}</button>${reviewFixes(item)}</div>`;
   }
   html += `</details>`;
   return html;
+}
+
+function reviewFixes(item) {
+  const shot = esc(item.shot_id || "");
+  const asset = esc(item.asset_id || "");
+  if (item.code === "no_picture") return `<button type="button" data-action="fix-picture" data-shot="${shot}">选画面</button>`;
+  if (item.code === "missing_media" && item.asset_id) return `<button type="button" data-action="fix-file" data-asset="${asset}">重新指定</button>`;
+  if (item.code === "not_on_timeline") return `<button type="button" data-action="place-shot" data-shot="${shot}">放到时间线</button>`;
+  if (item.code === "dialogue") return `<button type="button" data-action="dialogue-cue" data-id="${shot}">做成字幕</button><button type="button" data-action="fix-voice" data-shot="${shot}">挂配音</button>`;
+  if (item.code === "duration") return `<button type="button" data-action="resolve-duration" data-id="${shot}" data-how="shorten_longer">收到一样长</button><button type="button" data-action="resolve-duration" data-id="${shot}" data-how="accept">保持现状</button>`;
+  return "";
 }
 
 function renderStructure() {
@@ -598,8 +610,7 @@ function renderShot(shot) {
   html += versionChips(shot, "voice", shot.id === selectedShot);
   if (shot.duration_warning || timing?.warning) html += `<div class="warn">${esc(shot.duration_warning || timing.warning)}</div>`;
   if (needs) {
-    html += `<div class="meta">缩短或确认后，时间线上的这一镜会跟着变。如果这段被手动剪过，会先问你。</div>`;
-    html += `<div class="row"><button type="button" data-action="resolve-duration" data-id="${shot.id}" data-how="shorten_longer" title="把较长的画面或配音收到和另一条一样长，并更新这一镜的时间线">把较长的收到一样长</button><button type="button" data-action="resolve-duration" data-id="${shot.id}" data-how="accept" title="保持现在的时长。时间线如果已经对上，就只做个记号">保持现状</button></div>`;
+    html += `<div class="row"><button type="button" data-action="resolve-duration" data-id="${shot.id}" data-how="shorten_longer" title="把较长的收到和另一条一样长。如果这一镜被手动剪过，会先问你。">收到一样长</button><button type="button" data-action="resolve-duration" data-id="${shot.id}" data-how="accept" title="保持现在的时长。时间线如果已经对上，就只做个记号">保持现状</button></div>`;
   }
   if (shot.id === selectedShot) {
     html += `<textarea data-change="shot-description" data-id="${shot.id}" placeholder="画面描述">${esc(shot.picture_description)}</textarea>`;
@@ -739,6 +750,16 @@ function timelineEnd() {
   }
   for (const cue of ep.subtitles) end = Math.max(end, cue.end_us);
   return end;
+}
+
+function pictureSpan(shotId) {
+  const clips = (activeEpisode()?.tracks.find((track) => track.kind === "picture")?.clips || [])
+    .filter((clip) => clip.enabled && clip.shot_id === shotId);
+  if (!clips.length) return null;
+  const start = Math.min(...clips.map((clip) => clip.timeline_start_us));
+  const end = Math.max(...clips.map((clip) => clip.timeline_start_us + clip.timeline_duration_us));
+  if (end <= start) return null;
+  return { start, end };
 }
 
 function pictureAt(us) {
@@ -1564,7 +1585,33 @@ async function handleAction(el) {
   if (action === "delete-cue") { await post("/api/subtitles/delete", { cue_id: el.dataset.id }); return; }
   if (action === "dialogue-cue") {
     const shot = activeEpisode().scenes.flatMap((s) => s.shots).find((s) => s.id === el.dataset.id);
-    await post("/api/subtitles", { start_us: playheadUs, end_us: playheadUs + 3000000, text: shot?.dialogue_text || shot?.title || "字幕", shot_id: shot?.id });
+    const span = pictureSpan(shot?.id);
+    const start = span ? span.start : playheadUs;
+    const end = span ? span.end : start + 3000000;
+    await post("/api/subtitles", { start_us: start, end_us: Math.max(end, start + 1000), text: shot?.dialogue_text || shot?.title || "字幕", shot_id: shot?.id });
+    return;
+  }
+  if (action === "place-shot") {
+    const data = await postFollow("/api/timeline/place-shot", { shot_id: el.dataset.shot });
+    if (data) rememberShotClip(el.dataset.shot);
+    return;
+  }
+  if (action === "fix-picture" || action === "fix-voice") {
+    const slot = action === "fix-picture" ? "picture" : "voice";
+    const asset = project().assets.find((item) => item.id === selectedAsset);
+    const ok = asset && (slot === "picture" ? asset.kind === "video" || asset.kind === "image" : asset.kind === "audio" || asset.kind === "video");
+    if (ok) {
+      const data = await postFollow("/api/versions", { shot_id: el.dataset.shot, slot, asset_id: asset.id, ...sourceRange() });
+      if (data) rememberShotClip(el.dataset.shot);
+      return;
+    }
+    fixIntent = { kind: slot, shotId: el.dataset.shot };
+    document.getElementById("fix-file").click();
+    return;
+  }
+  if (action === "fix-file") {
+    fixIntent = { kind: "replace", assetId: el.dataset.asset };
+    document.getElementById("fix-file").click();
     return;
   }
   if (action === "mock") {
@@ -1590,6 +1637,46 @@ async function pollExport() {
 document.getElementById("pick-files").addEventListener("click", () => {
   document.getElementById("file-input").click();
 });
+document.getElementById("fix-file").addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  const intent = fixIntent;
+  fixIntent = null;
+  event.target.value = "";
+  if (!file || !intent) return;
+  try {
+    if (intent.kind === "replace") {
+      const body = new FormData();
+      body.append("asset_id", intent.assetId);
+      body.append("file", file, file.name);
+      const res = await fetch("/api/assets/replace", { method: "POST", body });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "没有换成新文件");
+      applySession(data);
+      return;
+    }
+    await upload([file]);
+    const asset = await waitForNamedAsset(file.name);
+    const data = await postFollow("/api/versions", { shot_id: intent.shotId, slot: intent.kind, asset_id: asset.id });
+    if (data) rememberShotClip(intent.shotId);
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+async function waitForNamedAsset(name) {
+  const started = Date.now();
+  while (Date.now() - started < 20000) {
+    const found = (project()?.assets || []).find((asset) => asset.original_name === name);
+    if (found) return found;
+    const data = await api("/api/session");
+    applySession(data);
+    const again = (project()?.assets || []).find((asset) => asset.original_name === name);
+    if (again) return again;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  throw new Error("文件还在核对，稍后再把它用作这一镜的画面。");
+}
+
 document.getElementById("file-input").addEventListener("change", async (event) => {
   const files = event.target.files;
   const names = document.getElementById("file-names");

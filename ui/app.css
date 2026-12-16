@@ -251,12 +251,13 @@ label { display: grid; gap: 4px; font-size: 13px; }
   font-size: 12px;
 }
 .warn-box { border-radius: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
-.review { margin: 8px 0 10px; font-size: 12px; }
+.review { margin: 6px 0 8px; font-size: 12px; }
 .review summary { cursor: pointer; }
-.review button { display: block; width: 100%; text-align: left; margin-top: 4px; }
+.review-row { display: flex; gap: 4px; align-items: center; margin-top: 4px; }
+.review-row .jump { flex: 1; min-width: 0; text-align: left; }
+.review-row button { padding: 4px 6px; }
 .review-block { border-color: var(--danger); }
 .review-warn { border-color: var(--accent); }
-.review-ok { color: var(--muted); font-size: 12px; margin: 6px 0 10px; }
 .badge.quiet { background: #245c32; color: #d9ffe2; }
 .versions { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
 .chip {

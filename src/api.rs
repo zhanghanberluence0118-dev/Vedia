@@ -160,7 +160,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/versions/current", post(set_current_version))
         .route("/api/versions/delete", post(delete_version))
         .route("/api/timeline/place", post(place_clip))
+        .route("/api/timeline/place-shot", post(place_shot))
         .route("/api/timeline/assemble", post(assemble))
+        .route("/api/assets/replace", post(replace_asset))
         .route("/api/clips/update", post(update_clip))
         .route("/api/clips/split", post(split_clip))
         .route("/api/clips/move", post(move_clip))
@@ -1445,6 +1447,93 @@ async fn place_clip(
         "已放到轨道上。"
     };
     Ok(Json(view(&session, Some(notice.into()))))
+}
+
+#[derive(Deserialize)]
+struct PlaceShotBody {
+    shot_id: String,
+    timeline: Option<String>,
+}
+
+async fn place_shot(
+    State(state): State<AppState>,
+    Json(body): Json<PlaceShotBody>,
+) -> Result<Json<Value>, ApiError> {
+    let mut session = lock(&state)?;
+    let policy = TimelinePolicy::parse(body.timeline.as_deref())?;
+    let notice = require(&mut session)?.place_shot_followed(&body.shot_id, policy)?;
+    Ok(Json(view(&session, Some(notice))))
+}
+
+async fn replace_asset(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<Value>, ApiError> {
+    let (project_id, incoming) = {
+        let mut session = lock(&state)?;
+        let editor = require(&mut session)?;
+        (editor.project.id.clone(), editor.dir.join("media/.incoming"))
+    };
+    let mut asset_id = None;
+    let mut staged: Option<(PathBuf, String)> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|err| VediaError::new("import_failed", format!("读取上传失败：{err}")))?
+    {
+        if field.name() == Some("asset_id") {
+            asset_id = Some(
+                field
+                    .text()
+                    .await
+                    .map_err(|err| VediaError::new("import_failed", format!("读取上传失败：{err}")))?,
+            );
+            continue;
+        }
+        let name = field.file_name().unwrap_or("upload.bin").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let job_id = crate::timeutil::new_id();
+        let path = incoming.join(&job_id).join(crate::ingest::sanitize_file_name(&name));
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| VediaError::io("创建素材目录", err))?;
+        }
+        let mut file = std::fs::File::create(&path).map_err(|err| VediaError::io("保存上传", err))?;
+        let mut field = field;
+        while let Some(chunk) = field
+            .chunk()
+            .await
+            .map_err(|err| VediaError::new("import_failed", format!("读取上传失败：{err}")))?
+        {
+            std::io::Write::write_all(&mut file, &chunk)
+                .map_err(|err| VediaError::io("保存上传", err))?;
+        }
+        staged = Some((path, name));
+    }
+    let asset_id = asset_id
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| VediaError::new("not_found", "没有指定要换的素材"))?;
+    let Some((path, _)) = staged else {
+        return Err(VediaError::new("not_found", "没有选择新文件").into());
+    };
+    let notice = {
+        let mut session = lock(&state)?;
+        if session
+            .editor
+            .as_ref()
+            .is_none_or(|editor| editor.project.id != project_id)
+        {
+            let _ = std::fs::remove_file(&path);
+            return Err(VediaError::new("no_project", "项目已经换过，没有替换。").into());
+        }
+        let result = require(&mut session)?.replace_asset_file(&asset_id, &path);
+        let _ = std::fs::remove_file(&path);
+        result?
+    };
+    enqueue_pending(&state);
+    let session = lock(&state)?;
+    Ok(Json(view(&session, Some(notice))))
 }
 
 async fn assemble(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {

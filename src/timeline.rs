@@ -26,23 +26,16 @@ pub fn shot_timing(project: &Project, shot: &Shot) -> ShotTiming {
                 (
                     DurationStatus::Ok,
                     Some(format!(
-                        "已确认保持现状：画面 {} 秒，配音 {} 秒。装配不会改源文件。",
+                        "已确认：画面 {} 秒，配音 {} 秒。",
                         format_secs(picture),
                         format_secs(voice)
                     )),
                 )
             } else {
-                let action = if shot.duration_locked {
-                    "时长已锁定，装配会使用手动时长，不会改已有版本。"
-                } else if picture < voice {
-                    "未锁定时，装配按配音时长，画面停在最后一帧，不改源文件。"
-                } else {
-                    "未锁定时，装配按配音时长截取时间线上的画面，不改源文件。"
-                };
                 (
                     DurationStatus::NeedsConfirm,
                     Some(format!(
-                        "画面 {} 秒，配音 {} 秒，时长不一致。{action}",
+                        "画面 {} 秒，配音 {} 秒，时长不一致。",
                         format_secs(picture),
                         format_secs(voice)
                     )),
@@ -1003,6 +996,165 @@ fn ensure_no_overlap(
         }
     }
     Ok(())
+}
+
+/// Put one shot at the end of the picture track. Other shots' clips stay as they are.
+pub fn append_shot(project: &mut Project, shot_id: &str) -> Result<String, VediaError> {
+    let shot = project.shot(shot_id)?.clone();
+    let version = shot.slots.picture.current().cloned().ok_or_else(|| {
+        VediaError::new("no_picture", "这一镜还没有画面，不能放到时间线上。")
+    })?;
+    let asset = project.asset(&version.asset_id)?;
+    if !matches!(asset.kind, AssetKind::Video | AssetKind::Image) {
+        return Err(VediaError::new("no_picture", "这一镜的画面不是视频或图片。"));
+    }
+    let episode_index = project.shot_location(shot_id)?.0;
+    let episode = &project.episodes[episode_index];
+    for kind in [TrackKind::Picture, TrackKind::Voice, TrackKind::Original] {
+        if episode.track(kind)?.locked {
+            return Err(VediaError::new("locked", "轨道已锁定，这一镜没有放上去。"));
+        }
+    }
+    if episode
+        .track(TrackKind::Picture)?
+        .clips
+        .iter()
+        .any(|clip| clip.shot_id.as_deref() == Some(shot_id))
+    {
+        return Ok("这一镜已经在时间线上。".into());
+    }
+    let cursor = picture_timeline_end(episode);
+    let built = assemble_shot(project, &shot, cursor)?;
+    let AssembledShot {
+        picture,
+        voice,
+        original,
+    } = built;
+    {
+        let episode = &mut project.episodes[episode_index];
+        episode.track_mut(TrackKind::Picture)?.clips.push(picture);
+        ripple_picture(episode);
+        if let Some(voice) = voice {
+            episode.track_mut(TrackKind::Voice)?.clips.push(voice);
+        }
+        if let Some(mut original) = original {
+            let picture_id = episode
+                .track(TrackKind::Picture)?
+                .clips
+                .iter()
+                .find(|clip| clip.shot_id.as_deref() == Some(shot_id))
+                .map(|clip| clip.id.clone());
+            original.sync_picture_clip_id = picture_id;
+            episode.track_mut(TrackKind::Original)?.clips.push(original);
+        }
+        for kind in [TrackKind::Voice, TrackKind::Original, TrackKind::SoundEffect, TrackKind::Music] {
+            let clips = &mut episode.track_mut(kind)?.clips;
+            nudge_overlaps(clips);
+        }
+    }
+    Ok("已把这一镜接到画面末尾。其他镜头的剪辑没动。".into())
+}
+
+fn nudge_overlaps(clips: &mut [Clip]) {
+    let mut order: Vec<usize> = (0..clips.len()).collect();
+    order.sort_by_key(|index| (clips[*index].timeline_start_us, clips[*index].id.clone()));
+    for pair in order.windows(2) {
+        let prev_end = clips[pair[0]].timeline_start_us + clips[pair[0]].timeline_duration_us;
+        if clips[pair[1]].timeline_start_us < prev_end - 1_000 {
+            clips[pair[1]].timeline_start_us = prev_end;
+        }
+    }
+}
+
+pub fn sync_following_cues(before: &Project, after: &mut Project) {
+    let old_episodes: Vec<(String, Vec<(String, i64, i64)>)> = before
+        .episodes
+        .iter()
+        .map(|episode| (episode.id.clone(), picture_spans(episode)))
+        .collect();
+    for episode in &mut after.episodes {
+        let old = old_episodes
+            .iter()
+            .find(|(id, _)| id == &episode.id)
+            .map(|(_, spans)| spans.as_slice())
+            .unwrap_or(&[]);
+        let new = picture_spans(episode);
+        let shot_ids: Vec<String> = episode
+            .scenes
+            .iter()
+            .flat_map(|scene| scene.shots.iter().map(|shot| shot.id.clone()))
+            .collect();
+        let mut drop_ids = Vec::new();
+        for cue in &mut episode.subtitles {
+            let Some(shot_id) = cue.shot_id.clone() else {
+                continue;
+            };
+            if !cue.follows_shot {
+                if !shot_ids.iter().any(|id| id == &shot_id) {
+                    cue.shot_id = None;
+                }
+                continue;
+            }
+            let old_span = old.iter().find(|(id, _, _)| id == &shot_id).map(|(_, s, e)| (*s, *e));
+            let new_span = new.iter().find(|(id, _, _)| id == &shot_id).map(|(_, s, e)| (*s, *e));
+            match (old_span, new_span) {
+                (Some((old_start, old_end)), Some((new_start, new_end)))
+                    if old_start != new_start || old_end != new_end =>
+                {
+                    let covered = (cue.start_us - old_start).abs() <= 2_000
+                        && (cue.end_us - old_end).abs() <= 2_000;
+                    if covered {
+                        cue.start_us = new_start;
+                        cue.end_us = new_end.max(new_start + 1);
+                    } else {
+                        let delta = new_start - old_start;
+                        cue.start_us += delta;
+                        cue.end_us += delta;
+                        if cue.end_us > new_end {
+                            cue.end_us = new_end;
+                        }
+                        if cue.end_us <= cue.start_us {
+                            drop_ids.push(cue.id.clone());
+                        }
+                    }
+                }
+                (None, Some((new_start, new_end))) => {
+                    let inside = cue.start_us >= new_start && cue.start_us < new_end;
+                    if !inside {
+                        let length = (cue.end_us - cue.start_us).min(new_end - new_start).max(1);
+                        cue.start_us = new_start;
+                        cue.end_us = new_start + length;
+                    }
+                }
+                (Some(_), None) => drop_ids.push(cue.id.clone()),
+                _ => {}
+            }
+        }
+        episode.subtitles.retain(|cue| !drop_ids.contains(&cue.id));
+    }
+}
+
+fn picture_spans(episode: &Episode) -> Vec<(String, i64, i64)> {
+    let Ok(track) = episode.track(TrackKind::Picture) else {
+        return Vec::new();
+    };
+    let mut spans: Vec<(String, i64, i64)> = Vec::new();
+    for clip in &track.clips {
+        let Some(shot_id) = clip.shot_id.clone() else {
+            continue;
+        };
+        if !clip.enabled {
+            continue;
+        }
+        let end = clip.timeline_start_us + clip.timeline_duration_us;
+        if let Some(slot) = spans.iter_mut().find(|(id, _, _)| id == &shot_id) {
+            slot.1 = slot.1.min(clip.timeline_start_us);
+            slot.2 = slot.2.max(end);
+        } else {
+            spans.push((shot_id, clip.timeline_start_us, end));
+        }
+    }
+    spans
 }
 
 pub fn picture_timeline_end(episode: &Episode) -> i64 {

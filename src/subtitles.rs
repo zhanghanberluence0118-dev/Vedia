@@ -58,6 +58,7 @@ fn cue(start: i64, end: i64, text: String) -> Option<SubtitleCue> {
         end_us: end,
         text,
         shot_id: None,
+        follows_shot: false,
     })
 }
 
