@@ -2,7 +2,7 @@ use crate::editor::{Editor, ShotPatch};
 use crate::error::VediaError;
 use crate::follow::TimelinePolicy;
 use crate::export::{self, ExportRuntime};
-use crate::model::{safe_relative, AssetKind, SlotName, TrackKind};
+use crate::model::{safe_relative, AssetKind, DerivedStatus, Project, SlotName, TrackKind};
 use crate::preview;
 use crate::source::AssetSource;
 use crate::timeline::{self, PlaceRequest};
@@ -63,6 +63,7 @@ pub struct Session {
     pub export_pid: Arc<AtomicU32>,
     pub derive_jobs: Vec<DeriveJob>,
     pub derive_workers: usize,
+    pub scrub_focus: Option<String>,
     pub import_jobs: Vec<ImportJob>,
     pub import_workers: usize,
 }
@@ -80,6 +81,7 @@ impl Default for Session {
             export_pid: Arc::new(AtomicU32::new(0)),
             derive_jobs: Vec::new(),
             derive_workers: 0,
+            scrub_focus: None,
             import_jobs: Vec::new(),
             import_workers: 0,
         }
@@ -139,6 +141,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects", post(create_project))
         .route("/api/projects/open", post(open_project))
         .route("/api/projects/save", post(save_project))
+        .route("/api/projects/restore", post(restore_checkpoint))
+        .route("/api/derive/focus", post(focus_derive))
         .route("/api/undo", post(undo))
         .route("/api/redo", post(redo))
         .route("/api/import", post(import_files))
@@ -444,17 +448,106 @@ fn fail_import(state: &AppState, id: &str, message: &str) {
     }
 }
 
+fn active_timeline_asset_ids(project: &Project) -> Vec<String> {
+    let Ok(index) = project.active_index() else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for track in &project.episodes[index].tracks {
+        for clip in &track.clips {
+            if let Some(id) = &clip.asset_id {
+                if !ids.contains(id) {
+                    ids.push(id.clone());
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn scrub_waiters(project: &Project, focus: Option<&str>) -> Vec<String> {
+    let mut consider = active_timeline_asset_ids(project);
+    if let Some(id) = focus {
+        if !consider.iter().any(|item| item == id) {
+            consider.push(id.to_string());
+        }
+    }
+    consider
+        .into_iter()
+        .filter(|id| {
+            project.asset(id).is_ok_and(|asset| {
+                asset.kind == AssetKind::Video
+                    && asset.derived.proxy_status != DerivedStatus::Ready
+                    && asset.derived.strip_count == 0
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn next_derive_index(
+    jobs: &[DeriveJob],
+    focus: Option<&str>,
+    timeline: &[String],
+    waiters: &[String],
+) -> Option<usize> {
+    let mut best: Option<(u8, u8, usize)> = None;
+    for (index, job) in jobs.iter().enumerate() {
+        if job.stage != "queued" {
+            continue;
+        }
+        let phase = if waiters.iter().any(|id| id == &job.asset_id) {
+            0
+        } else {
+            1
+        };
+        let rank = if focus == Some(job.asset_id.as_str()) {
+            0
+        } else if timeline.iter().any(|id| id == &job.asset_id) {
+            1
+        } else {
+            2
+        };
+        let key = (phase, rank, index);
+        if best.is_none_or(|current| key < current) {
+            best = Some(key);
+        }
+    }
+    best.map(|(_, _, index)| index)
+}
+
+pub(crate) fn pause_proxy(asset_id: &str, waiters: &[String]) -> bool {
+    waiters.iter().any(|id| id == asset_id) && waiters.len() > 1
+}
+
+fn pick_derive(session: &Session) -> Option<(usize, bool)> {
+    let editor = session.editor.as_ref()?;
+    let timeline = active_timeline_asset_ids(&editor.project);
+    let waiters = scrub_waiters(&editor.project, session.scrub_focus.as_deref());
+    let index = next_derive_index(
+        &session.derive_jobs,
+        session.scrub_focus.as_deref(),
+        &timeline,
+        &waiters,
+    )?;
+    let asset_id = session.derive_jobs[index].asset_id.clone();
+    Some((index, pause_proxy(&asset_id, &waiters)))
+}
+
 async fn derive_worker(state: AppState) {
     loop {
         let work = {
             let Ok(mut session) = state.session.lock() else {
                 return;
             };
-            let Some(index) = session
-                .derive_jobs
-                .iter()
-                .position(|job| job.stage == "queued")
-            else {
+            let Some((index, pause_proxy)) = pick_derive(&session) else {
+                if session.editor.is_none() {
+                    for job in &mut session.derive_jobs {
+                        if job.stage == "queued" {
+                            job.stage = "failed".into();
+                            job.error = Some("项目已经关闭".into());
+                        }
+                    }
+                }
                 session.derive_jobs.retain(|job| job.stage != "done");
                 session.derive_workers = session.derive_workers.saturating_sub(1);
                 return;
@@ -488,8 +581,10 @@ async fn derive_worker(state: AppState) {
             }
             session.derive_jobs[index].stage = "thumbnail".into();
             session.derive_jobs[index].progress = 0.02;
-            prepared.unwrap()
+            (prepared.unwrap(), pause_proxy)
         };
+        let pause_proxy = work.1;
+        let work = work.0;
         let progress_state = state.clone();
         let commit_state = state.clone();
         let asset_id = work.asset.id.clone();
@@ -500,11 +595,13 @@ async fn derive_worker(state: AppState) {
         let progress_id = asset_id.clone();
         let commit_id = asset_id.clone();
         let commit_project = project_id.clone();
+        let pause_for_run = pause_proxy;
         let generated = tokio::task::spawn_blocking(move || {
             crate::derive::generate(
                 &dir,
                 &mut asset,
                 &fps,
+                pause_for_run,
                 &move |stage, frac| {
                     if let Ok(mut session) = progress_state.session.lock() {
                         if let Some(job) = session
@@ -544,6 +641,7 @@ async fn derive_worker(state: AppState) {
                 .as_ref()
                 .is_some_and(|editor| editor.project.id == project_id);
             let mut failure = None;
+            let mut hold_proxy = false;
             if same_project {
                 if let Ok(derived) = generated.as_ref().map(|inner| inner.as_ref()) {
                     if let Ok(files) = derived {
@@ -554,6 +652,9 @@ async fn derive_worker(state: AppState) {
                             let _ = editor.save_file();
                         }
                         failure = derived_failure(files);
+                        hold_proxy = pause_proxy
+                            && files.strip_count > 0
+                            && files.proxy_status == DerivedStatus::Pending;
                     }
                 }
             }
@@ -581,6 +682,10 @@ async fn derive_worker(state: AppState) {
                 } else if let Some(message) = failure {
                     job.stage = "failed".into();
                     job.error = Some(message);
+                } else if hold_proxy {
+                    job.stage = "queued".into();
+                    job.progress = 0.4;
+                    job.error = None;
                 } else {
                     job.stage = "done".into();
                     job.progress = 1.0;
@@ -666,6 +771,7 @@ fn view(session: &Session, notice: Option<String>) -> Value {
         "suggested_parent": suggested_parent(),
         "can_undo": undo,
         "can_redo": redo,
+        "checkpoints": session.editor.as_ref().map(|editor| editor.checkpoints()).unwrap_or_default(),
         "shot_timings": timings,
         "tools": toolchain_json(&tools::current().view()),
         "export": {
@@ -786,8 +892,51 @@ async fn open_project(
 
 async fn save_project(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let mut session = lock(&state)?;
-    require(&mut session)?.save_file()?;
-    Ok(Json(view(&session, Some("已写入 project.json".into()))))
+    let marked = require(&mut session)?.save_file_marked()?;
+    let notice = if marked {
+        "已留下一个保存点。"
+    } else {
+        "项目已经是最新的。"
+    };
+    Ok(Json(view(&session, Some(notice.into()))))
+}
+
+#[derive(Deserialize)]
+struct RestoreBody {
+    name: String,
+}
+
+async fn restore_checkpoint(
+    State(state): State<AppState>,
+    Json(body): Json<RestoreBody>,
+) -> Result<Json<Value>, ApiError> {
+    let body = {
+        let mut session = lock(&state)?;
+        require(&mut session)?.restore_checkpoint(&body.name)?;
+        view(
+            &session,
+            Some("已恢复到这个保存点。刚才的剪辑也留在保存点里。".into()),
+        )
+    };
+    enqueue_pending(&state);
+    Ok(Json(body))
+}
+
+#[derive(Deserialize)]
+struct FocusBody {
+    asset_id: Option<String>,
+}
+
+async fn focus_derive(
+    State(state): State<AppState>,
+    Json(body): Json<FocusBody>,
+) -> Result<Json<Value>, ApiError> {
+    {
+        let mut session = lock(&state)?;
+        session.scrub_focus = body.asset_id.filter(|id| !id.is_empty());
+    }
+    kick_workers(&state, false);
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn undo(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
@@ -1683,16 +1832,16 @@ async fn preview_frame(State(state): State<AppState>, Query(query): Query<FrameQ
     };
     let us = query.us.max(0);
     let quant = (us / 100_000) * 100_000;
-    let dest = dir.join("cache/frames").join(format!(
-        "{token}_{quant}_{}x{}.jpg",
-        project.settings.width, project.settings.height
-    ));
+    let (width, height) = preview::scrub_pixels(project.settings.width, project.settings.height);
+    let dest = dir
+        .join("cache/frames")
+        .join(format!("{token}_{quant}_{width}x{height}.jpg"));
     if !dest.is_file() {
         let project2 = project.clone();
         let dir2 = dir.clone();
         let dest2 = dest.clone();
         let generated =
-            tokio::task::spawn_blocking(move || preview::write_frame(&project2, &dir2, us, &dest2))
+            tokio::task::spawn_blocking(move || preview::write_scrub_frame(&project2, &dir2, us, &dest2))
                 .await;
         if let Ok(Err(err)) = generated {
             return ApiError(err).into_response();
@@ -1857,6 +2006,32 @@ mod tests {
         assert_eq!(worker_spawn_count(1, 2, 4), 1);
         assert_eq!(worker_spawn_count(2, 2, 4), 0);
         assert_eq!(worker_spawn_count(0, 2, 1), 1);
+    }
+
+    fn queued(id: &str) -> super::DeriveJob {
+        super::DeriveJob {
+            asset_id: id.into(),
+            name: id.into(),
+            stage: "queued".into(),
+            progress: 0.0,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn derive_prefers_a_strip_on_the_timeline_over_an_earlier_library_job() {
+        let jobs = vec![queued("library"), queued("timeline"), queued("focus")];
+        let timeline = vec!["timeline".into(), "focus".into()];
+        let waiters = vec!["focus".into(), "timeline".into()];
+        let index = super::next_derive_index(&jobs, Some("focus"), &timeline, &waiters).unwrap();
+        assert_eq!(jobs[index].asset_id, "focus");
+        let index = super::next_derive_index(&jobs, None, &["timeline".into()], &["timeline".into()]).unwrap();
+        assert_eq!(jobs[index].asset_id, "timeline");
+        let index = super::next_derive_index(&jobs, None, &["timeline".into()], &[]).unwrap();
+        assert_eq!(jobs[index].asset_id, "timeline");
+        assert!(super::pause_proxy("timeline", &waiters));
+        assert!(!super::pause_proxy("timeline", &["timeline".into()]));
+        assert!(!super::pause_proxy("library", &waiters));
     }
 }
 

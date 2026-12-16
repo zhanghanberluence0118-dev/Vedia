@@ -12,17 +12,27 @@ use crate::source::AssetSource;
 use crate::subtitles::to_srt;
 use crate::timeline::{self, PlaceRequest};
 use crate::timeutil::{self, now_iso, TIMEBASE};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 const UNDO_LIMIT: usize = 50;
+const HISTORY_KEEP: usize = 8;
+const HISTORY_GAP_SECS: u64 = 20;
 
 pub struct Editor {
     pub project: Project,
     pub dir: PathBuf,
     undo: Vec<String>,
     redo: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Checkpoint {
+    pub name: String,
+    pub saved_at: String,
 }
 
 #[derive(Debug, Clone)]
@@ -146,10 +156,118 @@ impl Editor {
     }
 
     pub fn save_file(&self) -> Result<(), VediaError> {
+        self.record_history(false)?;
+        self.write_project()
+    }
+
+    /// The save button. Keeps a checkpoint even inside the automatic gap,
+    /// unless this file is already the newest checkpoint.
+    pub fn save_file_marked(&self) -> Result<bool, VediaError> {
+        let before = self.checkpoint_files().len();
+        self.record_history(true)?;
+        let wrote = self.checkpoint_files().len() > before;
+        self.write_project()?;
+        Ok(wrote)
+    }
+
+    pub fn checkpoints(&self) -> Vec<Checkpoint> {
+        self.checkpoint_files()
+            .into_iter()
+            .map(|name| Checkpoint {
+                saved_at: saved_at_from_name(&name),
+                name,
+            })
+            .collect()
+    }
+
+    pub fn restore_checkpoint(&mut self, name: &str) -> Result<(), VediaError> {
+        let path = self.checkpoint_path(name)?;
+        if !path.is_file() {
+            return Err(VediaError::new("not_found", "找不到这个保存点"));
+        }
+        let text = fs::read_to_string(&path).map_err(|err| VediaError::io("读取保存点", err))?;
+        let project = parse_project_json(&text)?;
+        validate_project(&project)?;
+        if project.id != self.project.id {
+            return Err(VediaError::new("invalid_project", "这份保存点不是当前项目"));
+        }
+        self.record_history(true)?;
+        self.project = project;
+        self.undo.clear();
+        self.redo.clear();
+        self.write_project()
+    }
+
+    fn write_project(&self) -> Result<(), VediaError> {
         let text = serde_json::to_string_pretty(&self.project)
             .map_err(|err| VediaError::new("invalid_project", format!("无法序列化项目：{err}")))?;
         let path = self.dir.join("project.json");
         fs::write(&path, text + "\n").map_err(|err| VediaError::io("保存项目", err))?;
+        Ok(())
+    }
+
+    fn history_dir(&self) -> PathBuf {
+        self.dir.join("history")
+    }
+
+    fn checkpoint_files(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        let Ok(entries) = fs::read_dir(self.history_dir()) else {
+            return names;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if checkpoint_name_ok(&name) && entry.path().is_file() {
+                names.push(name);
+            }
+        }
+        names.sort();
+        names
+    }
+
+    fn checkpoint_path(&self, name: &str) -> Result<PathBuf, VediaError> {
+        if !checkpoint_name_ok(name) {
+            return Err(VediaError::new("invalid_name", "保存点无效"));
+        }
+        Ok(self.history_dir().join(name))
+    }
+
+    fn record_history(&self, force: bool) -> Result<(), VediaError> {
+        let current = self.dir.join("project.json");
+        if !current.is_file() {
+            return Ok(());
+        }
+        let dir = self.history_dir();
+        fs::create_dir_all(&dir).map_err(|err| VediaError::io("创建保存点目录", err))?;
+        let existing = self.checkpoint_files();
+        if let Some(latest) = existing.last() {
+            let latest_path = dir.join(latest);
+            let same = fs::read(&current).ok() == fs::read(&latest_path).ok();
+            if same {
+                return Ok(());
+            }
+            if !force {
+                if let Ok(modified) = latest_path.metadata().and_then(|meta| meta.modified()) {
+                    if let Ok(age) = SystemTime::now().duration_since(modified) {
+                        if age.as_secs() < HISTORY_GAP_SECS {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+        let mut millis = Utc::now().timestamp_millis();
+        let mut name = format!("project-{millis}.json");
+        while dir.join(&name).exists() {
+            millis += 1;
+            name = format!("project-{millis}.json");
+        }
+        fs::copy(&current, dir.join(&name)).map_err(|err| VediaError::io("留下保存点", err))?;
+        let mut names = self.checkpoint_files();
+        while names.len() > HISTORY_KEEP {
+            let old = names.remove(0);
+            let _ = fs::remove_file(dir.join(old));
+        }
         Ok(())
     }
 
@@ -680,8 +798,14 @@ impl Editor {
                 false,
             )
         })?;
+        let only_start = timeline_start_us.is_some()
+            && source_in_us.is_none()
+            && source_out_us.is_none()
+            && timeline_duration_us.is_none();
         let notice = if kind == TrackKind::Picture {
             "已修剪画面。跟着它的原声会一起改。"
+        } else if only_start {
+            "已移动这段。"
         } else {
             "已修剪。"
         };
@@ -865,7 +989,7 @@ impl Editor {
             .collect();
         for id in &ids {
             let mut asset = self.project.asset(id)?.clone();
-            derive::generate(&self.dir, &mut asset, &fps, &|_, _| {}, &|_| {})?;
+            derive::generate(&self.dir, &mut asset, &fps, false, &|_, _| {}, &|_| {})?;
             if let Ok(slot) = self.project.asset_mut(id) {
                 slot.derived = asset.derived;
             }
@@ -1142,6 +1266,26 @@ fn add_version_to(
     }
     timeline::sync_shot_flags(project, shot_id)?;
     Ok(id)
+}
+
+fn checkpoint_name_ok(name: &str) -> bool {
+    let Some(stem) = name.strip_prefix("project-") else {
+        return false;
+    };
+    let Some(digits) = stem.strip_suffix(".json") else {
+        return false;
+    };
+    digits.len() == 13 && digits.chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn saved_at_from_name(name: &str) -> String {
+    let digits = name
+        .trim_start_matches("project-")
+        .trim_end_matches(".json");
+    let millis = digits.parse::<i64>().unwrap_or(0);
+    DateTime::from_timestamp_millis(millis)
+        .map(|time| time.to_rfc3339_opts(SecondsFormat::Secs, true))
+        .unwrap_or_else(|| Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true))
 }
 
 fn sanitize_folder(name: &str) -> String {

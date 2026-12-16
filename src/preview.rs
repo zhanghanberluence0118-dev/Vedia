@@ -56,21 +56,72 @@ pub fn locate(project: &Project, us: i64) -> Result<Located, VediaError> {
     })
 }
 
+/// Preview stills stay small enough to come back while a proxy is still encoding.
+pub fn scrub_pixels(width: u32, height: u32) -> (u32, u32) {
+    let width = width.max(2);
+    let height = height.max(2);
+    let max = 640u32;
+    let (mut w, mut h) = if width >= height {
+        let w = max.min(width);
+        let h = ((w as u64 * height as u64) / width as u64).max(2) as u32;
+        (w, h)
+    } else {
+        let h = max.min(height);
+        let w = ((h as u64 * width as u64) / height as u64).max(2) as u32;
+        (w, h)
+    };
+    w -= w % 2;
+    h -= h % 2;
+    (w.max(2), h.max(2))
+}
+
 pub fn write_frame(
     project: &Project,
     dir: &Path,
     us: i64,
     dest: &Path,
 ) -> Result<Located, VediaError> {
+    write_sized(
+        project,
+        dir,
+        us,
+        dest,
+        project.settings.width,
+        project.settings.height,
+    )
+}
+
+/// A smaller still for dragging while the proxy and filmstrip are still missing.
+pub fn write_scrub_frame(
+    project: &Project,
+    dir: &Path,
+    us: i64,
+    dest: &Path,
+) -> Result<Located, VediaError> {
+    let (width, height) = scrub_pixels(project.settings.width, project.settings.height);
+    write_sized(project, dir, us, dest, width, height)
+}
+
+fn write_sized(
+    project: &Project,
+    dir: &Path,
+    us: i64,
+    dest: &Path,
+    width: u32,
+    height: u32,
+) -> Result<Located, VediaError> {
     let _gate = FRAME_GATE.lock().unwrap_or_else(|err| err.into_inner());
     let hit = locate(project, us)?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|err| VediaError::io("创建预览目录", err))?;
     }
-    let width = project.settings.width;
-    let height = project.settings.height;
+    let fast = if width < project.settings.width || height < project.settings.height {
+        "flags=fast_bilinear:"
+    } else {
+        ""
+    };
     let vf = format!(
-        "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+        "scale={width}:{height}:{fast}force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1"
     );
     let mut args = vec![
         "-nostdin".into(),
@@ -145,4 +196,18 @@ pub fn write_frame(
         ));
     }
     Ok(hit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scrub_pixels;
+
+    #[test]
+    fn scrub_stills_stay_within_a_small_even_frame() {
+        assert_eq!(scrub_pixels(1920, 1080), (640, 360));
+        assert_eq!(scrub_pixels(1080, 1920), (360, 640));
+        assert_eq!(scrub_pixels(640, 360), (640, 360));
+        let (w, h) = scrub_pixels(1, 1);
+        assert!(w <= 640 && h <= 640 && w % 2 == 0 && h % 2 == 0);
+    }
 }

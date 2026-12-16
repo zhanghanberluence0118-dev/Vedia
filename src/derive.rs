@@ -58,6 +58,7 @@ pub fn generate(
     project_dir: &Path,
     asset: &mut Asset,
     fps: &str,
+    stop_before_proxy: bool,
     progress: &dyn Fn(&str, f32),
     commit: &dyn Fn(&crate::model::DerivedFiles),
 ) -> Result<(), VediaError> {
@@ -76,6 +77,10 @@ pub fn generate(
             progress("strip", 0.2);
             filmstrip(project_dir, asset, &source)?;
             commit(&asset.derived);
+            if stop_before_proxy && asset.derived.strip_count > 0 {
+                progress("strip", 0.4);
+                return Ok(());
+            }
             if asset.probe.as_ref().is_some_and(|p| p.has_audio) {
                 progress("waveform", 0.45);
                 waveform(project_dir, asset, &source)?;
