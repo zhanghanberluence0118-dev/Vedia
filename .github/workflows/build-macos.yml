@@ -1,0 +1,80 @@
+name: Build Vedia macOS App (.dmg)
+
+on:
+  push:
+    branches:
+      - main
+      - "refactor/**"
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Generate Tauri icon set
+        run: npx tauri icon src-tauri/icons/icon.png
+
+      - name: Fetch static FFmpeg & FFprobe sidecars
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET="$(rustc -vV | awk '/host:/ {print $2}')"
+          echo "Target triple: $TARGET"
+          mkdir -p src-tauri/binaries tmp_ff
+
+          if [[ "$TARGET" == aarch64-* ]]; then
+            ARCH_SLUG="arm64"
+          else
+            ARCH_SLUG="amd64"
+          fi
+
+          curl -fSL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/${ARCH_SLUG}/release/ffmpeg.zip" -o tmp_ff/ffmpeg.zip
+          curl -fSL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/${ARCH_SLUG}/release/ffprobe.zip" -o tmp_ff/ffprobe.zip
+
+          unzip -o tmp_ff/ffmpeg.zip -d tmp_ff/
+          unzip -o tmp_ff/ffprobe.zip -d tmp_ff/
+
+          mv tmp_ff/ffmpeg "src-tauri/binaries/ffmpeg-${TARGET}"
+          mv tmp_ff/ffprobe "src-tauri/binaries/ffprobe-${TARGET}"
+          chmod +x "src-tauri/binaries/ffmpeg-${TARGET}" "src-tauri/binaries/ffprobe-${TARGET}"
+          xattr -cr "src-tauri/binaries/ffmpeg-${TARGET}" "src-tauri/binaries/ffprobe-${TARGET}" || true
+
+          "src-tauri/binaries/ffmpeg-${TARGET}" -version | head -n 1
+          "src-tauri/binaries/ffprobe-${TARGET}" -version | head -n 1
+          rm -rf tmp_ff
+
+      - name: Typecheck & build frontend
+        run: npm run build
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri macOS bundle (.dmg & .app)
+        run: npx tauri build --bundles dmg,app
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vedia-macOS-DMG
+          path: src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error

@@ -1,0 +1,1 @@
+# Static ffmpeg & ffprobe sidecar binaries are downloaded during GitHub Actions build.
