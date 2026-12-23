@@ -18,7 +18,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -29,52 +29,48 @@ jobs:
           workspaces: src-tauri
 
       - name: Install frontend dependencies
-        run: npm install
+        run: npm ci
 
       - name: Generate Tauri icon set
         run: npx tauri icon src-tauri/icons/icon.png
 
-      - name: Fetch static FFmpeg & FFprobe sidecars
-        shell: bash
+      - name: Check out FFmpeg 7.1.6
+        uses: actions/checkout@v4
+        with:
+          repository: FFmpeg/FFmpeg
+          ref: bfc1195a2bc9b3d88cd4d1fddfb23193a6ef08ee
+          path: media-source
+          persist-credentials: false
+
+      - name: Build local-only FFmpeg tools with VideoToolbox
         run: |
-          set -euo pipefail
-          TARGET="$(rustc -vV | awk '/host:/ {print $2}')"
-          echo "Target triple: $TARGET"
-          mkdir -p src-tauri/binaries tmp_ff
-
-          if [[ "$TARGET" == aarch64-* ]]; then
-            ARCH_SLUG="arm64"
-          else
-            ARCH_SLUG="amd64"
-          fi
-
-          curl -fSL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/${ARCH_SLUG}/release/ffmpeg.zip" -o tmp_ff/ffmpeg.zip
-          curl -fSL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/${ARCH_SLUG}/release/ffprobe.zip" -o tmp_ff/ffprobe.zip
-
-          unzip -o tmp_ff/ffmpeg.zip -d tmp_ff/
-          unzip -o tmp_ff/ffprobe.zip -d tmp_ff/
-
-          mv tmp_ff/ffmpeg "src-tauri/binaries/ffmpeg-${TARGET}"
-          mv tmp_ff/ffprobe "src-tauri/binaries/ffprobe-${TARGET}"
-          chmod +x "src-tauri/binaries/ffmpeg-${TARGET}" "src-tauri/binaries/ffprobe-${TARGET}"
-          xattr -cr "src-tauri/binaries/ffmpeg-${TARGET}" "src-tauri/binaries/ffprobe-${TARGET}" || true
-
-          "src-tauri/binaries/ffmpeg-${TARGET}" -version | head -n 1
-          "src-tauri/binaries/ffprobe-${TARGET}" -version | head -n 1
-          rm -rf tmp_ff
+          git -C media-source archive --prefix=ffmpeg-7.1.6/ --format=tar.gz HEAD > ffmpeg-7.1.6.tar.gz
+          scripts/build-media-macos.sh media-source src-tauri/binaries
+          echo "$GITHUB_WORKSPACE/media-source" >> "$GITHUB_PATH"
 
       - name: Typecheck & build frontend
         run: npm run build
 
       - name: Run Rust unit tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Build Tauri macOS bundle (.dmg & .app)
         run: npx tauri build --bundles dmg,app
+
+      - name: Verify macOS bundle
+        run: |
+          test -f "$(find src-tauri/target/release/bundle/dmg -name '*.dmg' -print -quit)"
+          for tool in ffmpeg ffprobe; do
+            "src-tauri/target/release/bundle/macos/Vedia.app/Contents/MacOS/$tool" -version
+          done
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4
         with:
           name: Vedia-macOS-DMG
-          path: src-tauri/target/release/bundle/dmg/*.dmg
+          path: |
+            src-tauri/target/release/bundle/dmg/*.dmg
+            ffmpeg-7.1.6.tar.gz
+            media-source/COPYING.LGPLv2.1
+            scripts/build-media-macos.sh
           if-no-files-found: error
