@@ -270,6 +270,19 @@ fn mixed_sources_follow_absolute_cut_positions() {
             "{}",
             String::from_utf8_lossy(&raw.stderr)
         );
+        let expected = (8.0 * 0.65 * fps).round() as usize;
+        if raw.stdout.len() != expected {
+            let probe = Command::new(resolve_binary("ffprobe").unwrap())
+                .args(["-v","error","-select_streams","v:0","-count_frames","-show_entries",
+                    "stream=duration,nb_frames,nb_read_frames,has_b_frames,r_frame_rate,avg_frame_rate,start_time",
+                    "-of","compact"])
+                .arg(&out).output().unwrap();
+            panic!(
+                "{rate}: expected {expected} frames, decoded {}. {}",
+                raw.stdout.len(),
+                String::from_utf8_lossy(&probe.stdout)
+            );
+        }
         let mut offset = 0;
         for i in 1..=8 {
             let end = (i as f64 * 0.65 * fps).round() as usize;

@@ -499,7 +499,15 @@ pub fn render_mp4(
     ]);
 
     if encoder == "h264_videotoolbox" {
+        // Preserve the exact frame grid across concat and the MP4 muxer.
+        // Avoid reordered timestamps clipping the final decoded frame on macOS.
         args.extend([
+            "-r:v".into(),
+            rate.clone(),
+            "-fps_mode:v".into(),
+            "cfr".into(),
+            "-bf:v".into(),
+            "0".into(),
             "-c:v".into(),
             "h264_videotoolbox".into(),
             "-allow_sw".into(),
