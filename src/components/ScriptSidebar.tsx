@@ -1,5 +1,7 @@
+import { EpisodeCuts } from "./EpisodeCuts";
 import { useEffect, useRef, useState } from "react";
 import {
+  History,
   ArrowDown,
   ArrowUp,
   Copy,
@@ -68,6 +70,7 @@ export function ScriptSidebar() {
     project.episodes.find((e) => e.id === project.active_episode_id) ?? project.episodes[0];
   const assetMap = new Map(project.assets.map((a) => [a.id, a]));
 
+  const [cutsOpen, setCutsOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const reset = () => {
@@ -371,8 +374,25 @@ export function ScriptSidebar() {
         ))}
       </div>
 
-      {/* Add Scene button */}
-      <div className="p-2 border-t border-surface-700/80">
+      {cutsOpen && (
+        <EpisodeCuts
+          key={activeEp.id}
+          episode={activeEp}
+          close={() => setCutsOpen(false)}
+          reset={reset}
+        />
+      )}
+      <div className="grid grid-cols-2 gap-1.5 p-2 border-t border-surface-700/80">
+        <button
+          onClick={() => {
+            useWorkbenchStore.getState().setIsPlaying(false);
+            setCutsOpen(true);
+          }}
+          className="flex items-center justify-center gap-1 rounded-md bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 text-xs"
+        >
+          <History size={13} />
+          剪辑方案 {activeEp.cuts?.length ?? 0}
+        </button>
         <button
           onClick={() => {
             reset();

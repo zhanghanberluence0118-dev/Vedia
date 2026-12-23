@@ -1,3 +1,4 @@
+import { snapshot, sameCut, shotLength } from "../lib/cuts";
 import { create } from "zustand";
 import { uid } from "../lib/time";
 import type {
@@ -117,11 +118,7 @@ export function assembleEpisode(project: Project): AssembledShot[] {
       const voiceTake = shot.voice_takes.find((t) => t.id === shot.active_voice_id) ?? null;
       const voiceAsset = voiceTake ? (assetMap.get(voiceTake.asset_id) ?? null) : null;
 
-      const picDur = picTake ? Math.max(100_000, picTake.trim_out_us - picTake.trim_in_us) : null;
-      const voiceDur = voiceTake
-        ? Math.max(100_000, voiceTake.trim_out_us - voiceTake.trim_in_us)
-        : null;
-      const duration_us = picDur ?? voiceDur ?? Math.max(500_000, shot.fallback_duration_us);
+      const duration_us = shotLength(shot, picTake, voiceTake);
 
       out.push({
         shot_id: shot.id,
@@ -179,6 +176,10 @@ interface WorkbenchState {
   undo: () => void;
   redo: () => void;
 
+  saveCut: (name: string) => string;
+  renameCut: (id: string, name: string) => void;
+  deleteCut: (id: string) => void;
+  restoreCut: (id: string) => void;
   addEpisode: () => void;
   selectEpisode: (episodeId: string) => void;
   renameSection: (id: string, title: string) => void;
@@ -231,7 +232,14 @@ function mutateProject(
   mutator: (draft: Project) => void,
   editKey?: string,
 ): Partial<WorkbenchState> {
-  const clone: Project = JSON.parse(JSON.stringify(state.project));
+  // Saved cuts are immutable. Avoid multiplying their memory cost by 40 undo steps.
+  const clone: Project = structuredClone({
+    ...state.project,
+    episodes: state.project.episodes.map(({ cuts, ...ep }) => ep),
+  });
+  clone.episodes.forEach((ep, i) => {
+    ep.cuts = state.project.episodes[i].cuts;
+  });
   mutator(clone);
   clone.updated_at = new Date().toISOString();
   // One slider gesture or a burst of typing occupies one history slot.
@@ -379,6 +387,53 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         redoStack: state.redoStack.slice(0, -1),
         undoStack: [...state.undoStack.slice(-39), state.project],
       };
+    }),
+
+  saveCut: (name) => {
+    const current = getActiveEp(get().project);
+    if (!current || !name.trim()) return "";
+    const cut = snapshot(current, name.trim());
+    set((s) =>
+      mutateProject(s, (p) => {
+        const ep = getActiveEp(p)!;
+        ep.cuts = [cut, ...(ep.cuts ?? [])];
+      }),
+    );
+    return cut.id;
+  },
+
+  renameCut: (id, name) =>
+    set((s) =>
+      mutateProject(s, (p) => {
+        const ep = getActiveEp(p)!;
+        ep.cuts = ep.cuts?.map((c) => (c.id === id ? { ...c, name: name.trim() || c.name } : c));
+      }),
+    ),
+
+  deleteCut: (id) =>
+    set((s) =>
+      mutateProject(s, (p) => {
+        const ep = getActiveEp(p)!;
+        ep.cuts = ep.cuts?.filter((c) => c.id !== id);
+      }),
+    ),
+
+  restoreCut: (id) =>
+    set((state) => {
+      const current = getActiveEp(state.project);
+      const cut = current?.cuts?.find((c) => c.id === id);
+      if (!current || !cut || sameCut(current, cut)) return state;
+      const saved = current.cuts?.find((c) => sameCut(current, c));
+      const next = mutateProject(state, (p) => {
+        const ep = getActiveEp(p)!;
+        if (!saved) {
+          const safety = snapshot(current, "恢复前 · " + new Date().toLocaleString());
+          ep.cuts = [safety, ...(ep.cuts ?? [])];
+        }
+        ep.scenes = structuredClone(cut.scenes);
+        ep.bgm_clips = structuredClone(cut.bgm_clips);
+      });
+      return { ...next, ...restoreSelection(next.project!, state.selectedShotId) };
     }),
 
   addEpisode: () =>

@@ -79,12 +79,22 @@ export interface BgmClip {
   muted: boolean;
 }
 
-export interface Episode {
+export interface CutContent {
+  scenes: Scene[];
+  bgm_clips: BgmClip[];
+}
+
+export interface EpisodeCut extends CutContent {
+  id: string;
+  name: string;
+  created_at: string;
+}
+
+export interface Episode extends CutContent {
   id: string;
   number: number;
   title: string;
-  scenes: Scene[];
-  bgm_clips: BgmClip[];
+  cuts?: EpisodeCut[];
 }
 
 export interface Project {

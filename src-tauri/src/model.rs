@@ -162,7 +162,18 @@ fn default_bgm_volume() -> f32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EpisodeCut {
+    pub id: String,
+    pub name: String,
+    pub created_at: String,
+    pub scenes: Vec<Scene>,
+    pub bgm_clips: Vec<BgmClip>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Episode {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cuts: Vec<EpisodeCut>,
     pub id: String,
     pub number: u32,
     pub title: String,
@@ -313,6 +324,7 @@ impl Episode {
             title: title.into(),
             scenes: vec![Scene::new(1, "第 1 场")],
             bgm_clips: Vec::new(),
+            cuts: Vec::new(),
         }
     }
 }

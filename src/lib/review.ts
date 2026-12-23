@@ -79,7 +79,8 @@ export function reviewEpisode(project: Project, missing: Set<string>): Issue[] {
 
 export function requiredSourceLength(project: Project, id: string) {
   let end = 0;
-  for (const ep of project.episodes) {
+  // Relinking changes a shared asset for live edits and every saved cut.
+  for (const ep of project.episodes.flatMap((e) => [e, ...(e.cuts ?? [])])) {
     for (const clip of ep.bgm_clips)
       if (clip.asset_id === id) end = Math.max(end, clip.trim_out_us);
     for (const scene of ep.scenes)

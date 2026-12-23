@@ -572,3 +572,112 @@ test("出片检查直达未解决批注，独立回放在片头正确循环", as
   await expect(dialog.getByText("仍然导出")).toBeEnabled();
   await expect(dialog.getByText("查看批注")).toHaveCount(0);
 });
+
+async function openCuts(page: Page) {
+  await page.getByRole("button", { name: /^剪辑方案/ }).click();
+  const dialog = page.getByRole("dialog", { name: "整集剪辑方案" });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+async function saveCut(page: Page, name: string) {
+  const dialog = page.getByRole("dialog", { name: "整集剪辑方案" });
+  await dialog.getByLabel("方案名称", { exact: true }).fill(name);
+  await dialog.getByText("保存当前为方案").click();
+  await expect(dialog.getByText("与当前一致")).toBeDisabled();
+}
+
+test("整集方案：对比两份剪辑与当前，恢复自动留档且可撤销", async ({ page }) => {
+  await openEpisode(page);
+  const dialog = await openCuts(page);
+  await saveCut(page, "初剪");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Shift+Period");
+  await page.keyboard.press("q");
+  await page.getByTitle("静音/取消静音").click();
+  await openCuts(page);
+  await expect(dialog).toContainText("画面裁剪");
+  await expect(dialog).toContainText("00:08.600");
+  await expect(dialog).toContainText("静音");
+  await saveCut(page, "配乐静音版");
+  await dialog.getByLabel("对比目标").selectOption({ label: "初剪" });
+  await expect(dialog).toContainText("画面裁剪");
+  await expect(dialog.getByText("定位镜头")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.getByTitle("复制镜头及版本").first().click();
+  await openCuts(page);
+  await expect(dialog.getByText("新增 1")).toBeVisible();
+  await expect(dialog.getByText("修改 0")).toBeVisible();
+  await dialog.getByText("定位镜头").click();
+  await expect(page.getByText(/副本 · 抽卡版本池/)).toBeVisible();
+  await openCuts(page);
+  await dialog.getByRole("button", { name: /^初剪/ }).click();
+  await dialog.getByText("恢复左侧方案").click();
+  await dialog.getByText("确认恢复").click();
+  await expect(dialog).toHaveCount(0);
+  const count = page.locator("aside:first-child [data-shot-drop]");
+  await expect(count).toHaveCount(3);
+  await expect(page.getByText("剪辑方案 3")).toBeVisible();
+  await page.keyboard.press("Control+z");
+  await expect(count).toHaveCount(4);
+  await expect(page.getByText("剪辑方案 2")).toBeVisible();
+  await page.keyboard.press("Control+Shift+z");
+  await openCuts(page);
+  await expect(dialog.getByRole("button", { name: /^恢复前/ })).toBeVisible();
+  await dialog.getByText("恢复左侧方案").click();
+  await dialog.getByText("确认恢复").click();
+  await expect(count).toHaveCount(4);
+  await expect(page.getByText("剪辑方案 3")).toBeVisible();
+});
+
+test("整集方案：命名防重、跨集隔离、删除与撤销", async ({ page }) => {
+  await page.goto("/");
+  const dialog = await openCuts(page);
+  await saveCut(page, "原版");
+  await dialog.getByLabel("方案名称").fill(" 原版 ");
+  await expect(dialog.getByText("保存当前为方案")).toBeDisabled();
+  await dialog.getByText("重命名").click();
+  await dialog.getByLabel("新的方案名称").fill("对白版");
+  await dialog.getByText("保存名称").click();
+  await page.keyboard.press("Escape");
+  await page.getByTitle("新建一集").click();
+  await expect(page.getByText("剪辑方案 0")).toBeVisible();
+  await page.getByRole("button", { name: "第 1 集", exact: true }).first().click();
+  await openCuts(page);
+  await expect(dialog.getByRole("button", { name: /^对白版/ })).toBeVisible();
+  await dialog.getByTitle("删除方案").click();
+  await dialog.getByText("确认删除方案").click();
+  await expect(dialog).toContainText("本集方案 · 0");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+z");
+  await expect(page.getByText("剪辑方案 1")).toBeVisible();
+});
+
+test("整集方案：补镜记录与版本独立保存，重新指定素材检查旧方案长度", async ({ page }) => {
+  await openEpisode(page);
+  await markHere(page, "补拍雨夜");
+  await openCuts(page);
+  await saveCut(page, "待补拍");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "解决", exact: true }).click();
+  const result = await page.evaluate(async () => {
+    const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    const { requiredSourceLength } = await import("/src/lib/review.ts");
+    const state = store.getState();
+    const shot = state.project.episodes[0].scenes[0].shots[0];
+    const take = shot.picture_takes[1];
+    state.updateTake(shot.id, "picture", take.id, { trim_out_us: 1200000 });
+    state.activateTake(shot.id, "picture", shot.picture_takes[0].id);
+    const current = store.getState().project;
+    return requiredSourceLength(current, take.asset_id);
+  });
+  expect(result).toBe(3000000);
+  const dialog = await openCuts(page);
+  await expect(dialog).toContainText("审片批注变化");
+  await expect(dialog).toContainText("画面 v2 → v1");
+  await expect(dialog).toContainText("0b.webm");
+  await expect(dialog).toContainText("0a.webm");
+  await dialog.getByText("恢复左侧方案").click();
+  await dialog.getByText("确认恢复").click();
+  await expect(page.getByLabel("导演审片")).toContainText("补拍雨夜");
+});
