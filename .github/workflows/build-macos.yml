@@ -42,20 +42,57 @@ jobs:
           path: media-source
           persist-credentials: false
 
+      - name: Cache native FFmpeg executables
+        id: media
+        uses: actions/cache/restore@v4
+        with:
+          path: src-tauri/binaries
+          key: ffmpeg-7.1.6-bfc1195-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-media-macos.sh') }}
+
       - name: Build local-only FFmpeg tools with VideoToolbox
         run: |
           git -C media-source archive --prefix=ffmpeg-7.1.6/ --format=tar.gz HEAD > ffmpeg-7.1.6.tar.gz
-          scripts/build-media-macos.sh media-source src-tauri/binaries
-          echo "$GITHUB_WORKSPACE/media-source" >> "$GITHUB_PATH"
+          if [[ "${{ steps.media.outputs.cache-hit }}" != "true" ]]; then
+            scripts/build-media-macos.sh media-source src-tauri/binaries
+          fi
+          target="$(rustc -vV | awk '/^host:/ {print $2}')"
+          mkdir -p "$RUNNER_TEMP/vedia-media"
+          for tool in ffmpeg ffprobe; do
+            ln -s "$GITHUB_WORKSPACE/src-tauri/binaries/$tool-$target" "$RUNNER_TEMP/vedia-media/$tool"
+            "$RUNNER_TEMP/vedia-media/$tool" -version
+          done
+          echo "$RUNNER_TEMP/vedia-media" >> "$GITHUB_PATH"
+
+      - name: Save compiled media tools
+        if: steps.media.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: src-tauri/binaries
+          key: ${{ steps.media.outputs.cache-primary-key }}
 
       - name: Typecheck & build frontend
         run: npm run build
 
-      - name: Run Rust unit tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Run Rust and VideoToolbox tests
+        shell: bash
+        run: |
+          # Serialize media tests on the shared VideoToolbox encoder.
+          set -o pipefail
+          log="$RUNNER_TEMP/vedia-rust.log"
+          if ! cargo test --locked --manifest-path src-tauri/Cargo.toml -- --test-threads=1 2>&1 | tee "$log"; then
+            python3 scripts/report-build-error.py "$log"
+            exit 1
+          fi
 
       - name: Build Tauri macOS bundle (.dmg & .app)
-        run: npx tauri build --bundles dmg,app
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/vedia-bundle.log"
+          if ! npx tauri build --bundles dmg,app 2>&1 | tee "$log"; then
+            python3 scripts/report-build-error.py "$log"
+            exit 1
+          fi
 
       - name: Verify macOS bundle
         run: |
