@@ -1,10 +1,13 @@
 use crate::error::VediaError;
 use crate::model::{Asset, AssetKind, Project};
-use crate::timeutil::{ffmpeg_rate, new_id, srt_timestamp, us_to_ffmpeg, us_to_millis};
+use crate::timeutil::{ffmpeg_rate, new_id, parse_fps, us_to_ffmpeg, us_to_millis};
 use serde::Serialize;
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolchainStatus {
@@ -42,22 +45,19 @@ pub fn resolve_binary(name: &str) -> Option<PathBuf> {
             }
         }
     }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
     for prefix in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
         let p = PathBuf::from(prefix).join(name);
         if p.is_file() {
             return Some(p);
         }
-    }
-    // Check via PATH
-    if Command::new(name)
-        .arg("-version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok()
-    {
-        return Some(PathBuf::from(name));
     }
     None
 }
@@ -128,11 +128,11 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
     let mut duration_us: i64 = if kind == AssetKind::Image {
         3_000_000
     } else {
-        4_000_000
+        0
     };
     let mut width: Option<u32> = None;
     let mut height: Option<u32> = None;
-    let mut has_audio = kind == AssetKind::Audio;
+    let mut has_audio = false;
 
     if let Some(ffprobe) = resolve_binary("ffprobe") {
         let output = Command::new(&ffprobe)
@@ -187,6 +187,17 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
         }
     }
 
+    let valid_stream = match kind {
+        AssetKind::Audio => has_audio,
+        _ => width.is_some() && height.is_some(),
+    };
+    if !valid_stream || duration_us < 100_000 {
+        return Err(VediaError::new(
+            "invalid_media",
+            format!("无法读取 {file_name}，请检查文件格式、时长（至少 0.1 秒）和 ffprobe。"),
+        ));
+    }
+
     // Generate lightweight thumbnail for videos & images
     let mut thumbnail_path: Option<String> = None;
     if kind == AssetKind::Image {
@@ -215,6 +226,8 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
                     "scale=360:-2",
                     "-q:v",
                     "5",
+                    "-update",
+                    "1",
                 ])
                 .arg(&thumb_file)
                 .stdin(Stdio::null())
@@ -222,6 +235,18 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
             if status.is_ok_and(|s| s.success()) && thumb_file.is_file() {
                 thumbnail_path = Some(thumb_file.to_string_lossy().into_owned());
             }
+        }
+    } else if let Some(ffmpeg) = resolve_binary("ffmpeg") {
+        // Store a bounded waveform thumbnail, never decode whole tracks in the webview.
+        let _ = fs::create_dir_all(thumb_cache_dir);
+        let wave = thumb_cache_dir.join(format!("{asset_id}.png"));
+        let status = Command::new(ffmpeg)
+            .args(["-nostdin", "-v", "error", "-i"]).arg(source_path)
+            .args(["-filter_complex", "[0:a:0]aresample=8000,showwavespic=s=1600x64:colors=white:scale=sqrt:split_channels=0[wave]",
+                "-map", "[wave]", "-frames:v", "1", "-update", "1"])
+            .arg(&wave).status();
+        if status.is_ok_and(|s| s.success()) && wave.is_file() {
+            thumbnail_path = Some(wave.to_string_lossy().into_owned());
         }
     }
 
@@ -238,18 +263,69 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
     })
 }
 
+fn require_audio(project: &Project, id: &str, label: &str) -> Result<(), VediaError> {
+    if !project
+        .asset(id)
+        .is_some_and(|a| a.has_audio && Path::new(&a.source_path).is_file())
+    {
+        return Err(VediaError::new(
+            "missing_audio",
+            format!("「{label}」找不到音频，请重新指定素材。"),
+        ));
+    }
+    Ok(())
+}
+
 /// Export active episode directly to H.264 MP4 (+ sidecar SRT subtitles).
 /// Uses Apple VideoToolbox hardware acceleration on macOS when available.
 pub fn export_mp4(project: &Project, output_path: &Path) -> Result<Mp4ExportResult, VediaError> {
+    render_mp4(project, output_path, &AtomicBool::new(false), |_| {})
+}
+
+pub fn render_mp4(
+    project: &Project,
+    output_path: &Path,
+    cancel: &AtomicBool,
+    progress: impl Fn(u8) + Sync,
+) -> Result<Mp4ExportResult, VediaError> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled());
+    }
+    if !output_path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+    {
+        return Err(VediaError::new(
+            "invalid_output",
+            "请选择以 .mp4 结尾的导出文件名。",
+        ));
+    }
     let ffmpeg = resolve_binary("ffmpeg").ok_or_else(|| {
-        VediaError::new(
-            "ffmpeg_missing",
-            "找不到内置或系统 FFmpeg，无法导出 MP4。",
-        )
+        VediaError::new("ffmpeg_missing", "找不到内置或系统 FFmpeg，无法导出 MP4。")
     })?;
     let assembled = project.assemble_active_episode();
     if assembled.is_empty() {
-        return Err(VediaError::new("empty_episode", "当前集没有任何镜头，无法导出。"));
+        return Err(VediaError::new(
+            "empty_episode",
+            "当前集没有任何镜头，无法导出。",
+        ));
+    }
+
+    for shot in &assembled {
+        if shot.picture_take.is_some() && shot.picture_asset.is_none() {
+            return Err(VediaError::new(
+                "missing_file",
+                format!("「{}」画面引用无效", shot.title),
+            ));
+        }
+        if let Some(take) = &shot.voice_take {
+            require_audio(project, &take.asset_id, &shot.title)?;
+        }
+    }
+    if let Some(ep) = project.active_episode() {
+        for bgm in ep.bgm_clips.iter().filter(|b| !b.muted) {
+            require_audio(project, &bgm.asset_id, &bgm.label)?;
+        }
     }
 
     let width = project.settings.width;
@@ -267,14 +343,32 @@ pub fn export_mp4(project: &Project, output_path: &Path) -> Result<Mp4ExportResu
         "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate},format=yuv420p"
     );
 
+    // Round absolute cut positions, never individual durations. Adjacent
+    // clips share the same boundary even at fractional rates (e.g. 30000/1001).
+    let (fps_num, fps_den) = parse_fps(&project.settings.fps);
+    let frame_at = |us: i64| {
+        let denominator = i128::from(fps_den) * 1_000_000;
+        (i128::from(us) * i128::from(fps_num) + denominator / 2) / denominator
+    };
     for (idx, shot) in assembled.iter().enumerate() {
+        let frames =
+            frame_at(shot.timeline_start_us + shot.duration_us) - frame_at(shot.timeline_start_us);
+        if frames < 1 {
+            return Err(VediaError::new(
+                "short_shot",
+                format!("「{}」在当前帧率下不足一帧。", shot.title),
+            ));
+        }
         let v_label = format!("v{idx}");
         if let (Some(take), Some(asset)) = (&shot.picture_take, &shot.picture_asset) {
             let src = Path::new(&asset.source_path);
             if !src.is_file() {
                 return Err(VediaError::new(
                     "missing_file",
-                    format!("镜头「{}」的素材文件不存在：{}", shot.title, asset.source_path),
+                    format!(
+                        "镜头「{}」的素材文件不存在：{}",
+                        shot.title, asset.source_path
+                    ),
                 ));
             }
             let input_idx = inputs.len();
@@ -284,19 +378,16 @@ pub fn export_mp4(project: &Project, output_path: &Path) -> Result<Mp4ExportResu
                     "1".into(),
                     "-framerate".into(),
                     rate.clone(),
-                    "-t".into(),
-                    us_to_ffmpeg(shot.duration_us),
                     "-i".into(),
                     asset.source_path.clone(),
                 ]);
                 filter_parts.push(format!(
-                    "[{input_idx}:v:0]{scale_chain},trim=duration={},setpts=PTS-STARTPTS[{v_label}]",
-                    us_to_ffmpeg(shot.duration_us)
+                    "[{input_idx}:v:0]{scale_chain},trim=end_frame={frames},setpts=PTS-STARTPTS[{v_label}]"
                 ));
             } else {
                 inputs.push(vec!["-i".into(), asset.source_path.clone()]);
                 filter_parts.push(format!(
-                    "[{input_idx}:v:0]trim=start={}:end={},setpts=PTS-STARTPTS,{scale_chain}[{v_label}]",
+                    "[{input_idx}:v:0]trim=start={}:end={},setpts=PTS-STARTPTS,{scale_chain},tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}[{v_label}]",
                     us_to_ffmpeg(take.trim_in_us),
                     us_to_ffmpeg(take.trim_out_us)
                 ));
@@ -314,18 +405,8 @@ pub fn export_mp4(project: &Project, output_path: &Path) -> Result<Mp4ExportResu
                 }
             }
         } else {
-            let input_idx = inputs.len();
-            inputs.push(vec![
-                "-f".into(),
-                "lavfi".into(),
-                "-i".into(),
-                format!(
-                    "color=c=black:s={width}x{height}:r={rate}:d={}",
-                    us_to_ffmpeg(shot.duration_us)
-                ),
-            ]);
             filter_parts.push(format!(
-                "[{input_idx}:v:0]setsar=1,fps={rate},format=yuv420p,setpts=PTS-STARTPTS[{v_label}]"
+                "color=c=black:s={width}x{height}:r={rate},trim=end_frame={frames},setsar=1,format=yuv420p[{v_label}]"
             ));
         }
         v_labels.push(format!("[{v_label}]"));
@@ -340,7 +421,7 @@ pub fn export_mp4(project: &Project, output_path: &Path) -> Result<Mp4ExportResu
                 filter_parts.push(format!(
                     "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
                     us_to_ffmpeg(vtake.trim_in_us),
-                    us_to_ffmpeg(vtake.trim_out_us),
+                    us_to_ffmpeg(vtake.trim_out_us.min(vtake.trim_in_us + shot.duration_us)),
                     vtake.volume
                 ));
                 a_labels.push(format!("[{a_label}]"));
@@ -387,13 +468,18 @@ pub fn export_mp4(project: &Project, output_path: &Path) -> Result<Mp4ExportResu
     } else {
         let count = a_labels.len() + 1;
         filter_parts.push(format!(
-            "{}[abase]amix=inputs={count}:duration=first:dropout_transition=0:normalize=0[aout]",
+            "[abase]{}amix=inputs={count}:duration=first:dropout_transition=0:normalize=0[aout]",
             a_labels.join("")
         ));
     }
 
+    crate::documents::protect_sources(project, output_path)?;
+    let stage = output_path.with_file_name(format!(".vedia-{}.mp4", new_id()));
     let (encoder, _) = pick_best_h264_encoder(&ffmpeg);
     let mut args = vec![
+        "-progress".into(),
+        "pipe:1".into(),
+        "-nostats".into(),
         "-nostdin".into(),
         "-hide_banner".into(),
         "-loglevel".into(),
@@ -416,6 +502,8 @@ pub fn export_mp4(project: &Project, output_path: &Path) -> Result<Mp4ExportResu
         args.extend([
             "-c:v".into(),
             "h264_videotoolbox".into(),
+            "-allow_sw".into(),
+            "1".into(),
             "-b:v".into(),
             "8M".into(),
             "-pix_fmt".into(),
@@ -445,56 +533,108 @@ pub fn export_mp4(project: &Project, output_path: &Path) -> Result<Mp4ExportResu
         "2".into(),
         "-movflags".into(),
         "+faststart".into(),
-        output_path.to_string_lossy().into_owned(),
+        stage.to_string_lossy().into_owned(),
     ]);
 
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent).map_err(|e| VediaError::io("创建导出目录", e))?;
     }
 
-    let out = Command::new(&ffmpeg)
-        .args(&args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| VediaError::io("启动 FFmpeg 导出", e))?;
-
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(VediaError::new(
-            "export_failed",
-            format!("FFmpeg 导出失败：{}", stderr.trim()),
-        ));
+    let result = run_encoder(&ffmpeg, &args, total_duration_us, cancel, &progress);
+    if let Err(error) = result {
+        let _ = fs::remove_file(&stage);
+        return Err(error);
+    }
+    if cancel.load(Ordering::Acquire) {
+        let _ = fs::remove_file(&stage);
+        return Err(cancelled());
     }
 
-    // Also emit sidecar .srt subtitle file if any shot has dialogue
-    let mut srt_content = String::new();
-    let mut cue_idx = 1usize;
-    for shot in &assembled {
-        if shot.subtitle_enabled && !shot.dialogue_text.trim().is_empty() {
-            if cue_idx > 1 {
-                srt_content.push('\n');
-            }
-            srt_content.push_str(&format!(
-                "{cue_idx}\n{} --> {}\n{}\n",
-                srt_timestamp(shot.timeline_start_us),
-                srt_timestamp(shot.timeline_start_us + shot.duration_us),
-                shot.dialogue_text.trim()
-            ));
-            cue_idx += 1;
-        }
+    if let Err(err) = fs::rename(&stage, output_path) {
+        let _ = fs::remove_file(&stage);
+        return Err(VediaError::io("保存导出视频", err));
     }
-    let srt_path = if !srt_content.is_empty() {
-        let p = output_path.with_extension("srt");
-        let _ = fs::write(&p, srt_content);
-        Some(p.to_string_lossy().into_owned())
-    } else {
-        None
-    };
 
+    let srt_path = crate::documents::sidecar(output_path, &assembled)?;
+    progress(100);
     Ok(Mp4ExportResult {
         output_path: output_path.to_string_lossy().into_owned(),
         srt_path,
         encoder_used: encoder,
         duration_us: total_duration_us,
     })
+}
+
+fn cancelled() -> VediaError {
+    VediaError::new("cancelled", "已取消导出，原文件未更改。")
+}
+
+// Read both pipes concurrently. Checking the flag on a timer also supports
+// cancellation during slow input probing, before FFmpeg emits any progress.
+fn run_encoder(
+    ffmpeg: &Path,
+    args: &[String],
+    duration: i64,
+    cancel: &AtomicBool,
+    progress: &(impl Fn(u8) + Sync),
+) -> Result<(), VediaError> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled());
+    }
+    let mut child = Command::new(ffmpeg)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| VediaError::io("启动 FFmpeg 导出", e))?;
+    let stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let mut errors = Vec::new();
+    let result = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut last = 0;
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(t) = line
+                    .strip_prefix("out_time_us=")
+                    .and_then(|s| s.parse::<i64>().ok())
+                {
+                    let percent = (t.saturating_mul(100) / duration.max(1)).clamp(0, 99) as u8;
+                    if percent > last {
+                        progress(percent);
+                        last = percent;
+                    }
+                }
+            }
+        });
+        scope.spawn(|| {
+            let _ = stderr.read_to_end(&mut errors);
+        });
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(cancelled());
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) => std::thread::sleep(Duration::from_millis(80)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(VediaError::io("等待 FFmpeg", e));
+                }
+            }
+        }
+    })?;
+    if !result.success() {
+        return Err(VediaError::new(
+            "export_failed",
+            format!(
+                "FFmpeg 导出失败：{}",
+                String::from_utf8_lossy(&errors).trim()
+            ),
+        ));
+    }
+    Ok(())
 }

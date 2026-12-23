@@ -6,6 +6,7 @@ import type {
   BgmClip,
   Episode,
   Project,
+  ReviewMark,
   Scene,
   Shot,
   Take,
@@ -93,6 +94,14 @@ function createInitialProject(): Project {
   };
 }
 
+export function blankProject(): Project {
+  const project = createInitialProject();
+  const scene = project.episodes[0].scenes[0];
+  scene.title = "第 1 场";
+  scene.shots = [{ ...scene.shots[0], picture_description: "", dialogue_text: "" }];
+  return project;
+}
+
 export function assembleEpisode(project: Project): AssembledShot[] {
   const ep =
     project.episodes.find((e) => e.id === project.active_episode_id) ?? project.episodes[0];
@@ -103,12 +112,10 @@ export function assembleEpisode(project: Project): AssembledShot[] {
 
   for (const scene of ep.scenes) {
     for (const shot of scene.shots) {
-      const picTake =
-        shot.picture_takes.find((t) => t.id === shot.active_picture_id) ?? null;
-      const picAsset = picTake ? assetMap.get(picTake.asset_id) ?? null : null;
-      const voiceTake =
-        shot.voice_takes.find((t) => t.id === shot.active_voice_id) ?? null;
-      const voiceAsset = voiceTake ? assetMap.get(voiceTake.asset_id) ?? null : null;
+      const picTake = shot.picture_takes.find((t) => t.id === shot.active_picture_id) ?? null;
+      const picAsset = picTake ? (assetMap.get(picTake.asset_id) ?? null) : null;
+      const voiceTake = shot.voice_takes.find((t) => t.id === shot.active_voice_id) ?? null;
+      const voiceAsset = voiceTake ? (assetMap.get(voiceTake.asset_id) ?? null) : null;
 
       const picDur = picTake ? Math.max(100_000, picTake.trim_out_us - picTake.trim_in_us) : null;
       const voiceDur = voiceTake
@@ -118,6 +125,7 @@ export function assembleEpisode(project: Project): AssembledShot[] {
 
       out.push({
         shot_id: shot.id,
+        review_marks: shot.review_marks ?? [],
         scene_id: scene.id,
         scene_number: scene.number,
         shot_number: shot.number,
@@ -145,10 +153,12 @@ interface WorkbenchState {
   isPlaying: boolean;
   /** Killer feature: when switching takes, auto-play prev 1s -> current -> next 1s */
   contextLoopEnabled: boolean;
-  contextLoopTrigger: number;
+  loopRange: { startUs: number; endUs: number; reviewId?: string } | null;
   toolchain: ToolchainStatus | null;
   toast: { type: "info" | "success" | "error"; text: string } | null;
   busyLabel: string | null;
+  editGroup: { key: string; time: number } | null;
+  finishEditing: () => void;
   undoStack: Project[];
   redoStack: Project[];
 
@@ -159,6 +169,7 @@ interface WorkbenchState {
   setPlayheadUs: (us: number) => void;
   setIsPlaying: (playing: boolean) => void;
   toggleContextLoop: () => void;
+  loopReview: (id: string, time: number) => void;
   selectShot: (shotId: string, jumpPlayhead?: boolean) => void;
 
   loadProject: (project: Project, path: string | null) => void;
@@ -170,13 +181,22 @@ interface WorkbenchState {
 
   addEpisode: () => void;
   selectEpisode: (episodeId: string) => void;
+  renameSection: (id: string, title: string) => void;
+  duplicateShot: (id: string) => void;
   addScene: () => void;
   addShot: (sceneId: string) => void;
   deleteShot: (shotId: string) => void;
   moveShot: (shotId: string, direction: -1 | 1) => void;
+  putReview: (shotId: string, mark: ReviewMark) => void;
+  deleteReview: (shotId: string, id: string) => void;
   updateShotText: (
     shotId: string,
-    patch: { title?: string; picture_description?: string; dialogue_text?: string; subtitle_enabled?: boolean }
+    patch: {
+      title?: string;
+      picture_description?: string;
+      dialogue_text?: string;
+      subtitle_enabled?: boolean;
+    },
   ) => void;
   replaceEpisodeScenes: (scenes: Scene[]) => void;
 
@@ -186,12 +206,20 @@ interface WorkbenchState {
     shotId: string,
     slot: "picture" | "voice",
     takeId: string,
-    patch: Partial<Pick<Take, "trim_in_us" | "trim_out_us" | "volume" | "rating" | "note" | "label">>
+    patch: Partial<
+      Pick<Take, "trim_in_us" | "trim_out_us" | "volume" | "rating" | "note" | "label">
+    >,
   ) => void;
   deleteTake: (shotId: string, slot: "picture" | "voice", takeId: string) => void;
 
+  relinkAsset: (id: string, replacement: Asset) => void;
   addBgmAssets: (assets: Asset[]) => void;
-  updateBgm: (bgmId: string, patch: Partial<Pick<BgmClip, "volume" | "muted" | "timeline_start_us">>) => void;
+  updateBgm: (
+    bgmId: string,
+    patch: Partial<
+      Pick<BgmClip, "volume" | "muted" | "timeline_start_us" | "trim_in_us" | "trim_out_us">
+    >,
+  ) => void;
   deleteBgm: (bgmId: string) => void;
 }
 
@@ -200,14 +228,22 @@ const initialShotId = initialProject.episodes[0]?.scenes[0]?.shots[0]?.id ?? nul
 
 function mutateProject(
   state: WorkbenchState,
-  mutator: (draft: Project) => void
+  mutator: (draft: Project) => void,
+  editKey?: string,
 ): Partial<WorkbenchState> {
   const clone: Project = JSON.parse(JSON.stringify(state.project));
   mutator(clone);
   clone.updated_at = new Date().toISOString();
-  const undoStack = [...state.undoStack.slice(-39), state.project];
+  // One slider gesture or a burst of typing occupies one history slot.
+  const time = performance.now();
+  const continued =
+    editKey && state.editGroup?.key === editKey && time - state.editGroup.time < 1500;
+  const undoStack = continued ? state.undoStack : [...state.undoStack.slice(-39), state.project];
   return {
     project: clone,
+    ...(state.loopRange?.reviewId ? { isPlaying: false } : {}),
+    editGroup: editKey ? { key: editKey, time } : null,
+    loopRange: null,
     undoStack,
     redoStack: [],
   };
@@ -224,17 +260,34 @@ function findShot(project: Project, shotId: string): Shot | null {
 }
 
 function getActiveEp(project: Project): Episode | null {
-  return project.episodes.find((e) => e.id === project.active_episode_id) ?? project.episodes[0] ?? null;
+  return (
+    project.episodes.find((e) => e.id === project.active_episode_id) ?? project.episodes[0] ?? null
+  );
+}
+
+function restoreSelection(project: Project, selected: string | null) {
+  const shots = assembleEpisode(project);
+  const shot = shots.find((s) => s.shot_id === selected) ?? shots[0];
+  return {
+    project,
+    editGroup: null,
+    selectedShotId: shot?.shot_id ?? null,
+    playheadUs: shot?.timeline_start_us ?? 0,
+    isPlaying: false,
+    loopRange: null,
+  };
 }
 
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   project: initialProject,
+  editGroup: null,
+  finishEditing: () => set((s) => (s.editGroup ? { editGroup: null } : s)),
   projectPath: null,
   selectedShotId: initialShotId,
   playheadUs: 0,
   isPlaying: false,
   contextLoopEnabled: true,
-  contextLoopTrigger: 0,
+  loopRange: null,
   toolchain: null,
   toast: null,
   busyLabel: null,
@@ -246,29 +299,34 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   clearToast: () => set({ toast: null }),
   setBusy: (busyLabel) => set({ busyLabel }),
   setPlayheadUs: (playheadUs) => set({ playheadUs: Math.max(0, playheadUs) }),
-  setIsPlaying: (isPlaying) => set({ isPlaying }),
-  toggleContextLoop: () => set((s) => ({ contextLoopEnabled: !s.contextLoopEnabled })),
+  setIsPlaying: (isPlaying) => set({ isPlaying, loopRange: null }),
+  loopReview: (reviewId, time) =>
+    set((state) => {
+      const total = assembleEpisode(state.project).reduce((sum, s) => sum + s.duration_us, 0);
+      const startUs = Math.max(0, time - 1e6);
+      const endUs = Math.min(total, time + 1e6);
+      return { isPlaying: true, playheadUs: startUs, loopRange: { startUs, endUs, reviewId } };
+    }),
+  toggleContextLoop: () =>
+    set((s) => ({
+      contextLoopEnabled: !s.contextLoopEnabled,
+      loopRange: s.loopRange?.reviewId ? s.loopRange : null,
+    })),
 
   selectShot: (shotId, jumpPlayhead = true) => {
     const assembled = assembleEpisode(get().project);
     const target = assembled.find((s) => s.shot_id === shotId);
     set({
+      loopRange: null,
       selectedShotId: shotId,
       ...(jumpPlayhead && target ? { playheadUs: target.timeline_start_us } : {}),
     });
   },
 
   loadProject: (project, path) => {
-    const firstShot =
-      project.episodes.find((e) => e.id === project.active_episode_id)?.scenes[0]?.shots[0]?.id ??
-      project.episodes[0]?.scenes[0]?.shots[0]?.id ??
-      null;
     set({
-      project,
+      ...restoreSelection(project, null),
       projectPath: path,
-      selectedShotId: firstShot,
-      playheadUs: 0,
-      isPlaying: false,
       undoStack: [],
       redoStack: [],
     });
@@ -278,23 +336,27 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   updateProjectMeta: (patch) =>
     set((state) =>
-      mutateProject(state, (p) => {
-        if (patch.name !== undefined) p.name = patch.name;
-        if (patch.fps !== undefined) p.settings.fps = patch.fps;
-        if (patch.aspect !== undefined) {
-          p.settings.aspect = patch.aspect;
-          if (patch.aspect === "16:9") {
-            p.settings.width = 1920;
-            p.settings.height = 1080;
-          } else if (patch.aspect === "1:1") {
-            p.settings.width = 1080;
-            p.settings.height = 1080;
-          } else {
-            p.settings.width = 1080;
-            p.settings.height = 1920;
+      mutateProject(
+        state,
+        (p) => {
+          if (patch.name !== undefined) p.name = patch.name;
+          if (patch.fps !== undefined) p.settings.fps = patch.fps;
+          if (patch.aspect !== undefined) {
+            p.settings.aspect = patch.aspect;
+            if (patch.aspect === "16:9") {
+              p.settings.width = 1920;
+              p.settings.height = 1080;
+            } else if (patch.aspect === "1:1") {
+              p.settings.width = 1080;
+              p.settings.height = 1080;
+            } else {
+              p.settings.width = 1080;
+              p.settings.height = 1920;
+            }
           }
-        }
-      })
+        },
+        patch.name !== undefined ? "name" : undefined,
+      ),
     ),
 
   undo: () =>
@@ -302,7 +364,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (state.undoStack.length === 0) return state;
       const previous = state.undoStack[state.undoStack.length - 1];
       return {
-        project: previous,
+        ...restoreSelection(previous, state.selectedShotId),
         undoStack: state.undoStack.slice(0, -1),
         redoStack: [...state.redoStack.slice(-39), state.project],
       };
@@ -313,7 +375,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (state.redoStack.length === 0) return state;
       const next = state.redoStack[state.redoStack.length - 1];
       return {
-        project: next,
+        ...restoreSelection(next, state.selectedShotId),
         redoStack: state.redoStack.slice(0, -1),
         undoStack: [...state.undoStack.slice(-39), state.project],
       };
@@ -355,20 +417,64 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         });
         p.active_episode_id = epId;
       });
-      return { ...next, selectedShotId: shotId, playheadUs: 0 };
+      return { ...next, ...restoreSelection(next.project!, shotId) };
     }),
 
   selectEpisode: (episodeId) =>
     set((state) => {
+      if (state.project.active_episode_id === episodeId) return state;
       const ep = state.project.episodes.find((e) => e.id === episodeId);
       if (!ep) return state;
-      const firstShot = ep.scenes[0]?.shots[0]?.id ?? null;
+      const firstShot = ep.scenes.flatMap((sc) => sc.shots)[0]?.id ?? null;
       return {
+        editGroup: null,
         project: { ...state.project, active_episode_id: episodeId },
         selectedShotId: firstShot,
         playheadUs: 0,
         isPlaying: false,
+        loopRange: null,
       };
+    }),
+
+  renameSection: (id, title) =>
+    set((state) => {
+      const ep = getActiveEp(state.project);
+      const section = ep?.id === id ? ep : ep?.scenes.find((sc) => sc.id === id);
+      const name = title.trim();
+      if (!section || !name || name === section.title) return state;
+      return mutateProject(state, (p) => {
+        const active = getActiveEp(p)!;
+        const target = active.id === id ? active : active.scenes.find((sc) => sc.id === id)!;
+        target.title = name;
+      });
+    }),
+
+  duplicateShot: (id) =>
+    set((state) => {
+      const source = findShot(state.project, id);
+      if (!source) return state;
+      const copyId = uid();
+      const next = mutateProject(state, (p) => {
+        const sc = getActiveEp(p)?.scenes.find((s) => s.shots.some((shot) => shot.id === id));
+        if (!sc) return;
+        const idx = sc.shots.findIndex((shot) => shot.id === id);
+        const copy = structuredClone(source);
+        copy.id = copyId;
+        // A duplicate is a new shot, not a second assignment to fix the same issue.
+        copy.review_marks = [];
+        copy.title += " · 副本";
+        for (const take of [...copy.picture_takes, ...copy.voice_takes]) {
+          const key = uid();
+          if (take.id === copy.active_picture_id) copy.active_picture_id = key;
+          if (take.id === copy.active_voice_id) copy.active_voice_id = key;
+          take.id = key;
+        }
+        sc.shots.splice(idx + 1, 0, copy);
+        sc.shots.forEach((shot, i) => {
+          shot.number = i + 1;
+        });
+      });
+      return { ...next, ...restoreSelection(next.project!, copyId) };
     }),
 
   addScene: () =>
@@ -399,7 +505,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           ],
         });
       });
-      return { ...next, selectedShotId: shotId };
+      return { ...next, ...restoreSelection(next.project!, shotId) };
     }),
 
   addShot: (sceneId) =>
@@ -424,7 +530,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           fallback_duration_us: 3_000_000,
         });
       });
-      return { ...next, selectedShotId: shotId };
+      return { ...next, ...restoreSelection(next.project!, shotId) };
     }),
 
   deleteShot: (shotId) =>
@@ -440,16 +546,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }
       });
       const proj = next.project ?? state.project;
-      const fallback = getActiveEp(proj)?.scenes.flatMap((s) => s.shots)[0]?.id ?? null;
+      const idx = assembleEpisode(state.project).findIndex((s) => s.shot_id === shotId);
+      const remaining = assembleEpisode(proj);
+      const fallback = remaining[Math.min(idx, remaining.length - 1)]?.shot_id ?? null;
       return {
         ...next,
-        selectedShotId: state.selectedShotId === shotId ? fallback : state.selectedShotId,
+        ...restoreSelection(
+          proj,
+          state.selectedShotId === shotId ? fallback : state.selectedShotId,
+        ),
       };
     }),
 
   moveShot: (shotId, direction) =>
-    set((state) =>
-      mutateProject(state, (p) => {
+    set((state) => {
+      const next = mutateProject(state, (p) => {
         const ep = getActiveEp(p);
         if (!ep) return;
         for (const sc of ep.scenes) {
@@ -464,20 +575,45 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           });
           return;
         }
-      })
-    ),
+      });
+      return { ...next, ...restoreSelection(next.project!, shotId) };
+    }),
 
-  updateShotText: (shotId, patch) =>
+  putReview: (shotId, mark) =>
     set((state) =>
       mutateProject(state, (p) => {
         const shot = findShot(p, shotId);
         if (!shot) return;
-        if (patch.title !== undefined) shot.title = patch.title;
-        if (patch.picture_description !== undefined)
-          shot.picture_description = patch.picture_description;
-        if (patch.dialogue_text !== undefined) shot.dialogue_text = patch.dialogue_text;
-        if (patch.subtitle_enabled !== undefined) shot.subtitle_enabled = patch.subtitle_enabled;
-      })
+        const marks = (shot.review_marks ??= []);
+        const index = marks.findIndex((m) => m.id === mark.id);
+        if (index < 0) marks.push(mark);
+        else marks[index] = mark;
+      }),
+    ),
+
+  deleteReview: (shotId, id) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        const shot = findShot(p, shotId);
+        if (shot) shot.review_marks = shot.review_marks?.filter((m) => m.id !== id);
+      }),
+    ),
+
+  updateShotText: (shotId, patch) =>
+    set((state) =>
+      mutateProject(
+        state,
+        (p) => {
+          const shot = findShot(p, shotId);
+          if (!shot) return;
+          if (patch.title !== undefined) shot.title = patch.title;
+          if (patch.picture_description !== undefined)
+            shot.picture_description = patch.picture_description;
+          if (patch.dialogue_text !== undefined) shot.dialogue_text = patch.dialogue_text;
+          if (patch.subtitle_enabled !== undefined) shot.subtitle_enabled = patch.subtitle_enabled;
+        },
+        patch.subtitle_enabled === undefined ? shotId + Object.keys(patch).join() : undefined,
+      ),
     ),
 
   replaceEpisodeScenes: (scenes) =>
@@ -488,7 +624,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ep.scenes = scenes;
       });
       const firstShot = scenes[0]?.shots[0]?.id ?? null;
-      return { ...next, selectedShotId: firstShot, playheadUs: 0 };
+      return { ...next, ...restoreSelection(next.project!, firstShot) };
     }),
 
   attachAssetsToShot: (shotId, slot, assets) =>
@@ -504,9 +640,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           const take: Take = {
             id: uid(),
             asset_id: asset.id,
-            label: `v${list.length + 1}`,
+            label: `v${1 + list.reduce((max, t) => Math.max(max, Number(t.label.slice(1)) || 0), 0)}`,
             trim_in_us: 0,
-            trim_out_us: Math.max(500_000, asset.duration_us),
+            trim_out_us: asset.duration_us,
             volume: 1.0,
             rating: "normal",
             note: "",
@@ -519,38 +655,60 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             shot.active_voice_id = take.id;
           }
         }
-      })
+      }),
     ),
 
   activateTake: (shotId, slot, takeId) =>
     set((state) => {
-      const next = mutateProject(state, (p) => {
-        const shot = findShot(p, shotId);
-        if (!shot) return;
-        if (slot === "picture") {
-          shot.active_picture_id = takeId;
-        } else {
-          shot.active_voice_id = takeId;
-        }
-      });
+      const current = findShot(state.project, shotId);
+      if (!current) return state;
+      const same =
+        (slot === "picture" ? current.active_picture_id : current.active_voice_id) === takeId;
+      const next = same
+        ? { project: state.project }
+        : mutateProject(state, (p) => {
+            const shot = findShot(p, shotId);
+            if (!shot) return;
+            if (slot === "picture") {
+              shot.active_picture_id = takeId;
+            } else {
+              shot.active_voice_id = takeId;
+            }
+          });
+      const shots = assembleEpisode(next.project!);
+      const index = shots.findIndex((s) => s.shot_id === shotId);
+      const shot = shots[index];
+      if (!shot) return state;
+      const startUs = shot.timeline_start_us - Math.min(1e6, shots[index - 1]?.duration_us ?? 0);
+      const endUs =
+        shot.timeline_start_us +
+        shot.duration_us +
+        Math.min(1e6, shots[index + 1]?.duration_us ?? 0);
       return {
         ...next,
-        contextLoopTrigger: state.contextLoopEnabled
-          ? state.contextLoopTrigger + 1
-          : state.contextLoopTrigger,
+        selectedShotId: shotId,
+        playheadUs: state.contextLoopEnabled ? startUs : shot.timeline_start_us,
+        isPlaying: state.contextLoopEnabled,
+        loopRange: state.contextLoopEnabled ? { startUs, endUs } : null,
       };
     }),
 
   updateTake: (shotId, slot, takeId, patch) =>
     set((state) =>
-      mutateProject(state, (p) => {
-        const shot = findShot(p, shotId);
-        if (!shot) return;
-        const list = slot === "picture" ? shot.picture_takes : shot.voice_takes;
-        const take = list.find((t) => t.id === takeId);
-        if (!take) return;
-        Object.assign(take, patch);
-      })
+      mutateProject(
+        state,
+        (p) => {
+          const shot = findShot(p, shotId);
+          if (!shot) return;
+          const list = slot === "picture" ? shot.picture_takes : shot.voice_takes;
+          const take = list.find((t) => t.id === takeId);
+          if (!take) return;
+          Object.assign(take, patch);
+        },
+        patch.volume !== undefined || patch.note !== undefined || patch.label !== undefined
+          ? takeId + Object.keys(patch).join()
+          : undefined,
+      ),
     ),
 
   deleteTake: (shotId, slot, takeId) =>
@@ -569,7 +727,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             shot.active_voice_id = shot.voice_takes[0]?.id ?? null;
           }
         }
-      })
+      }),
+    ),
+
+  relinkAsset: (id, replacement) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        const index = p.assets.findIndex((a) => a.id === id);
+        if (index >= 0) p.assets[index] = { ...replacement, id };
+      }),
     ),
 
   addBgmAssets: (assets) =>
@@ -587,22 +753,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             label: asset.file_name,
             timeline_start_us: 0,
             trim_in_us: 0,
-            trim_out_us: Math.max(1_000_000, asset.duration_us),
+            trim_out_us: asset.duration_us,
             volume: 0.25,
             muted: false,
           });
         }
-      })
+      }),
     ),
 
   updateBgm: (bgmId, patch) =>
     set((state) =>
-      mutateProject(state, (p) => {
-        const ep = getActiveEp(p);
-        const bgm = ep?.bgm_clips.find((b) => b.id === bgmId);
-        if (!bgm) return;
-        Object.assign(bgm, patch);
-      })
+      mutateProject(
+        state,
+        (p) => {
+          const ep = getActiveEp(p);
+          const bgm = ep?.bgm_clips.find((b) => b.id === bgmId);
+          if (!bgm) return;
+          Object.assign(bgm, patch);
+        },
+        patch.volume !== undefined ? bgmId + "volume" : undefined,
+      ),
     ),
 
   deleteBgm: (bgmId) =>
@@ -611,6 +781,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const ep = getActiveEp(p);
         if (!ep) return;
         ep.bgm_clips = ep.bgm_clips.filter((b) => b.id !== bgmId);
-      })
+      }),
     ),
 }));

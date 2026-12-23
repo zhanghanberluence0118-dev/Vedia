@@ -1,3 +1,6 @@
+import { useDirectorReview, ReviewPanel, ReviewEditor } from "./components/DirectorReview";
+import { useShotDrop } from "./lib/drop";
+import { frameUs } from "./lib/time";
 import { Loader2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ImportScriptModal } from "./components/ImportScriptModal";
@@ -10,10 +13,13 @@ import { getToolchainStatus } from "./lib/api";
 import { assembleEpisode, useWorkbenchStore } from "./store/useWorkbenchStore";
 
 export default function App() {
+  const review = useDirectorReview();
+  const addReview = review.add;
   const [importOpen, setImportOpen] = useState(false);
 
   const toast = useWorkbenchStore((s) => s.toast);
   const busyLabel = useWorkbenchStore((s) => s.busyLabel);
+  useShotDrop(!importOpen && !busyLabel);
   const clearToast = useWorkbenchStore((s) => s.clearToast);
   const setToolchain = useWorkbenchStore((s) => s.setToolchain);
 
@@ -33,6 +39,7 @@ export default function App() {
   // Global keyboard shortcuts (Space, ArrowLeft/Right, 1-9 take switch, Cmd+Z)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (importOpen || e.isComposing || document.querySelector("dialog[open]")) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -53,9 +60,61 @@ export default function App() {
         return;
       }
 
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.code === "KeyN") {
+        e.preventDefault();
+        if (!e.repeat) addReview();
+        return;
+      }
       if (e.code === "Space") {
+        if (e.repeat) return;
+        const total = assembleEpisode(state.project).reduce((n, s) => n + s.duration_us, 0);
+        if (!state.isPlaying && state.playheadUs >= total) state.setPlayheadUs(0);
         e.preventDefault();
         state.setIsPlaying(!state.isPlaying);
+        return;
+      }
+
+      if (["Comma", "Period", "KeyQ", "KeyW", "Home", "End"].includes(e.code)) {
+        e.preventDefault();
+        const shots = assembleEpisode(state.project);
+        const total = shots.reduce((n, s) => n + s.duration_us, 0);
+        const frame = frameUs(state.project.settings.fps);
+        const t = state.playheadUs;
+        const shot = shots.find((s) => t < s.timeline_start_us + s.duration_us);
+        state.setIsPlaying(false);
+        if (e.code === "KeyQ" || e.code === "KeyW") {
+          if (!shot?.picture_take || e.repeat) return;
+          const take = shot.picture_take;
+          const offset = t - shot.timeline_start_us;
+          const left = e.code === "KeyQ";
+          const end = Math.min(shot.duration_us, offset + Math.round(frame));
+          if ((left ? shot.duration_us - offset : end) < 100000) {
+            state.showToast("info", "请至少保留 0.1 秒画面");
+            return;
+          }
+          state.updateTake(
+            shot.shot_id,
+            "picture",
+            take.id,
+            left
+              ? { trim_in_us: take.trim_in_us + offset }
+              : { trim_out_us: take.trim_in_us + end },
+          );
+          state.selectShot(shot.shot_id, left);
+        } else {
+          const step = (e.shiftKey ? 10 : 1) * (e.code === "Comma" ? -1 : 1);
+          const us =
+            e.code === "Home"
+              ? 0
+              : e.code === "End"
+                ? total
+                : Math.min(total, Math.max(0, Math.round(t + frame * step)));
+          const next =
+            shots.find((s) => us < s.timeline_start_us + s.duration_us) ?? shots[shots.length - 1];
+          if (next) state.selectShot(next.shot_id, false);
+          state.setPlayheadUs(us);
+        }
         return;
       }
 
@@ -90,22 +149,30 @@ export default function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [importOpen, addReview]);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-surface-950 text-slate-100 overflow-hidden">
-      <TopBar onOpenImportModal={() => setImportOpen(true)} />
+    <div
+      onBlurCapture={useWorkbenchStore.getState().finishEditing}
+      onPointerUpCapture={useWorkbenchStore.getState().finishEditing}
+      className="h-screen w-screen flex flex-col bg-surface-950 text-slate-100 overflow-hidden"
+    >
+      <TopBar
+        inspect={(item) => review.jump(item, true)}
+        onOpenImportModal={() => setImportOpen(true)}
+      />
 
       {/* Main 3-column director workbench + bottom rough timeline */}
       <div className="flex-1 flex min-h-0">
         <ScriptSidebar />
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
           <PreviewStage />
-          <RoughTimeline />
         </div>
-        <VersionPool />
+        {review.open ? <ReviewPanel review={review} /> : <VersionPool />}
       </div>
 
+      <RoughTimeline review={review} />
+      {review.editing && <ReviewEditor item={review.editing} review={review} />}
       <ImportScriptModal open={importOpen} onClose={() => setImportOpen(false)} />
 
       {/* Busy overlay */}
@@ -123,8 +190,8 @@ export default function App() {
             toast.type === "error"
               ? "bg-rose-950/95 border-rose-500/50 text-rose-100"
               : toast.type === "success"
-              ? "bg-emerald-950/95 border-emerald-500/50 text-emerald-100"
-              : "bg-surface-800/95 border-surface-600 text-slate-100"
+                ? "bg-emerald-950/95 border-emerald-500/50 text-emerald-100"
+                : "bg-surface-800/95 border-surface-600 text-slate-100"
           }`}
         >
           <span className="flex-1 leading-relaxed">{toast.text}</span>

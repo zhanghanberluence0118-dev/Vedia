@@ -3,8 +3,8 @@ export function formatTimecode(us: number): string {
   const totalMs = Math.floor(safe / 1000);
   const mins = Math.floor(totalMs / 60000);
   const secs = Math.floor((totalMs % 60000) / 1000);
-  const tenths = Math.floor((totalMs % 1000) / 100);
-  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
+  const millis = String(totalMs % 1000).padStart(3, "0");
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${millis}`;
 }
 
 export function formatSec(us: number): string {
@@ -16,4 +16,9 @@ export function uid(): string {
     return crypto.randomUUID();
   }
   return `id-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function frameUs(fps: string) {
+  const [n, d = 1] = fps.split("/").map(Number);
+  return n > 0 && d > 0 ? (1e6 * d) / n : 40000;
 }

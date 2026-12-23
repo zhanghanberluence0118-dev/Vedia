@@ -1,262 +1,419 @@
-import { Music, Plus, Trash2, Volume2, VolumeX } from "lucide-react";
-import { useMemo } from "react";
+import { MusicTiming } from "./MusicTiming";
+import type { ReviewControls } from "./DirectorReview";
+import { Flag, BookmarkPlus, Plus, Trash2, Volume2, VolumeX } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { pickAndProbeMedia, toPlayableUrl } from "../lib/api";
-import { formatSec } from "../lib/time";
+import { formatSec, frameUs } from "../lib/time";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
+import type { Asset, AssembledShot } from "../types/vedia";
 
-const PX_PER_SEC = 56;
+type Edge = "trim_in_us" | "trim_out_us";
+type Drag = { shot: AssembledShot; edge: Edge; origin: number; value: number };
 
-export function RoughTimeline() {
+function Wave({
+  asset,
+  start,
+  duration,
+}: {
+  asset?: Asset | null;
+  start: number;
+  duration: number;
+}) {
+  const url = toPlayableUrl(asset?.thumbnail_path);
+  if (!asset || !url || duration <= 0) return null;
+  return (
+    <img
+      alt=""
+      src={url}
+      draggable={false}
+      className="absolute h-full top-0 opacity-40 pointer-events-none max-w-none"
+      style={{
+        left: (-100 * start) / duration + "%",
+        width: (100 * asset.duration_us) / duration + "%",
+      }}
+    />
+  );
+}
+
+// Only this marker subscribes to playback ticks. The tracks stay untouched until an edit.
+function Playhead({
+  zoom,
+  scroll,
+  dragging,
+}: {
+  zoom: number;
+  scroll: RefObject<HTMLDivElement>;
+  dragging: boolean;
+}) {
+  const x = useWorkbenchStore((s) => (s.playheadUs * zoom) / 1e6);
+  const playing = useWorkbenchStore((s) => s.isPlaying);
+  useEffect(() => {
+    const view = scroll.current;
+    if (!view || dragging) return;
+    if (x < view.scrollLeft || x > view.scrollLeft + view.clientWidth - 12)
+      view.scrollLeft = Math.max(0, x - (playing ? 40 : view.clientWidth / 2));
+  }, [x, playing, dragging, scroll]);
+  return (
+    <div
+      style={{ transform: `translateX(${x}px)` }}
+      className="absolute left-0 inset-y-0 w-0.5 bg-rose-400 pointer-events-none z-30"
+    >
+      <div className="w-2 h-2 -ml-[3px] bg-rose-400 rotate-45" />
+    </div>
+  );
+}
+
+export function RoughTimeline({ review }: { review: ReviewControls }) {
+  const pending = review.items.filter((item) => !item.mark.resolved);
   const project = useWorkbenchStore((s) => s.project);
-  const selectedShotId = useWorkbenchStore((s) => s.selectedShotId);
-  const playheadUs = useWorkbenchStore((s) => s.playheadUs);
-  const selectShot = useWorkbenchStore((s) => s.selectShot);
-  const setPlayheadUs = useWorkbenchStore((s) => s.setPlayheadUs);
-  const addBgmAssets = useWorkbenchStore((s) => s.addBgmAssets);
-  const updateBgm = useWorkbenchStore((s) => s.updateBgm);
-  const deleteBgm = useWorkbenchStore((s) => s.deleteBgm);
-  const showToast = useWorkbenchStore((s) => s.showToast);
-
-  const activeEp =
-    project.episodes.find((e) => e.id === project.active_episode_id) ?? project.episodes[0];
-  const assembled = useMemo(() => assembleEpisode(project), [project]);
-  const totalDurationUs = useMemo(
-    () => Math.max(5_000_000, assembled.reduce((acc, s) => acc + s.duration_us, 0)),
-    [assembled]
+  const selected = useWorkbenchStore((s) => s.selectedShotId);
+  const {
+    selectShot,
+    setPlayheadUs,
+    setIsPlaying,
+    updateTake,
+    updateBgm,
+    deleteBgm,
+    addBgmAssets,
+    showToast,
+  } = useWorkbenchStore.getState();
+  const ep = project.episodes.find((e) => e.id === project.active_episode_id);
+  const shots = useMemo(() => assembleEpisode(project), [project]);
+  const total = shots.reduce((t, s) => t + s.duration_us, 0);
+  const [zoom, setZoom] = useState(72);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const px = (us: number) => (us * zoom) / 1e6;
+  const frame = frameUs(project.settings.fps);
+  const [musicId, setMusicId] = useState("");
+  const tracks = ep?.bgm_clips ?? [];
+  const music = tracks.find((b) => b.id === musicId) ?? tracks[0];
+  const musicAsset = project.assets.find((a) => a.id === music?.asset_id);
+  const step = Math.max(1, Math.ceil(total / 1e9));
+  const ticks = useMemo(
+    () => Array.from({ length: Math.ceil(total / 1e6 / step) + 1 }, (_, i) => i * step),
+    [total, step],
   );
 
-  const totalWidthPx = Math.max(760, Math.ceil((totalDurationUs / 1_000_000) * PX_PER_SEC) + 80);
-  const playheadLeftPx = (playheadUs / 1_000_000) * PX_PER_SEC;
+  function seek(e: PointerEvent<HTMLDivElement>) {
+    const offset = e.clientX - e.currentTarget.getBoundingClientRect().left;
+    const raw = Math.max(0, Math.min(total, (offset * 1e6) / zoom));
+    const cut = shots.find((s) => Math.abs(px(s.timeline_start_us - raw)) <= 5);
+    const us =
+      !e.altKey && cut
+        ? cut.timeline_start_us
+        : Math.min(total, Math.round(Math.round(raw / frame) * frame));
+    const shot =
+      shots.find((s) => us < s.timeline_start_us + s.duration_us) ?? shots[shots.length - 1];
+    if (shot && shot.shot_id !== selected) selectShot(shot.shot_id, false);
+    setPlayheadUs(us);
+  }
 
-  const handleRulerClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.max(0, e.clientX - rect.left);
-    const us = Math.round((x / PX_PER_SEC) * 1_000_000);
-    setPlayheadUs(Math.min(totalDurationUs, us));
-  };
+  function handle(shot: AssembledShot, edge: Edge) {
+    const take = shot.picture_take;
+    const asset = shot.picture_asset;
+    if (!take || !asset) return null;
+    const left = edge === "trim_in_us";
+    const active = drag?.edge === edge && drag.shot === shot;
+    return (
+      <button
+        key={edge}
+        title={left ? "拖动裁剪开头" : "拖动裁剪结尾"}
+        className={`absolute inset-y-0 w-2 z-10 cursor-ew-resize touch-none bg-indigo-300 hover:bg-white text-indigo-950 ${left ? "left-0" : "right-0"} ${selected === shot.shot_id ? "" : "opacity-0 group-hover:opacity-100"}`}
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setIsPlaying(false);
+          selectShot(shot.shot_id, false);
+          setDrag({ shot, edge, origin: e.clientX, value: take[edge] });
+        }}
+        onPointerMove={(e) => {
+          if (!active) return;
+          const delta = Math.round(((e.clientX - drag.origin) * 1e6) / zoom / frame);
+          const next = take[edge] + Math.round(delta * frame);
+          const value = left
+            ? Math.max(0, Math.min(take.trim_out_us - 100000, next))
+            : Math.min(asset.duration_us, Math.max(take.trim_in_us + 100000, next));
+          setDrag({ ...drag, value });
+        }}
+        onPointerCancel={() => setDrag(null)}
+        onPointerUp={() => {
+          if (!active) return;
+          if (drag.value !== take[edge]) {
+            updateTake(shot.shot_id, "picture", take.id, { [edge]: drag.value });
+            setPlayheadUs(
+              shot.timeline_start_us +
+                (left ? 0 : Math.max(0, drag.value - take.trim_in_us - Math.round(frame))),
+            );
+          }
+          setDrag(null);
+        }}
+      >
+        │
+      </button>
+    );
+  }
 
-  const handleAddBgm = async () => {
+  async function addMusic() {
     try {
       const assets = await pickAndProbeMedia("audio");
-      if (assets.length > 0) {
+      if (assets.length) {
         addBgmAssets(assets);
-        showToast("success", `已添加 BGM：${assets[0].file_name}`);
+        setMusicId(
+          useWorkbenchStore
+            .getState()
+            .project.episodes.find((e) => e.id === ep?.id)
+            ?.bgm_clips.slice(-1)[0]?.id ?? "",
+        );
       }
     } catch (err) {
-      showToast("error", `添加 BGM 失败：${String(err)}`);
+      showToast("error", String(err));
     }
-  };
-
-  const secTicks = useMemo(() => {
-    const count = Math.ceil(totalDurationUs / 1_000_000) + 1;
-    return Array.from({ length: count }, (_, i) => i);
-  }, [totalDurationUs]);
+  }
 
   return (
-    <section className="h-56 bg-surface-900 border-t border-surface-700/80 flex flex-col shrink-0 select-none">
-      {/* Header strip */}
-      <div className="h-8 px-3 border-b border-surface-700/70 flex items-center justify-between text-[11px] text-slate-400">
-        <div className="flex items-center gap-3">
-          <span className="font-semibold text-slate-200">极简粗剪时间线</span>
-          <span>共 {assembled.length} 镜 · {formatSec(totalDurationUs)}</span>
-        </div>
-        <div className="flex items-center gap-3 text-[10px]">
-          <span>快捷键：Space 播放 · ←/→ 切镜 · 1~9 秒切抽卡版本 · Cmd+Z 撤销</span>
+    <section className="shrink-0 bg-surface-900 border-t border-surface-700 select-none text-xs text-slate-400">
+      <div className="h-10 flex items-center gap-4 px-4 border-b border-surface-800">
+        <strong className="text-slate-200">粗剪时间线</strong>
+        <span>
+          {shots.length} 镜 · {formatSec(total)}
+        </span>
+        <span className="flex-1 truncate">
+          {drag
+            ? "源片位置 " + (drag.value / 1e6).toFixed(3) + " s"
+            : "空格 播放　← → 切镜　, . 逐帧　Q W 剪头尾　1–9 切版本"}
+        </span>
+        <div className="flex items-center gap-1">
           <button
-            onClick={handleAddBgm}
-            className="flex items-center gap-1 px-2 py-0.5 rounded bg-surface-800 hover:bg-surface-700 text-amber-300 border border-surface-700 transition"
+            aria-pressed={review.open}
+            className="flex items-center gap-1 px-2 py-1 rounded text-indigo-300 hover:bg-surface-800 aria-pressed:bg-indigo-500/20"
+            onClick={() => review.setOpen(!review.open)}
           >
-            <Plus className="w-3 h-3" />
-            添加 BGM
+            <Flag size={13} />
+            审片 {pending.length}
+          </button>
+          <button
+            onClick={review.add}
+            className="flex items-center gap-1 px-2 py-1 rounded hover:bg-surface-800 text-slate-200"
+            title="在播放头添加批注 (N)"
+          >
+            <BookmarkPlus size={14} />
+            批注 N
           </button>
         </div>
+        <label className="flex items-center gap-2">
+          缩放
+          <input
+            type="range"
+            min="36"
+            max="200"
+            value={zoom}
+            onChange={(e) => setZoom(Number(e.target.value))}
+            className="w-24 accent-indigo-400"
+          />
+        </label>
+        <button onClick={addMusic} className="flex items-center gap-1 text-amber-300">
+          <Plus size={14} />
+          添加配乐
+        </button>
       </div>
-
-      {/* Tracks container */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Left track labels */}
-        <div className="w-24 bg-surface-950/60 border-r border-surface-700/70 flex flex-col shrink-0 text-[11px] text-slate-400">
-          <div className="h-6 border-b border-surface-800 px-2 flex items-center text-[10px] text-slate-500">
-            时间标尺
-          </div>
-          <div className="h-14 border-b border-surface-800 px-2 flex items-center font-medium text-slate-200">
-            主画面
-          </div>
-          <div className="h-9 border-b border-surface-800 px-2 flex items-center text-emerald-300">
-            配音轨
-          </div>
-          <div className="h-9 border-b border-surface-800 px-2 flex items-center text-amber-300">
-            BGM 轨
-          </div>
-          <div className="h-8 px-2 flex items-center text-sky-300">台词字幕</div>
+      <div className="flex">
+        <div className="w-24 shrink-0 bg-surface-950/60 border-r border-surface-700 pl-4">
+          <div className="h-6" />
+          <div className="h-14 flex items-center text-slate-200">主画面</div>
+          <div className="h-9 flex items-center text-emerald-300">配音</div>
+          <div className="h-9 flex items-center text-amber-300">配乐</div>
+          <div className="h-8 flex items-center text-sky-300">字幕</div>
         </div>
-
-        {/* Scrollable timeline tracks */}
-        <div className="flex-1 overflow-x-auto overflow-y-hidden relative">
-          <div style={{ width: `${totalWidthPx}px` }} className="relative h-full">
-            {/* Ruler */}
+        <div ref={scroll} className="flex-1 overflow-x-auto overflow-y-hidden pb-1.5">
+          <div className="relative min-w-full" style={{ width: px(total) + 60 }}>
             <div
-              onClick={handleRulerClick}
-              className="h-6 border-b border-surface-800 relative cursor-pointer bg-surface-950/40"
+              className="h-6 relative bg-surface-950/60 cursor-crosshair touch-none"
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setIsPlaying(false);
+                seek(e);
+              }}
+              onPointerMove={(e) => {
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) seek(e);
+              }}
             >
-              {secTicks.map((sec) => (
-                <div
+              {pending.map((item) => (
+                <button
+                  key={item.mark.id}
+                  title={item.mark.category + " · " + item.mark.text}
+                  aria-label={"定位批注 " + item.mark.text}
+                  className={`absolute z-10 bottom-0 hover:scale-125 ${item.reason ? "text-amber-300" : item.mark.redo ? "text-rose-300" : "text-indigo-300"}`}
+                  style={{ left: px(item.time) }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => review.jump(item, true)}
+                >
+                  <Flag size={13} fill="currentColor" />
+                </button>
+              ))}
+              {ticks.map((sec) => (
+                <span
                   key={sec}
-                  style={{ left: `${sec * PX_PER_SEC}px` }}
-                  className="absolute top-0 bottom-0 border-l border-surface-700/60 pl-1 text-[10px] font-mono text-slate-500"
+                  style={{ left: sec * zoom }}
+                  className="absolute border-l pl-1 font-mono text-[10px]"
                 >
                   {sec}s
-                </div>
+                </span>
               ))}
             </div>
-
-            {/* Picture track */}
-            <div className="h-14 border-b border-surface-800 relative flex items-center py-1">
-              {assembled.map((shot) => {
-                const left = (shot.timeline_start_us / 1_000_000) * PX_PER_SEC;
-                const width = Math.max(32, (shot.duration_us / 1_000_000) * PX_PER_SEC - 2);
-                const selected = shot.shot_id === selectedShotId;
-                const thumb = toPlayableUrl(shot.picture_asset?.thumbnail_path);
-
+            <div className="h-14 relative">
+              {shots.map((s) => {
+                const diff =
+                  drag?.shot === s ? px(drag.value - drag.shot.picture_take![drag.edge]) : 0;
+                const shift = drag?.edge === "trim_in_us" ? diff : 0;
+                const thumb = toPlayableUrl(s.picture_asset?.thumbnail_path);
                 return (
                   <div
-                    key={shot.shot_id}
-                    onClick={() => selectShot(shot.shot_id, true)}
-                    style={{ left: `${left}px`, width: `${width}px` }}
-                    className={`absolute top-1 bottom-1 rounded overflow-hidden border cursor-pointer transition flex items-center ${
-                      selected
-                        ? "border-indigo-400 ring-1 ring-indigo-500/60 bg-indigo-950/70"
-                        : "border-surface-700 bg-surface-800 hover:border-slate-500"
-                    }`}
+                    key={s.shot_id}
+                    data-shot-drop={s.shot_id}
+                    className={`group absolute top-1 bottom-1 cursor-pointer rounded border overflow-hidden ${drag?.shot === s ? "z-20" : ""} ${selected === s.shot_id ? "border-indigo-400 bg-indigo-950" : "bg-surface-800 border-surface-700"}`}
+                    style={{
+                      left: px(s.timeline_start_us) + shift,
+                      width: Math.max(2, px(s.duration_us) + diff - 2 * shift - 1),
+                    }}
+                    onClick={() => selectShot(s.shot_id)}
+                    title={s.title}
                   >
                     {thumb && (
                       <img
+                        loading="lazy"
                         src={thumb}
                         alt=""
-                        className="absolute inset-0 w-full h-full object-cover opacity-45 pointer-events-none"
+                        draggable={false}
+                        className="absolute inset-0 w-full h-full object-cover opacity-40"
                       />
                     )}
-                    <div className="relative z-10 px-2 py-0.5 w-full flex items-center justify-between gap-1 bg-gradient-to-r from-black/65 via-black/30 to-transparent h-full">
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-medium text-white truncate">
-                          {shot.title}
-                        </div>
-                        <div className="text-[10px] text-slate-300 font-mono truncate">
-                          {shot.picture_take ? shot.picture_take.label : "待抽卡"} ·{" "}
-                          {formatSec(shot.duration_us)}
-                        </div>
-                      </div>
+                    <div className="relative truncate px-3 pt-1 text-white">{s.title}</div>
+                    <div className="relative truncate px-3 text-[10px]">
+                      {s.picture_take?.label ?? "待选片"} · {formatSec(s.duration_us)}
                     </div>
+                    {handle(s, "trim_in_us")}
+                    {handle(s, "trim_out_us")}
                   </div>
                 );
               })}
             </div>
-
-            {/* Voice track */}
-            <div className="h-9 border-b border-surface-800 relative py-1">
-              {assembled.map((shot) => {
-                if (!shot.voice_take || !shot.voice_asset) return null;
-                const left = (shot.timeline_start_us / 1_000_000) * PX_PER_SEC;
-                const dur = Math.max(100_000, shot.voice_take.trim_out_us - shot.voice_take.trim_in_us);
-                const width = Math.max(28, (dur / 1_000_000) * PX_PER_SEC - 2);
+            <div className="h-9 relative bg-surface-950/40">
+              {shots.map((s) => {
+                const t = s.voice_take;
+                if (!t) return null;
+                const dur = Math.min(s.duration_us, t.trim_out_us - t.trim_in_us);
                 return (
-                  <div
-                    key={`v-${shot.shot_id}`}
-                    onClick={() => selectShot(shot.shot_id, true)}
-                    style={{ left: `${left}px`, width: `${width}px` }}
-                    className="absolute top-1 bottom-1 rounded bg-emerald-600/25 border border-emerald-500/40 px-1.5 flex items-center justify-between text-[10px] text-emerald-200 cursor-pointer truncate"
+                  <button
+                    key={s.shot_id}
+                    onClick={() => selectShot(s.shot_id)}
+                    style={{ left: px(s.timeline_start_us), width: Math.max(1, px(dur) - 1) }}
+                    className="absolute top-1 bottom-1 rounded overflow-hidden bg-emerald-600/25 text-emerald-100"
                   >
-                    <span className="truncate">{shot.voice_asset.file_name}</span>
-                    <span className="font-mono ml-1 shrink-0">
-                      {Math.round(shot.voice_take.volume * 100)}%
+                    <Wave asset={s.voice_asset} start={t.trim_in_us} duration={dur} />
+                    <span className="relative bg-emerald-950/75 px-1">
+                      {Math.round(t.volume * 100)}%
                     </span>
-                  </div>
+                  </button>
                 );
               })}
             </div>
-
-            {/* BGM track */}
-            <div className="h-9 border-b border-surface-800 relative py-1">
-              {activeEp?.bgm_clips.map((bgm) => {
-                const left = (bgm.timeline_start_us / 1_000_000) * PX_PER_SEC;
-                const dur = Math.max(500_000, bgm.trim_out_us - bgm.trim_in_us);
-                const width = Math.max(120, (dur / 1_000_000) * PX_PER_SEC);
-                return (
-                  <div
-                    key={bgm.id}
-                    style={{ left: `${left}px`, width: `${width}px` }}
-                    className={`absolute top-1 bottom-1 rounded px-2 flex items-center justify-between gap-2 text-[10px] border ${
-                      bgm.muted
-                        ? "bg-surface-800/70 border-surface-700 text-slate-500"
-                        : "bg-amber-500/20 border-amber-500/40 text-amber-200"
-                    }`}
+            <div className="h-9 relative">
+              {music && (
+                <div
+                  className="absolute top-1 bottom-1 overflow-hidden bg-amber-500/20 rounded"
+                  style={{
+                    left: px(music.timeline_start_us),
+                    width: px(
+                      Math.max(
+                        0,
+                        Math.min(
+                          music.trim_out_us - music.trim_in_us,
+                          total - music.timeline_start_us,
+                        ),
+                      ),
+                    ),
+                    opacity: music.muted ? 0.3 : 1,
+                  }}
+                >
+                  <Wave
+                    asset={project.assets.find((a) => a.id === music.asset_id)}
+                    start={music.trim_in_us}
+                    duration={Math.min(
+                      music.trim_out_us - music.trim_in_us,
+                      total - music.timeline_start_us,
+                    )}
+                  />
+                </div>
+              )}
+              {music && (
+                <div className="sticky left-1 w-fit flex items-center gap-2 h-9 text-amber-200">
+                  <select
+                    aria-label="选择要调节的配乐"
+                    className="max-w-48 bg-surface-900 rounded"
+                    value={music.id}
+                    onChange={(e) => setMusicId(e.target.value)}
                   >
-                    <div className="flex items-center gap-1 min-w-0">
-                      <Music className="w-3 h-3 shrink-0" />
-                      <span className="truncate">{bgm.label}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        onClick={() => updateBgm(bgm.id, { muted: !bgm.muted })}
-                        className="hover:text-white"
-                        title="静音/取消静音"
-                      >
-                        {bgm.muted ? (
-                          <VolumeX className="w-3 h-3" />
-                        ) : (
-                          <Volume2 className="w-3 h-3" />
-                        )}
-                      </button>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={bgm.volume}
-                        onChange={(e) => updateBgm(bgm.id, { volume: Number(e.target.value) })}
-                        className="w-16 accent-amber-400 h-1"
-                        title={`BGM 音量 ${Math.round(bgm.volume * 100)}%`}
-                      />
-                      <button
-                        onClick={() => deleteBgm(bgm.id)}
-                        className="hover:text-rose-400"
-                        title="删除 BGM"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Subtitle track */}
-            <div className="h-8 relative py-1">
-              {assembled.map((shot) => {
-                if (!shot.subtitle_enabled || !shot.dialogue_text.trim()) return null;
-                const left = (shot.timeline_start_us / 1_000_000) * PX_PER_SEC;
-                const width = Math.max(32, (shot.duration_us / 1_000_000) * PX_PER_SEC - 2);
-                return (
-                  <div
-                    key={`sub-${shot.shot_id}`}
-                    onClick={() => selectShot(shot.shot_id, true)}
-                    style={{ left: `${left}px`, width: `${width}px` }}
-                    className="absolute top-1 bottom-1 rounded bg-sky-500/20 border border-sky-500/40 px-1.5 flex items-center text-[10px] text-sky-200 truncate cursor-pointer"
-                    title={shot.dialogue_text}
+                    {tracks.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    title="静音/取消静音"
+                    onClick={() => updateBgm(music.id, { muted: !music.muted })}
                   >
-                    {shot.dialogue_text}
-                  </div>
-                );
-              })}
+                    {music.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                  </button>
+                  <input
+                    aria-label="配乐音量"
+                    className="w-20 accent-amber-400"
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    value={music.volume}
+                    onChange={(e) => updateBgm(music.id, { volume: Number(e.target.value) })}
+                  />
+                  {Math.round(music.volume * 100)}%
+                  {musicAsset && (
+                    <MusicTiming
+                      key={music.id}
+                      clip={music}
+                      asset={musicAsset}
+                      total={total}
+                      shots={shots}
+                    />
+                  )}
+                  <button title="删除配乐" onClick={() => deleteBgm(music.id)}>
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              )}
             </div>
-
-            {/* Playhead line */}
-            <div
-              style={{ left: `${playheadLeftPx}px` }}
-              className="absolute top-0 bottom-0 w-0.5 bg-rose-500 pointer-events-none z-20"
-            >
-              <div className="w-2.5 h-2.5 -ml-[4px] bg-rose-500 rotate-45 -mt-1" />
+            <div className="h-8 relative bg-surface-950/40">
+              {shots.map(
+                (s) =>
+                  s.subtitle_enabled &&
+                  s.dialogue_text && (
+                    <button
+                      key={s.shot_id}
+                      onClick={() => selectShot(s.shot_id)}
+                      style={{
+                        left: px(s.timeline_start_us),
+                        width: Math.max(1, px(s.duration_us) - 1),
+                      }}
+                      title={s.dialogue_text}
+                      className="absolute top-1 bottom-1 truncate text-left px-1 bg-sky-500/20 text-sky-200 rounded"
+                    >
+                      {s.dialogue_text}
+                    </button>
+                  ),
+              )}
             </div>
+            <Playhead scroll={scroll} zoom={zoom} dragging={!!drag} />
           </div>
         </div>
       </div>

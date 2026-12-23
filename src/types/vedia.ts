@@ -33,7 +33,21 @@ export interface Take {
   created_at: string;
 }
 
+export interface ReviewMark {
+  id: string;
+  category: string;
+  text: string;
+  offset_us: number;
+  picture_id: string | null;
+  voice_id: string | null;
+  picture_in_us: number;
+  voice_in_us: number;
+  redo: boolean;
+  resolved: boolean;
+}
+
 export interface Shot {
+  review_marks?: ReviewMark[];
   id: string;
   number: number;
   title: string;
@@ -86,6 +100,7 @@ export interface Project {
 }
 
 export interface AssembledShot {
+  review_marks: ReviewMark[];
   shot_id: string;
   scene_id: string;
   scene_number: number;

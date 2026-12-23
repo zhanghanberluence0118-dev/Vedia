@@ -1,4 +1,5 @@
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { uid } from "./time";
+import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   Asset,
@@ -16,9 +17,10 @@ export function isTauriEnv(): boolean {
 
 export function toPlayableUrl(localPath: string | null | undefined): string | null {
   if (!localPath) return null;
-  if (localPath.startsWith("http://") || localPath.startsWith("https://") || localPath.startsWith("blob:")) {
+  if (localPath.startsWith("blob:")) {
     return localPath;
   }
+  if (/^https?:/i.test(localPath)) return null;
   if (isTauriEnv()) {
     return convertFileSrc(localPath);
   }
@@ -30,14 +32,18 @@ export async function getToolchainStatus(): Promise<ToolchainStatus> {
     return {
       ffmpeg_path: null,
       ffprobe_path: null,
-      video_encoder: "h264_videotoolbox",
-      hardware_accelerated: true,
+      video_encoder: "浏览器预览",
+      hardware_accelerated: false,
     };
   }
   return invoke<ToolchainStatus>("get_toolchain_status");
 }
 
-export async function createProjectRemote(name: string, aspect: string, fps: string): Promise<Project> {
+export async function createProjectRemote(
+  name: string,
+  aspect: string,
+  fps: string,
+): Promise<Project> {
   return invoke<Project>("create_project", { name, aspect, fps });
 }
 
@@ -54,7 +60,7 @@ export async function openProjectDialog(): Promise<{ path: string; project: Proj
 
 export async function saveProjectDialog(
   project: Project,
-  existingPath: string | null
+  existingPath: string | null,
 ): Promise<{ path: string; project: Project } | null> {
   const path =
     existingPath ??
@@ -69,21 +75,35 @@ export async function saveProjectDialog(
 }
 
 export async function pickAndProbeMedia(
-  mode: "video" | "audio"
+  mode: "video" | "audio",
+  multiple = true,
 ): Promise<Asset[]> {
   const filters =
     mode === "video"
-      ? [{ name: "视频与图片", extensions: ["mp4", "mov", "mkv", "webm", "m4v", "png", "jpg", "jpeg", "webp"] }]
+      ? [
+          {
+            name: "视频与图片",
+            extensions: ["mp4", "mov", "mkv", "webm", "m4v", "png", "jpg", "jpeg", "webp"],
+          },
+        ]
       : [{ name: "音频文件", extensions: ["mp3", "wav", "m4a", "aac", "flac", "ogg"] }];
 
   const selected = await open({
     title: mode === "video" ? "选择 AI 抽卡视频/图片（零拷贝直读）" : "选择配音或 BGM 音频",
-    multiple: true,
+    multiple,
     filters,
   });
   if (!selected) return [];
   const paths = Array.isArray(selected) ? selected : [selected];
   if (paths.length === 0) return [];
+  return probePaths(paths);
+}
+
+export function errorMessage(err: unknown): string {
+  return err && typeof err === "object" && "message" in err ? String(err.message) : String(err);
+}
+
+export async function probePaths(paths: string[]): Promise<Asset[]> {
   return invoke<Asset[]>("probe_local_files", { paths });
 }
 
@@ -94,14 +114,33 @@ export async function parseStoryboardScript(text: string): Promise<Scene[]> {
   return invoke<Scene[]>("parse_storyboard_script", { text });
 }
 
-export async function exportMp4Dialog(project: Project): Promise<Mp4ExportResult | null> {
+export async function exportMp4Dialog(
+  project: Project,
+  report: (job: { id: string; percent: number }) => void,
+): Promise<Mp4ExportResult | null> {
   const outputPath = await save({
     title: "导出 H.264 MP4 成片",
     defaultPath: `${project.name}.mp4`,
     filters: [{ name: "MP4 视频", extensions: ["mp4"] }],
   });
   if (!outputPath) return null;
-  return invoke<Mp4ExportResult>("export_mp4_cmd", { project, outputPath });
+  const jobId = uid();
+  const progress = new Channel<number>();
+  let active = true;
+  progress.onmessage = (percent) => {
+    if (active) report({ id: jobId, percent });
+  };
+  report({ id: jobId, percent: 0 });
+  try {
+    return await invoke<Mp4ExportResult>("export_mp4_cmd", {
+      project,
+      outputPath,
+      jobId,
+      progress,
+    });
+  } finally {
+    active = false;
+  }
 }
 
 export async function exportJianyingDialog(project: Project): Promise<JianyingExportResult | null> {
@@ -122,4 +161,18 @@ export async function exportFcpxmlDialog(project: Project): Promise<FcpxmlExport
   });
   if (!outputPath) return null;
   return invoke<FcpxmlExportResult>("export_fcpxml_cmd", { project, outputPath });
+}
+
+export async function exportDocumentDialog(project: Project, kind: "csv" | "srt" | "retakes") {
+  const episode = project.episodes.find((ep) => ep.id === project.active_episode_id);
+  const name = `${project.name} - ${episode?.title ?? "本集"}`.replace(/[\\/:*?"<>|]/g, "_");
+  const title = kind === "csv" ? "分镜清单" : kind === "retakes" ? "补镜清单" : "字幕";
+  const ext = kind === "retakes" ? "csv" : kind;
+  const outputPath = await save({
+    title: "导出" + title,
+    defaultPath: `${name} - ${title}.${ext}`,
+    filters: [{ name: title, extensions: [ext] }],
+  });
+  if (!outputPath) return null;
+  return invoke<string>("export_document_cmd", { project, outputPath, kind });
 }

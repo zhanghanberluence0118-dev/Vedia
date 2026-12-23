@@ -1,21 +1,14 @@
-import {
-  Check,
-  FileText,
-  Mic,
-  Plus,
-  Star,
-  Trash2,
-  Video,
-  Volume2,
-  XCircle,
-} from "lucide-react";
+import { TakeNote } from "./TakeNote";
+import { Check, FileText, Mic, Plus, Star, Trash2, Video, Volume2, XCircle } from "lucide-react";
 import { useState } from "react";
-import { pickAndProbeMedia, toPlayableUrl } from "../lib/api";
+import { errorMessage, pickAndProbeMedia, toPlayableUrl } from "../lib/api";
 import { formatSec } from "../lib/time";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { TakeComparison } from "./TakeComparison";
+import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Shot, Take, TakeRating } from "../types/vedia";
 
 export function VersionPool() {
+  const [comparison, setComparison] = useState<{ id: string; offset: number } | null>(null);
   const [tab, setTab] = useState<"picture" | "voice" | "script">("picture");
   const project = useWorkbenchStore((s) => s.project);
   const selectedShotId = useWorkbenchStore((s) => s.selectedShotId);
@@ -59,7 +52,7 @@ export function VersionPool() {
         showToast("success", `已零拷贝导入 ${assets.length} 个抽卡版本`);
       }
     } catch (err) {
-      showToast("error", `导入失败：${String(err)}`);
+      showToast("error", `导入失败：${errorMessage(err)}`);
     } finally {
       setBusy(null);
     }
@@ -73,23 +66,41 @@ export function VersionPool() {
   const takes = tab === "picture" ? shot.picture_takes : shot.voice_takes;
   const activeTakeId = tab === "picture" ? shot.active_picture_id : shot.active_voice_id;
   const activeTake = takes.find((t) => t.id === activeTakeId) ?? null;
-  const activeAsset = activeTake ? assetMap.get(activeTake.asset_id) ?? null : null;
+  const candidate = takes.find((t) => t.id === comparison?.id);
+  const candidateAsset = candidate && assetMap.get(candidate.asset_id);
+  const activeAsset = activeTake ? (assetMap.get(activeTake.asset_id) ?? null) : null;
 
   return (
-    <aside className="w-80 bg-surface-900 border-l border-surface-700/80 flex flex-col shrink-0 select-none">
+    <aside
+      data-shot-drop={shot.id}
+      className="w-80 bg-surface-900 border-l border-surface-700/80 flex flex-col shrink-0 select-none"
+    >
+      {comparison && candidate && candidateAsset && activeTake && activeAsset && (
+        <TakeComparison
+          current={{ take: activeTake, asset: activeAsset }}
+          candidate={{ take: candidate, asset: candidateAsset }}
+          fps={project.settings.fps}
+          initialOffset={comparison.offset}
+          close={() => setComparison(null)}
+          choose={() => {
+            setComparison(null);
+            activateTake(shot.id, "picture", candidate.id);
+          }}
+        />
+      )}
       {/* Header & Tabs */}
       <div className="p-2.5 border-b border-surface-700/80">
         <div className="flex items-center justify-between mb-2">
-          <span className="text-xs font-semibold text-slate-100">{shot.title} · 抽卡版本池</span>
-          <span className="text-[10px] text-slate-400">零拷贝直读</span>
+          <span className="truncate text-xs font-semibold text-slate-100">
+            {shot.title} · 抽卡版本池
+          </span>
+          <span className="text-[10px] text-slate-400">拖入素材添加版本</span>
         </div>
         <div className="grid grid-cols-3 gap-1 bg-surface-950 p-1 rounded-lg">
           <button
             onClick={() => setTab("picture")}
             className={`py-1 rounded text-xs font-medium flex items-center justify-center gap-1 transition ${
-              tab === "picture"
-                ? "bg-indigo-600 text-white"
-                : "text-slate-400 hover:text-slate-200"
+              tab === "picture" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-slate-200"
             }`}
           >
             <Video className="w-3.5 h-3.5" />
@@ -98,9 +109,7 @@ export function VersionPool() {
           <button
             onClick={() => setTab("voice")}
             className={`py-1 rounded text-xs font-medium flex items-center justify-center gap-1 transition ${
-              tab === "voice"
-                ? "bg-emerald-600 text-white"
-                : "text-slate-400 hover:text-slate-200"
+              tab === "voice" ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-slate-200"
             }`}
           >
             <Mic className="w-3.5 h-3.5" />
@@ -109,9 +118,7 @@ export function VersionPool() {
           <button
             onClick={() => setTab("script")}
             className={`py-1 rounded text-xs font-medium flex items-center justify-center gap-1 transition ${
-              tab === "script"
-                ? "bg-surface-700 text-white"
-                : "text-slate-400 hover:text-slate-200"
+              tab === "script" ? "bg-surface-700 text-white" : "text-slate-400 hover:text-slate-200"
             }`}
           >
             <FileText className="w-3.5 h-3.5" />
@@ -172,15 +179,15 @@ export function VersionPool() {
               className="w-full py-2 rounded-lg border border-dashed border-indigo-500/50 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-300 text-xs font-medium flex items-center justify-center gap-1.5 transition"
             >
               <Plus className="w-4 h-4" />
-              {tab === "picture" ? "导入 AI 抽卡视频 / 图片（可多选）" : "导入配音版本（可多选）"}
+              {tab === "picture" ? "导入视频或图片" : "导入配音版本（可多选）"}
             </button>
           </div>
 
           {/* Takes grid */}
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+          <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2">
             {takes.length === 0 ? (
               <div className="text-center py-10 text-xs text-slate-500">
-                还没有抽卡版本，点上方按钮直接选本地文件（不拷贝原片）
+                拖到这里或左侧镜头卡片，可一次添加多个版本
               </div>
             ) : (
               <div className={tab === "picture" ? "grid grid-cols-2 gap-2" : "space-y-2"}>
@@ -193,25 +200,56 @@ export function VersionPool() {
                   return (
                     <div
                       key={take.id}
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.target === e.currentTarget && e.key === "Enter")
+                          activateTake(shot.id, tab, take.id);
+                      }}
                       onClick={() => activateTake(shot.id, tab, take.id)}
                       className={`group rounded-lg overflow-hidden border cursor-pointer transition ${
                         isActive
                           ? "border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/50"
                           : take.rating === "rejected"
-                          ? "border-surface-800 bg-surface-950/60 opacity-50 hover:opacity-80"
-                          : "border-surface-700/80 bg-surface-850 hover:border-slate-500"
+                            ? "border-surface-800 bg-surface-950/60 opacity-50 hover:opacity-80"
+                            : "border-surface-700/80 bg-surface-850 hover:border-slate-500"
                       }`}
                     >
                       {tab === "picture" && (
-                        <div className="relative h-24 bg-black flex items-center justify-center overflow-hidden">
+                        <div className="relative h-16 min-[1300px]:h-24 bg-black flex items-center justify-center overflow-hidden">
                           {thumb ? (
-                            <img src={thumb} alt="" className="w-full h-full object-cover" />
+                            <img
+                              loading="lazy"
+                              src={thumb}
+                              alt=""
+                              className="w-full h-full object-cover"
+                            />
                           ) : (
                             <Video className="w-5 h-5 text-slate-600" />
                           )}
                           <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-bold text-white">
                             {take.label}
                           </span>
+                          {!isActive && activeAsset && asset && (
+                            <button
+                              title={`与当前版本对照 ${take.label}`}
+                              className="absolute top-1 right-1 px-2 py-0.5 rounded bg-black/80 hover:bg-indigo-600 text-[11px] text-white"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const state = useWorkbenchStore.getState();
+                                state.setIsPlaying(false);
+                                const s = assembleEpisode(project).find(
+                                  (s) => s.shot_id === shot.id,
+                                );
+                                const offset = state.playheadUs - (s?.timeline_start_us ?? 0);
+                                setComparison({
+                                  id: take.id,
+                                  offset: s && offset < s.duration_us ? offset : 0,
+                                });
+                              }}
+                            >
+                              对照
+                            </button>
+                          )}
                           {isActive && (
                             <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-indigo-500 text-white flex items-center justify-center">
                               <Check className="w-2.5 h-2.5" />
@@ -224,11 +262,19 @@ export function VersionPool() {
                       )}
 
                       <div className="p-1.5 flex items-center justify-between gap-1">
-                        <span className="text-[11px] text-slate-300 truncate" title={asset?.file_name}>
+                        <span
+                          className="text-[11px] text-slate-300 truncate"
+                          title={asset?.file_name}
+                        >
                           {tab === "voice" ? `${take.label} · ` : ""}
                           {asset?.file_name ?? "未知文件"}
                         </span>
                         <div className="flex items-center gap-0.5 shrink-0">
+                          <TakeNote
+                            take={take}
+                            file={asset?.file_name ?? ""}
+                            save={(note) => updateTake(shot.id, tab, take.id, { note })}
+                          />
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
@@ -267,6 +313,14 @@ export function VersionPool() {
                           </button>
                         </div>
                       </div>
+                      {take.note && (
+                        <p
+                          title={take.note}
+                          className="truncate text-[11px] text-sky-200 px-2 pb-1.5"
+                        >
+                          {take.note}
+                        </p>
+                      )}
                     </div>
                   );
                 })}
@@ -276,7 +330,7 @@ export function VersionPool() {
 
           {/* Active Take quick trim & single-clip volume */}
           {activeTake && activeAsset && (
-            <div className="p-3 border-t border-surface-700/80 bg-surface-950/70 space-y-2.5">
+            <div className="p-2 border-t border-surface-700/80 bg-surface-950/70 space-y-1">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-medium text-slate-200">
                   当前 {activeTake.label} 粗剪与音量
@@ -295,8 +349,8 @@ export function VersionPool() {
                 <input
                   type="range"
                   min={0}
-                  max={Math.max(100_000, activeTake.trim_out_us - 200_000)}
-                  step={50_000}
+                  max={Math.max(0, activeTake.trim_out_us - 100_000)}
+                  step={1000}
                   value={activeTake.trim_in_us}
                   onChange={(e) =>
                     updateTake(shot.id, tab, activeTake.id, {
@@ -312,9 +366,9 @@ export function VersionPool() {
                 </div>
                 <input
                   type="range"
-                  min={Math.min(activeAsset.duration_us, activeTake.trim_in_us + 200_000)}
-                  max={Math.max(500_000, activeAsset.duration_us)}
-                  step={50_000}
+                  min={Math.min(activeAsset.duration_us, activeTake.trim_in_us + 100_000)}
+                  max={activeAsset.duration_us}
+                  step={1000}
                   value={activeTake.trim_out_us}
                   onChange={(e) =>
                     updateTake(shot.id, tab, activeTake.id, {
@@ -330,7 +384,7 @@ export function VersionPool() {
                 <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
                   <span className="flex items-center gap-1">
                     <Volume2 className="w-3 h-3 text-emerald-400" />
-                    单段音量
+                    单段音量{activeTake.volume > 1 ? "（预览最高 100%）" : ""}
                   </span>
                   <span className="font-mono text-slate-200">
                     {Math.round(activeTake.volume * 100)}%

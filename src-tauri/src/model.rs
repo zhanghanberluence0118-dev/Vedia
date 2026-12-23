@@ -95,7 +95,23 @@ fn default_volume() -> f32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewMark {
+    pub id: String,
+    pub category: String,
+    pub text: String,
+    pub offset_us: i64,
+    pub picture_id: Option<String>,
+    pub voice_id: Option<String>,
+    pub picture_in_us: i64,
+    pub voice_in_us: i64,
+    pub redo: bool,
+    pub resolved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Shot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_marks: Vec<ReviewMark>,
     pub id: String,
     pub number: u32,
     pub title: String,
@@ -326,6 +342,7 @@ impl Shot {
             active_voice_id: None,
             subtitle_enabled: true,
             fallback_duration_us: 3_000_000,
+            review_marks: Vec::new(),
         }
     }
 }

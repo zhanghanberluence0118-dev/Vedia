@@ -14,3 +14,7 @@ src-tauri/binaries/ffprobe*
 *.swp
 .vscode/
 .idea/
+
+# Browser test output
+/test-results/
+/playwright-report/

@@ -3,6 +3,7 @@ use crate::model::Project;
 use crate::timeutil::{linear_to_db, parse_fps};
 use serde::Serialize;
 use std::collections::HashMap;
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 
@@ -15,7 +16,10 @@ pub struct FcpxmlExportResult {
 
 /// Export active episode as standard FCPXML v1.10 (compatible with DaVinci Resolve,
 /// Final Cut Pro, and Premiere Pro).
-pub fn export_fcpxml(project: &Project, output_path: &Path) -> Result<FcpxmlExportResult, VediaError> {
+pub fn export_fcpxml(
+    project: &Project,
+    output_path: &Path,
+) -> Result<FcpxmlExportResult, VediaError> {
     let assembled = project.assemble_active_episode();
     if assembled.is_empty() {
         return Err(VediaError::new(
@@ -84,15 +88,44 @@ pub fn export_fcpxml(project: &Project, output_path: &Path) -> Result<FcpxmlExpo
         let dur = us_to_rational(shot.duration_us);
 
         // Nested attached voice/subtitle inside the primary spine clip
+        // Connected clips use their parent's source time, not sequence time.
+        let parent_start = shot.picture_take.as_ref().map_or(0, |t| t.trim_in_us);
+        let parent_offset = us_to_rational(parent_start);
         let mut attached = String::new();
+        if let Some(ep) = project.active_episode() {
+            for (index, bgm) in ep.bgm_clips.iter().enumerate() {
+                let local = bgm.timeline_start_us - shot.timeline_start_us;
+                if bgm.muted || !(0..shot.duration_us).contains(&local) {
+                    continue;
+                }
+                let dur = (bgm.trim_out_us - bgm.trim_in_us)
+                    .min(total_duration_us - bgm.timeline_start_us);
+                if dur <= 0 {
+                    continue;
+                }
+                if let Some(bref) = asset_ref_map.get(&bgm.asset_id) {
+                    let db = linear_to_db(bgm.volume);
+                    attached.push_str(&format!(
+                        "          <asset-clip ref=\"{bref}\" lane=\"-{}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\">\n            <adjust-volume amount=\"{db:.2}dB\"/>\n          </asset-clip>\n",
+                        index + 2,
+                        xml_escape(&bgm.label),
+                        us_to_rational(parent_start + local),
+                        us_to_rational(bgm.trim_in_us),
+                        us_to_rational(dur),
+                    ));
+                }
+            }
+        }
         if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
             if let Some(vref) = asset_ref_map.get(&vasset.id) {
-                let vdur = (vtake.trim_out_us - vtake.trim_in_us).max(100_000);
+                let vdur = (vtake.trim_out_us - vtake.trim_in_us)
+                    .max(100_000)
+                    .min(shot.duration_us);
                 let db = linear_to_db(vtake.volume);
                 attached.push_str(&format!(
                     "          <asset-clip ref=\"{vref}\" lane=\"-1\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\">\n            <adjust-volume amount=\"{db:.2}dB\"/>\n          </asset-clip>\n",
                     xml_escape(&vasset.file_name),
-                    us_to_rational(vtake.trim_in_us),
+                    parent_offset,
                     us_to_rational(vtake.trim_in_us),
                     us_to_rational(vdur),
                 ));
@@ -100,7 +133,7 @@ pub fn export_fcpxml(project: &Project, output_path: &Path) -> Result<FcpxmlExpo
         }
         if shot.subtitle_enabled && !shot.dialogue_text.trim().is_empty() {
             attached.push_str(&format!(
-                "          <title lane=\"1\" name=\"{}\" offset=\"0s\" duration=\"{dur}\">\n            <text><text-style ref=\"ts1\">{}</text-style></text>\n          </title>\n",
+                "          <title ref=\"basicTitle\" lane=\"1\" name=\"{}\" offset=\"{parent_offset}\" duration=\"{dur}\">\n            <text><text-style>{}</text-style></text>\n          </title>\n",
                 xml_escape(&shot.title),
                 xml_escape(shot.dialogue_text.trim()),
             ));
@@ -124,32 +157,13 @@ pub fn export_fcpxml(project: &Project, output_path: &Path) -> Result<FcpxmlExpo
         ));
     }
 
-    // Attach episode BGM on lane -2 relative to timeline start
-    if let Some(ep) = project.active_episode() {
-        for bgm in &ep.bgm_clips {
-            if bgm.muted {
-                continue;
-            }
-            if let Some(bref) = asset_ref_map.get(&bgm.asset_id) {
-                let dur = (bgm.trim_out_us - bgm.trim_in_us).max(100_000);
-                let db = linear_to_db(bgm.volume);
-                spine_xml.push_str(&format!(
-                    "        <asset-clip ref=\"{bref}\" lane=\"-2\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\">\n          <adjust-volume amount=\"{db:.2}dB\"/>\n        </asset-clip>\n",
-                    xml_escape(&bgm.label),
-                    us_to_rational(bgm.timeline_start_us),
-                    us_to_rational(bgm.trim_in_us),
-                    us_to_rational(dur),
-                ));
-            }
-        }
-    }
-
     let xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE fcpxml>
 <fcpxml version="1.10">
   <resources>
     <format id="r1" name="FFVideoFormat{}x{}p{}" frameDuration="{fps_d}/{fps_n}s" width="{}" height="{}"/>
+    <effect id="basicTitle" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>
 {resource_xml}  </resources>
   <library>
     <event name="{}">
@@ -173,11 +187,14 @@ pub fn export_fcpxml(project: &Project, output_path: &Path) -> Result<FcpxmlExpo
         us_to_rational(total_duration_us),
     );
 
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| VediaError::io("创建导出目录", e))?;
+    if !output_path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("fcpxml"))
+    {
+        return Err(VediaError::new("invalid_output", "请选择 .fcpxml 文件。"));
     }
-    fs::write(output_path, xml).map_err(|e| VediaError::io("写入 FCPXML 文件", e))?;
-
+    crate::documents::protect_sources(project, output_path)?;
+    crate::documents::write_document(output_path, xml.as_bytes())?;
     Ok(FcpxmlExportResult {
         output_path: output_path.to_string_lossy().into_owned(),
         clip_count,
@@ -253,6 +270,13 @@ mod tests {
             created_at: "2026-12-17T00:00:00Z".into(),
         });
         shot.active_picture_id = Some("t1".into());
+        shot.picture_takes[0].trim_in_us = 500_000;
+        shot.dialogue_text = "A & B".into();
+        let mut voice = shot.picture_takes[0].clone();
+        voice.id = "v1".into();
+        voice.trim_in_us = 100_000;
+        shot.active_voice_id = Some(voice.id.clone());
+        shot.voice_takes.push(voice);
 
         let out = std::env::temp_dir().join(format!("vedia-test-{}.fcpxml", new_id()));
         let res = export_fcpxml(&proj, &out).unwrap();
@@ -260,6 +284,11 @@ mod tests {
         let content = fs::read_to_string(&out).unwrap();
         assert!(content.contains("<fcpxml version=\"1.10\">"));
         assert!(content.contains("file:///Users/test/clip%201.mp4"));
+        assert!(content.contains(
+            "offset=\"500000/1000000s\" start=\"100000/1000000s\" duration=\"3500000/1000000s\""
+        ));
+        assert!(content.contains("A &amp; B"));
+        assert!(content.contains("<title ref=\"basicTitle\""));
         let _ = fs::remove_file(&out);
     }
 }

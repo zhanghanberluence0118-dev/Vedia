@@ -33,9 +33,27 @@ pub fn export_jianying_draft(
     let ep = project
         .active_episode()
         .ok_or_else(|| VediaError::new("no_episode", "找不到当前集"))?;
-    let draft_name = format!("{}_{}", sanitize_name(&project.name), sanitize_name(&ep.title));
-    let draft_dir = parent_dir.join(&draft_name);
-    fs::create_dir_all(&draft_dir).map_err(|e| VediaError::io("创建剪映草稿目录", e))?;
+    let draft_name = format!(
+        "{}_{}",
+        sanitize_name(&project.name),
+        sanitize_name(&ep.title)
+    );
+    fs::create_dir_all(parent_dir).map_err(|e| VediaError::io("创建草稿父目录", e))?;
+    // A previous draft may already contain manual edits from Jianying.
+    let mut suffix = 1;
+    let (draft_name, draft_dir) = loop {
+        let name = if suffix == 1 {
+            draft_name.clone()
+        } else {
+            format!("{draft_name}_{suffix}")
+        };
+        let dir = parent_dir.join(&name);
+        match fs::create_dir(&dir) {
+            Ok(()) => break (name, dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => suffix += 1,
+            Err(e) => return Err(VediaError::io("创建剪映草稿目录", e)),
+        }
+    };
 
     let (fps_n, fps_d) = parse_fps(&project.settings.fps);
     let fps_f = (fps_n as f64) / (fps_d as f64);
@@ -97,7 +115,9 @@ pub fn export_jianying_draft(
         if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
             let mat_id = new_id().to_uppercase();
             let seg_id = new_id().to_uppercase();
-            let vdur = (vtake.trim_out_us - vtake.trim_in_us).max(100_000);
+            let vdur = (vtake.trim_out_us - vtake.trim_in_us)
+                .max(100_000)
+                .min(shot.duration_us);
             audios_mat.push(json!({
                 "id": mat_id,
                 "type": "extract_music",
@@ -173,7 +193,11 @@ pub fn export_jianying_draft(
         if let Some(asset) = project.asset(&bgm.asset_id) {
             let mat_id = new_id().to_uppercase();
             let seg_id = new_id().to_uppercase();
-            let dur = (bgm.trim_out_us - bgm.trim_in_us).max(100_000);
+            let dur =
+                (bgm.trim_out_us - bgm.trim_in_us).min(total_duration_us - bgm.timeline_start_us);
+            if dur <= 0 {
+                continue;
+            }
             audios_mat.push(json!({
                 "id": mat_id,
                 "type": "music",
@@ -215,13 +239,14 @@ pub fn export_jianying_draft(
             "segments": voice_segments
         }));
     }
-    if !bgm_segments.is_empty() {
+    // Overlapping music cues need independent tracks.
+    for segment in bgm_segments {
         tracks.push(json!({
             "id": new_id().to_uppercase(),
             "type": "audio",
             "attribute": 0,
             "flag": 0,
-            "segments": bgm_segments
+            "segments": [segment]
         }));
     }
     if !text_segments.is_empty() {
@@ -350,6 +375,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(draft_json["duration"], 3_000_000);
+        let again = export_jianying_draft(&proj, &tmp).unwrap();
+        assert_ne!(again.draft_dir, res.draft_dir);
         let _ = fs::remove_dir_all(&tmp);
     }
 }

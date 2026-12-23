@@ -22,3 +22,20 @@
     background: rgba(148, 163, 184, 0.4);
   }
 }
+
+.drop-target {
+  outline: 2px solid #a5b4fc;
+  outline-offset: -3px;
+  box-shadow: inset 0 0 32px #6366f166;
+}
+button:focus-visible {
+  outline: 2px solid #a5b4fc;
+  outline-offset: -2px;
+}
+header > div { white-space: nowrap; }
+@media (max-width: 1260px) {
+  header { gap: 6px !important; }
+  header > div { gap: 4px !important; }
+  header > div:first-child input { min-width: 60px; width: 10vw; }
+  header button { padding-inline: 6px !important; }
+}
