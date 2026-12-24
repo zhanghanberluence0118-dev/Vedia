@@ -244,3 +244,50 @@ fn split_reorder_trim_delete_and_duration_resolve_keep_undo() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn checkpoints_keep_a_few_older_copies_and_restore_after_confirming_the_name() {
+    let root = std::env::temp_dir().join(format!(
+        "vedia-history-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let mut editor = Editor::create(&root, "回退", "16:9", "25/1").unwrap();
+    let scene = editor.project.episodes[0].scenes[0].id.clone();
+    editor.add_shot(&scene, "第一镜").unwrap();
+    assert_eq!(editor.checkpoints().len(), 1);
+    let first = editor.checkpoints()[0].name.clone();
+    editor.add_shot(&scene, "第二镜").unwrap();
+    assert_eq!(editor.checkpoints().len(), 1, "快速连续修改只留一份旧项目");
+    assert_eq!(editor.project.episodes[0].scenes[0].shots.len(), 2);
+    assert!(editor.save_file_marked().unwrap());
+    assert!(editor.checkpoints().len() >= 2);
+    editor.restore_checkpoint(&first).unwrap();
+    assert!(editor.project.episodes[0].scenes[0].shots.is_empty());
+    assert!(!editor.can_undo());
+
+    for n in 0..10 {
+        editor.add_shot(&scene, &format!("镜{n}")).unwrap();
+        let _ = editor.save_file_marked().unwrap();
+    }
+    assert_eq!(editor.checkpoints().len(), 8);
+    let err = editor.restore_checkpoint("../project.json").unwrap_err();
+    assert_eq!(err.code, "invalid_name");
+    let other_root = root.join("other-parent");
+    let other = Editor::create(&other_root, "另一", "16:9", "25/1").unwrap();
+    let foreign = fs::read_to_string(other.dir.join("project.json")).unwrap();
+    fs::write(
+        editor.dir.join("history").join("project-1700000000000.json"),
+        foreign,
+    )
+    .unwrap();
+    let err = editor
+        .restore_checkpoint("project-1700000000000.json")
+        .unwrap_err();
+    assert_eq!(err.code, "invalid_project");
+    assert_eq!(editor.project.episodes[0].scenes[0].shots.len(), 10);
+    let _ = fs::remove_dir_all(&root);
+}
