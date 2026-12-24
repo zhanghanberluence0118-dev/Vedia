@@ -1,0 +1,113 @@
+name: Build Vedia macOS App (.dmg)
+
+on:
+  push:
+    branches:
+      - main
+      - "refactor/**"
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Generate Tauri icon set
+        run: npx tauri icon src-tauri/icons/icon.png
+
+      - name: Check out FFmpeg 7.1.6
+        uses: actions/checkout@v4
+        with:
+          repository: FFmpeg/FFmpeg
+          ref: bfc1195a2bc9b3d88cd4d1fddfb23193a6ef08ee
+          path: media-source
+          persist-credentials: false
+
+      - name: Cache native FFmpeg executables
+        id: media
+        uses: actions/cache/restore@v4
+        with:
+          path: src-tauri/binaries
+          key: ffmpeg-7.1.6-bfc1195-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-media-macos.sh') }}
+
+      - name: Build local-only FFmpeg tools with VideoToolbox
+        run: |
+          git -C media-source archive --prefix=ffmpeg-7.1.6/ --format=tar.gz HEAD > ffmpeg-7.1.6.tar.gz
+          if [[ "${{ steps.media.outputs.cache-hit }}" != "true" ]]; then
+            scripts/build-media-macos.sh media-source src-tauri/binaries
+          fi
+          target="$(rustc -vV | awk '/^host:/ {print $2}')"
+          mkdir -p "$RUNNER_TEMP/vedia-media"
+          for tool in ffmpeg ffprobe; do
+            ln -s "$GITHUB_WORKSPACE/src-tauri/binaries/$tool-$target" "$RUNNER_TEMP/vedia-media/$tool"
+            "$RUNNER_TEMP/vedia-media/$tool" -version
+          done
+          echo "$RUNNER_TEMP/vedia-media" >> "$GITHUB_PATH"
+
+      - name: Save compiled media tools
+        if: steps.media.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: src-tauri/binaries
+          key: ${{ steps.media.outputs.cache-primary-key }}
+
+      - name: Typecheck & build frontend
+        run: npm run build
+
+      - name: Run Rust and VideoToolbox tests
+        shell: bash
+        run: |
+          # Serialize media tests on the shared VideoToolbox encoder.
+          set -o pipefail
+          log="$RUNNER_TEMP/vedia-rust.log"
+          if ! cargo test --locked --manifest-path src-tauri/Cargo.toml -- --test-threads=1 2>&1 | tee "$log"; then
+            python3 scripts/report-build-error.py "$log"
+            exit 1
+          fi
+
+      - name: Build Tauri macOS bundle (.dmg & .app)
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/vedia-bundle.log"
+          if ! npx tauri build --bundles dmg,app 2>&1 | tee "$log"; then
+            python3 scripts/report-build-error.py "$log"
+            exit 1
+          fi
+
+      - name: Verify macOS bundle
+        run: |
+          test -f "$(find src-tauri/target/release/bundle/dmg -name '*.dmg' -print -quit)"
+          for tool in ffmpeg ffprobe; do
+            "src-tauri/target/release/bundle/macos/Vedia.app/Contents/MacOS/$tool" -version
+          done
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vedia-macOS-DMG
+          path: |
+            src-tauri/target/release/bundle/dmg/*.dmg
+            ffmpeg-7.1.6.tar.gz
+            media-source/COPYING.LGPLv2.1
+            scripts/build-media-macos.sh
+          if-no-files-found: error

@@ -1,0 +1,33 @@
+[package]
+name = "vedia"
+version = "0.2.0"
+description = "Vedia — AI 短剧导演组装台 (分镜多版本选片 + 粗剪 + 剪映/达芬奇导出)"
+authors = ["Vedia"]
+edition = "2021"
+publish = false
+
+[lib]
+name = "vedia_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { optional = true, version = "2", features = [] }
+
+[dependencies]
+tauri = { optional = true, version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-fs = { version = "2", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+csv = "1.3"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-fs"]
+
+[[bin]]
+name = "vedia"
+path = "src/main.rs"
+required-features = ["desktop"]
