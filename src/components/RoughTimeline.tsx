@@ -47,11 +47,26 @@ function Playhead({
 }) {
   const x = useWorkbenchStore((s) => (s.playheadUs * zoom) / 1e6);
   const playing = useWorkbenchStore((s) => s.isPlaying);
+  const zoomRef = useRef(zoom);
+  useEffect(() => {
+    const view = scroll.current;
+    if (!view) {
+      zoomRef.current = zoom;
+      return;
+    }
+    if (zoomRef.current !== zoom) {
+      const playhead = useWorkbenchStore.getState().playheadUs;
+      const x = (playhead * zoom) / 1e6;
+      view.scrollLeft = Math.max(0, x - view.clientWidth / 2);
+      zoomRef.current = zoom;
+    }
+  }, [zoom, scroll]);
   useEffect(() => {
     const view = scroll.current;
     if (!view || dragging) return;
-    if (x < view.scrollLeft || x > view.scrollLeft + view.clientWidth - 12)
-      view.scrollLeft = Math.max(0, x - (playing ? 40 : view.clientWidth / 2));
+    const margin = playing ? view.clientWidth * 0.35 : view.clientWidth / 2;
+    if (x < view.scrollLeft + 16 || x > view.scrollLeft + view.clientWidth - 16)
+      view.scrollLeft = Math.max(0, x - margin);
   }, [x, playing, dragging, scroll]);
   return (
     <div
@@ -80,9 +95,12 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
   const ep = project.episodes.find((e) => e.id === project.active_episode_id);
   const shots = useMemo(() => assembleEpisode(project), [project]);
   const total = shots.reduce((t, s) => t + s.duration_us, 0);
-  const [zoom, setZoom] = useState(72);
+  const zoom = useWorkbenchStore((s) => s.timelineZoom);
+  const setZoom = useWorkbenchStore((s) => s.setTimelineZoom);
   const [drag, setDrag] = useState<Drag | null>(null);
+  const [snapAt, setSnapAt] = useState<number | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
+  const playheadUs = useWorkbenchStore((s) => s.playheadUs);
   const px = (us: number) => (us * zoom) / 1e6;
   const frame = frameUs(project.settings.fps);
   const [musicId, setMusicId] = useState("");
@@ -132,12 +150,34 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
           if (!active) return;
           const delta = Math.round(((e.clientX - drag.origin) * 1e6) / zoom / frame);
           const next = take[edge] + Math.round(delta * frame);
-          const value = left
+          let value = left
             ? Math.max(0, Math.min(take.trim_out_us - 100000, next))
             : Math.min(asset.duration_us, Math.max(take.trim_in_us + 100000, next));
+          let snapped: number | null = null;
+          if (!e.altKey) {
+            const timelineEdge =
+              shot.timeline_start_us + (left ? 0 : shot.duration_us) + (value - take[edge]);
+            const points = [
+              playheadUs,
+              ...shots.flatMap((s) => [s.timeline_start_us, s.timeline_start_us + s.duration_us]),
+            ];
+            const hit = points.find((p) => Math.abs(px(p - timelineEdge)) <= 6);
+            if (hit !== undefined) {
+              const deltaUs = hit - timelineEdge;
+              const candidate = value + deltaUs;
+              value = left
+                ? Math.max(0, Math.min(take.trim_out_us - 100000, candidate))
+                : Math.min(asset.duration_us, Math.max(take.trim_in_us + 100000, candidate));
+              snapped = hit;
+            }
+          }
+          setSnapAt(snapped);
           setDrag({ ...drag, value });
         }}
-        onPointerCancel={() => setDrag(null)}
+        onPointerCancel={() => {
+          setDrag(null);
+          setSnapAt(null);
+        }}
         onPointerUp={() => {
           if (!active) return;
           if (drag.value !== take[edge]) {
@@ -148,6 +188,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
             );
           }
           setDrag(null);
+          setSnapAt(null);
         }}
       >
         │
@@ -181,8 +222,11 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
         </span>
         <span className="flex-1 truncate">
           {drag
-            ? "源片位置 " + (drag.value / 1e6).toFixed(3) + " s"
-            : "空格 播放　← → 切镜　, . 逐帧　Q W 剪头尾　1–9 切版本"}
+            ? "源片位置 " +
+              (drag.value / 1e6).toFixed(3) +
+              " s" +
+              (snapAt !== null ? " · 已吸附" : "")
+            : "空格 播放　J K L 穿梭　← → 切镜　, . 逐帧　Q W 剪头尾　[ ] 切版本　C 对照"}
         </span>
         <div className="flex items-center gap-1">
           <button
@@ -226,7 +270,15 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
           <div className="h-9 flex items-center text-amber-300">配乐</div>
           <div className="h-8 flex items-center text-sky-300">字幕</div>
         </div>
-        <div ref={scroll} className="flex-1 overflow-x-auto overflow-y-hidden pb-1.5">
+        <div
+          ref={scroll}
+          className="flex-1 overflow-x-auto overflow-y-hidden pb-1.5"
+          onWheel={(e) => {
+            if (!e.ctrlKey && !e.metaKey) return;
+            e.preventDefault();
+            setZoom(zoom * (e.deltaY > 0 ? 0.9 : 1.1));
+          }}
+        >
           <div className="relative min-w-full" style={{ width: px(total) + 60 }}>
             <div
               className="h-6 relative bg-surface-950/60 cursor-crosshair touch-none"
@@ -413,6 +465,12 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
                   ),
               )}
             </div>
+            {snapAt !== null && (
+              <div
+                className="absolute inset-y-0 w-px bg-amber-300 z-20 pointer-events-none"
+                style={{ left: px(snapAt) }}
+              />
+            )}
             <Playhead scroll={scroll} zoom={zoom} dragging={!!drag} />
           </div>
         </div>

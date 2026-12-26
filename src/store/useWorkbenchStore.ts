@@ -148,6 +148,8 @@ interface WorkbenchState {
   selectedShotId: string | null;
   playheadUs: number;
   isPlaying: boolean;
+  shuttleRate: number;
+  timelineZoom: number;
   /** Killer feature: when switching takes, auto-play prev 1s -> current -> next 1s */
   contextLoopEnabled: boolean;
   loopRange: { startUs: number; endUs: number; reviewId?: string } | null;
@@ -165,6 +167,8 @@ interface WorkbenchState {
   setBusy: (label: string | null) => void;
   setPlayheadUs: (us: number) => void;
   setIsPlaying: (playing: boolean) => void;
+  setShuttleRate: (rate: number) => void;
+  setTimelineZoom: (zoom: number) => void;
   toggleContextLoop: () => void;
   loopReview: (id: string, time: number) => void;
   selectShot: (shotId: string, jumpPlayhead?: boolean) => void;
@@ -249,7 +253,7 @@ function mutateProject(
   const undoStack = continued ? state.undoStack : [...state.undoStack.slice(-39), state.project];
   return {
     project: clone,
-    ...(state.loopRange?.reviewId ? { isPlaying: false } : {}),
+    ...(state.loopRange?.reviewId ? { isPlaying: false, shuttleRate: 0 } : {}),
     editGroup: editKey ? { key: editKey, time } : null,
     loopRange: null,
     undoStack,
@@ -282,6 +286,7 @@ function restoreSelection(project: Project, selected: string | null) {
     selectedShotId: shot?.shot_id ?? null,
     playheadUs: shot?.timeline_start_us ?? 0,
     isPlaying: false,
+    shuttleRate: 0,
     loopRange: null,
   };
 }
@@ -294,6 +299,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   selectedShotId: initialShotId,
   playheadUs: 0,
   isPlaying: false,
+  shuttleRate: 0,
+  timelineZoom: 72,
   contextLoopEnabled: true,
   loopRange: null,
   toolchain: null,
@@ -307,13 +314,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   clearToast: () => set({ toast: null }),
   setBusy: (busyLabel) => set({ busyLabel }),
   setPlayheadUs: (playheadUs) => set({ playheadUs: Math.max(0, playheadUs) }),
-  setIsPlaying: (isPlaying) => set({ isPlaying, loopRange: null }),
+  setIsPlaying: (isPlaying) =>
+    set({ isPlaying, shuttleRate: isPlaying ? 1 : 0, loopRange: null }),
+  setShuttleRate: (rate) =>
+    set({
+      shuttleRate: rate,
+      isPlaying: rate !== 0,
+      loopRange: null,
+    }),
+  setTimelineZoom: (zoom) => set({ timelineZoom: Math.min(240, Math.max(24, Math.round(zoom))) }),
   loopReview: (reviewId, time) =>
     set((state) => {
       const total = assembleEpisode(state.project).reduce((sum, s) => sum + s.duration_us, 0);
       const startUs = Math.max(0, time - 1e6);
       const endUs = Math.min(total, time + 1e6);
-      return { isPlaying: true, playheadUs: startUs, loopRange: { startUs, endUs, reviewId } };
+      return {
+        isPlaying: true,
+        shuttleRate: 1,
+        playheadUs: startUs,
+        loopRange: { startUs, endUs, reviewId },
+      };
     }),
   toggleContextLoop: () =>
     set((s) => ({
@@ -487,6 +507,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         selectedShotId: firstShot,
         playheadUs: 0,
         isPlaying: false,
+        shuttleRate: 0,
         loopRange: null,
       };
     }),
@@ -744,6 +765,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         selectedShotId: shotId,
         playheadUs: state.contextLoopEnabled ? startUs : shot.timeline_start_us,
         isPlaying: state.contextLoopEnabled,
+        shuttleRate: state.contextLoopEnabled ? 1 : 0,
         loopRange: state.contextLoopEnabled ? { startUs, endUs } : null,
       };
     }),

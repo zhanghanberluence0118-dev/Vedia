@@ -9,13 +9,15 @@ interface Props {
   path:string | null;
   close:()=>void;
   deliver:(kind:"srt"|"csv")=>void;
+  cacheLabel?:string;
+  clearCache?:()=>void;
   create:()=>void;
   saveAs:()=>void;
   restore:(draft:Draft)=>void;
   remove:(id:string)=>void;
 }
 
-export function ProjectMenu({drafts,last,failed,path,close,create,saveAs,restore,remove,deliver}:Props) {
+export function ProjectMenu({drafts,last,failed,path,close,create,saveAs,restore,remove,deliver,cacheLabel,clearCache}:Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [deleting,setDeleting] = useState("");
   useEffect(()=>{
@@ -39,6 +41,16 @@ export function ProjectMenu({drafts,last,failed,path,close,create,saveAs,restore
       <button className="p-3 rounded bg-surface-800 hover:bg-surface-700" onClick={()=>deliver("srt")}>导出字幕 SRT</button>
       <button className="p-3 rounded bg-surface-800 hover:bg-surface-700" onClick={()=>deliver("csv")}>导出分镜清单 CSV</button>
     </div>
+    {clearCache && (
+      <>
+        <h3 className="text-sm font-semibold border-t pt-4">预览缓存</h3>
+        <p className="text-slate-400 mt-2">轻量预览只在系统无法直接播放时生成，占用有上限，可随时清空。原片不会被改写。</p>
+        <div className="flex items-center gap-3 my-3">
+          <span className="text-slate-300">{cacheLabel ?? "尚未生成预览缓存"}</span>
+          <button className="p-2 rounded bg-surface-800 hover:bg-surface-700" onClick={clearCache}>清空预览缓存</button>
+        </div>
+      </>
+    )}
     <h3 className="flex items-center gap-2 font-semibold text-sm border-t pt-4"><History size={15}/>本机恢复草稿</h3>
     <p className="text-slate-400 mt-2 mb-3 leading-relaxed">桌面版在停笔约 2 秒后记录未保存的修改，连续编辑时约每 10 秒记录一次。草稿只含工程数据和素材路径。恢复后需要另行保存。</p>
     {failed && <p className="text-amber-300">本机恢复存储异常，请手动保存工程。</p>}

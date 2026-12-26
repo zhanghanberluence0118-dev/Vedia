@@ -1,6 +1,6 @@
 import { TakeNote } from "./TakeNote";
 import { Check, FileText, Mic, Plus, Star, Trash2, Video, Volume2, XCircle } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { errorMessage, pickAndProbeMedia, toPlayableUrl } from "../lib/api";
 import { formatSec } from "../lib/time";
 import { TakeComparison } from "./TakeComparison";
@@ -34,6 +34,38 @@ export function VersionPool() {
     }
   }
   const assetMap = new Map(project.assets.map((a) => [a.id, a]));
+
+  useEffect(() => {
+    const onReview = (event: Event) => {
+      if (!shot) return;
+      const action = (event as CustomEvent<string>).detail;
+      if (tab !== "picture" || !shot.picture_takes.length) return;
+      const list = shot.picture_takes;
+      const idx = Math.max(
+        0,
+        list.findIndex((t) => t.id === shot.active_picture_id),
+      );
+      if (action === "prev" || action === "next") {
+        const next = list[(idx + (action === "next" ? 1 : list.length - 1)) % list.length];
+        if (next) activateTake(shot.id, "picture", next.id);
+        return;
+      }
+      if (action === "compare") {
+        const other = list.find((t) => t.id !== shot.active_picture_id) ?? list[(idx + 1) % list.length];
+        if (!other || other.id === shot.active_picture_id) return;
+        const state = useWorkbenchStore.getState();
+        state.setIsPlaying(false);
+        const assembled = assembleEpisode(project).find((s) => s.shot_id === shot.id);
+        const offset = state.playheadUs - (assembled?.timeline_start_us ?? 0);
+        setComparison({
+          id: other.id,
+          offset: assembled && offset < assembled.duration_us ? offset : 0,
+        });
+      }
+    };
+    window.addEventListener("vedia-review", onReview);
+    return () => window.removeEventListener("vedia-review", onReview);
+  }, [tab, shot, project, activateTake]);
 
   if (!shot) {
     return (

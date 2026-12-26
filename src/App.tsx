@@ -60,7 +60,48 @@ export default function App() {
         return;
       }
 
+      if ((e.metaKey || e.ctrlKey) && (e.key === "=" || e.key === "+" || e.key === "-" || e.key === "_")) {
+        e.preventDefault();
+        const zoom = state.timelineZoom;
+        state.setTimelineZoom(e.key === "-" || e.key === "_" ? zoom / 1.2 : zoom * 1.2);
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.code === "Equal" || e.code === "Minus") {
+        e.preventDefault();
+        const zoom = state.timelineZoom;
+        state.setTimelineZoom(e.code === "Minus" ? zoom / 1.2 : zoom * 1.2);
+        return;
+      }
+      if (e.code === "KeyJ" || e.code === "KeyK" || e.code === "KeyL") {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (e.code === "KeyK") {
+          state.setIsPlaying(false);
+          return;
+        }
+        const current = state.shuttleRate;
+        if (e.code === "KeyL") {
+          const next = current >= 4 ? 4 : current >= 2 ? 4 : current >= 1 ? 2 : 1;
+          if (!state.isPlaying && state.playheadUs >= assembleEpisode(state.project).reduce((n, s) => n + s.duration_us, 0))
+            state.setPlayheadUs(0);
+          state.setShuttleRate(next);
+        } else {
+          const next = current <= -4 ? -4 : current <= -2 ? -4 : current <= -1 ? -2 : -1;
+          state.setShuttleRate(next);
+        }
+        return;
+      }
+      if (e.code === "BracketLeft" || e.code === "BracketRight" || e.code === "KeyC") {
+        e.preventDefault();
+        if (e.repeat) return;
+        window.dispatchEvent(
+          new CustomEvent("vedia-review", {
+            detail: e.code === "KeyC" ? "compare" : e.code === "BracketLeft" ? "prev" : "next",
+          }),
+        );
+        return;
+      }
       if (e.code === "KeyN") {
         e.preventDefault();
         if (!e.repeat) addReview();

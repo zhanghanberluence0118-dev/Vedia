@@ -653,6 +653,88 @@ test("整集方案：命名防重、跨集隔离、删除与撤销", async ({ pa
   await expect(page.getByText("剪辑方案 1")).toBeVisible();
 });
 
+test("JKL 穿梭、缩放和括号键切换候选", async ({ page }) => {
+  await openEpisode(page);
+  await page.keyboard.press("l");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async () =>
+          (await import("/src/store/useWorkbenchStore.ts")).useWorkbenchStore.getState().shuttleRate,
+      ),
+    )
+    .toBe(1);
+  await page.keyboard.press("l");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async () =>
+          (await import("/src/store/useWorkbenchStore.ts")).useWorkbenchStore.getState().shuttleRate,
+      ),
+    )
+    .toBe(2);
+  await page.keyboard.press("k");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async () =>
+          (await import("/src/store/useWorkbenchStore.ts")).useWorkbenchStore.getState().isPlaying,
+      ),
+    )
+    .toBeFalsy();
+  await page.keyboard.press("j");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async () =>
+          (await import("/src/store/useWorkbenchStore.ts")).useWorkbenchStore.getState().shuttleRate,
+      ),
+    )
+    .toBe(-1);
+  await page.keyboard.press("k");
+  const zoom = () =>
+    page.evaluate(
+      async () =>
+        (await import("/src/store/useWorkbenchStore.ts")).useWorkbenchStore.getState().timelineZoom,
+    );
+  const before = await zoom();
+  await page.keyboard.press("=");
+  expect(await zoom()).toBeGreaterThan(before);
+  await page.keyboard.press("]");
+  await expect(page.getByText("镜头 1 · 抽卡版本池")).toBeVisible();
+  await page.keyboard.press("c");
+  await expect(page.getByRole("dialog", { name: "版本对照" })).toBeVisible();
+  await page.keyboard.press("Period");
+  await page.keyboard.press("Escape");
+});
+
+test("无法解码的画面给出诊断，不留下黑屏监视器", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => {
+    const { useWorkbenchStore: store, assembleEpisode } = await import(
+      "/src/store/useWorkbenchStore.ts"
+    );
+    const broken = URL.createObjectURL(new Blob(["not-a-video"], { type: "video/mp4" }));
+    const state = store.getState();
+    const shot = assembleEpisode(state.project)[0];
+    state.attachAssetsToShot(shot.shot_id, "picture", [
+      {
+        id: "broken.mp4",
+        file_name: "broken.mp4",
+        kind: "video",
+        duration_us: 3000000,
+        source_path: broken,
+        has_audio: false,
+        thumbnail_path: null,
+        width: 320,
+        height: 180,
+      },
+    ]);
+  });
+  await expect(page.getByText(/无法被系统预览直接解码|浏览器预览无法转码/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "生成轻量预览" })).toBeVisible();
+});
+
 test("整集方案：补镜记录与版本独立保存，重新指定素材检查旧方案长度", async ({ page }) => {
   await openEpisode(page);
   await markHere(page, "补拍雨夜");

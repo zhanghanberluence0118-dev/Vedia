@@ -24,6 +24,8 @@ import {
   exportMp4Dialog,
   openProjectDialog,
   saveProjectDialog,
+  previewCacheStatus,
+  clearPreviewCache,
 } from "../lib/api";
 import { ProjectMenu } from "./ProjectMenu";
 import { useRecovery, type Draft } from "../lib/recovery";
@@ -41,12 +43,19 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
   const project = useWorkbenchStore((s) => s.project);
   const [saved, setSaved] = useState<Project | null>(project);
   const [menu, setMenu] = useState(false);
+  const [cacheLabel, setCacheLabel] = useState("尚未生成预览缓存");
   const dirty = saved !== project;
   const recovery = useRecovery(project, dirty);
   const hasRecovery = recovery.drafts.length > 0;
   const showMenu = () => {
     useWorkbenchStore.getState().setIsPlaying(false);
     setMenu(true);
+    void previewCacheStatus().then((status) => {
+      if (!status) return;
+      const mb = (status.bytes / (1024 * 1024)).toFixed(1);
+      const limit = Math.round(status.limit_bytes / (1024 * 1024));
+      setCacheLabel(`${status.files} 个文件 · ${mb} MB / ${limit} MB`);
+    });
   };
   const projectPath = useWorkbenchStore((s) => s.projectPath);
   const undoStack = useWorkbenchStore((s) => s.undoStack);
@@ -280,6 +289,14 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
             void handleSave(true);
           }}
           restore={(d) => void replace(d)}
+          cacheLabel={cacheLabel}
+          clearCache={() => {
+            void clearPreviewCache().then((status) => {
+              if (!status) return;
+              setCacheLabel("预览缓存已清空");
+              showToast("success", "已清空轻量预览缓存");
+            });
+          }}
         />
       )}
       {/* Brand + Project Meta */}

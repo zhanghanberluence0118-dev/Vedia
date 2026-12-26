@@ -77,7 +77,7 @@ pub fn detect_toolchain() -> ToolchainStatus {
     }
 }
 
-fn pick_best_h264_encoder(ffmpeg: &Path) -> (String, bool) {
+pub(crate) fn pick_best_h264_encoder(ffmpeg: &Path) -> (String, bool) {
     let out = Command::new(ffmpeg)
         .args(["-hide_banner", "-encoders"])
         .stdin(Stdio::null())
