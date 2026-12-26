@@ -1,5 +1,6 @@
 use crate::timeutil::{new_id, now_iso};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 pub const SCHEMA_VERSION: u32 = 2;
 
@@ -235,6 +236,7 @@ impl Project {
         let Some(ep) = self.active_episode() else {
             return Vec::new();
         };
+        let assets: HashMap<&str, &Asset> = self.assets.iter().map(|a| (a.id.as_str(), a)).collect();
         let mut out = Vec::new();
         let mut cursor = 0i64;
         for scene in &ep.scenes {
@@ -246,7 +248,7 @@ impl Project {
                     .cloned();
                 let pic_asset = pic_take
                     .as_ref()
-                    .and_then(|t| self.asset(&t.asset_id))
+                    .and_then(|t| assets.get(t.asset_id.as_str()).copied())
                     .cloned();
 
                 let voice_take = shot
@@ -256,7 +258,7 @@ impl Project {
                     .cloned();
                 let voice_asset = voice_take
                     .as_ref()
-                    .and_then(|t| self.asset(&t.asset_id))
+                    .and_then(|t| assets.get(t.asset_id.as_str()).copied())
                     .cloned();
 
                 let pic_dur = pic_take

@@ -25,38 +25,62 @@ pub struct Mp4ExportResult {
     pub duration_us: i64,
 }
 
-/// Locate bundled sidecar binary first (inside `.app/Contents/MacOS/`), then fall back to PATH.
+fn binary_file_names(name: &str) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        if name.to_ascii_lowercase().ends_with(".exe") {
+            vec![name.to_string()]
+        } else {
+            vec![name.to_string(), format!("{name}.exe")]
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        vec![name.to_string()]
+    }
+}
+
+fn find_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
+    for file_name in binary_file_names(name) {
+        let direct = dir.join(&file_name);
+        if direct.is_file() {
+            return Some(direct);
+        }
+    }
+    // Dev mode sidecar with target triple, e.g. ffmpeg-x86_64-pc-windows-msvc.exe
+    if let Ok(entries) = fs::read_dir(dir) {
+        let prefix = format!("{name}-");
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let s = fname.to_string_lossy();
+            if s.starts_with(&prefix) && entry.path().is_file() {
+                return Some(entry.path());
+            }
+        }
+    }
+    None
+}
+
+/// Locate bundled sidecar binary first (inside `.app/Contents/MacOS/` or next to the
+/// Windows executable), then fall back to PATH.
 pub fn resolve_binary(name: &str) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let direct = dir.join(name);
-            if direct.is_file() {
-                return Some(direct);
-            }
-            // Dev mode sidecar with target triple
-            if let Ok(entries) = fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    let fname = entry.file_name();
-                    let s = fname.to_string_lossy();
-                    if s.starts_with(&format!("{name}-")) && entry.path().is_file() {
-                        return Some(entry.path());
-                    }
-                }
+            if let Some(found) = find_in_dir(dir, name) {
+                return Some(found);
             }
         }
     }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
+            if let Some(found) = find_in_dir(&dir, name) {
+                return Some(found);
             }
         }
     }
     for prefix in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-        let p = PathBuf::from(prefix).join(name);
-        if p.is_file() {
-            return Some(p);
+        if let Some(found) = find_in_dir(Path::new(prefix), name) {
+            return Some(found);
         }
     }
     None
@@ -88,8 +112,17 @@ fn pick_best_h264_encoder(ffmpeg: &Path) -> (String, bool) {
         if text.contains("h264_videotoolbox") {
             return ("h264_videotoolbox".to_string(), true);
         }
+        // Packaged Windows builds ship an LGPL FFmpeg without libx264.
+        #[cfg(target_os = "windows")]
+        if text.contains("h264_mf") {
+            return ("h264_mf".to_string(), true);
+        }
         if text.contains("libx264") {
             return ("libx264".to_string(), false);
+        }
+        #[cfg(not(target_os = "windows"))]
+        if text.contains("h264_mf") {
+            return ("h264_mf".to_string(), false);
         }
     }
     ("libx264".to_string(), false)
@@ -123,6 +156,16 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
         .and_then(|n| n.to_str())
         .unwrap_or("untitled")
         .to_string();
+    match fs::metadata(source_path) {
+        Ok(meta) if meta.len() == 0 => {
+            return Err(VediaError::new(
+                "invalid_media",
+                format!("{file_name} 是空文件，无法导入。"),
+            ));
+        }
+        Ok(_) => {}
+        Err(err) => return Err(VediaError::io("读取素材文件", err)),
+    }
     let asset_id = new_id();
 
     let mut duration_us: i64 = if kind == AssetKind::Image {
@@ -261,6 +304,36 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
         has_audio,
         thumbnail_path,
     })
+}
+
+fn discard_generated_thumbs(assets: &[Asset], thumb_cache_dir: &Path) {
+    for asset in assets {
+        if asset.kind == AssetKind::Image {
+            continue;
+        }
+        if let Some(thumb) = &asset.thumbnail_path {
+            let thumb_path = Path::new(thumb);
+            if thumb_path.starts_with(thumb_cache_dir) {
+                let _ = fs::remove_file(thumb_path);
+            }
+        }
+    }
+}
+
+/// Probe a batch of local files. On the first failure, remove thumbnails created
+/// for earlier files so a cancelled or rejected import does not leak cache.
+pub fn probe_assets(paths: &[PathBuf], thumb_cache_dir: &Path) -> Result<Vec<Asset>, VediaError> {
+    let mut assets = Vec::with_capacity(paths.len());
+    for path in paths {
+        match probe_asset(path, thumb_cache_dir) {
+            Ok(asset) => assets.push(asset),
+            Err(err) => {
+                discard_generated_thumbs(&assets, thumb_cache_dir);
+                return Err(err);
+            }
+        }
+    }
+    Ok(assets)
 }
 
 fn require_audio(project: &Project, id: &str, label: &str) -> Result<(), VediaError> {
@@ -517,6 +590,19 @@ pub fn render_mp4(
             "-pix_fmt".into(),
             "yuv420p".into(),
         ]);
+    } else if encoder == "h264_mf" {
+        args.extend([
+            "-r:v".into(),
+            rate.clone(),
+            "-fps_mode:v".into(),
+            "cfr".into(),
+            "-c:v".into(),
+            "h264_mf".into(),
+            "-b:v".into(),
+            "8M".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+        ]);
     } else {
         args.extend([
             "-c:v".into(),
@@ -558,9 +644,9 @@ pub fn render_mp4(
         return Err(cancelled());
     }
 
-    if let Err(err) = fs::rename(&stage, output_path) {
+    if let Err(err) = crate::documents::replace_destination(&stage, output_path) {
         let _ = fs::remove_file(&stage);
-        return Err(VediaError::io("保存导出视频", err));
+        return Err(err);
     }
 
     let srt_path = crate::documents::sidecar(output_path, &assembled)?;

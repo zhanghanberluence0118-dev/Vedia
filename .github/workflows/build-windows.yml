@@ -1,0 +1,164 @@
+name: Build Vedia Windows App
+
+on:
+  push:
+    branches:
+      - main
+      - "refactor/**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Generate Tauri icon set
+        run: npx tauri icon src-tauri/icons/icon.png
+
+      - name: Check out FFmpeg 7.1.6
+        uses: actions/checkout@v4
+        with:
+          repository: FFmpeg/FFmpeg
+          ref: bfc1195a2bc9b3d88cd4d1fddfb23193a6ef08ee
+          path: media-source
+          persist-credentials: false
+
+      - name: Cache native FFmpeg executables
+        id: media
+        uses: actions/cache/restore@v4
+        with:
+          path: src-tauri/binaries
+          key: ffmpeg-7.1.6-bfc1195-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-media-windows.sh') }}
+
+      - name: Setup MSYS2
+        if: steps.media.outputs.cache-hit != 'true'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-nasm
+            mingw-w64-x86_64-yasm
+            mingw-w64-x86_64-zlib
+            make
+            diffutils
+            coreutils
+
+      - name: Archive FFmpeg corresponding source
+        shell: bash
+        run: git -C media-source archive --prefix=ffmpeg-7.1.6/ --format=tar.gz HEAD > ffmpeg-7.1.6.tar.gz
+
+      - name: Resolve Windows target triple
+        id: triple
+        shell: bash
+        run: echo "value=$(rustc -vV | awk '/^host:/ {print $2}')" >> "$GITHUB_OUTPUT"
+
+      - name: Build local-only FFmpeg tools with Media Foundation
+        if: steps.media.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: bash scripts/build-media-windows.sh media-source src-tauri/binaries "${{ steps.triple.outputs.value }}"
+
+      - name: Stage media tools on PATH
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$(rustc -vV | awk '/^host:/ {print $2}')"
+          test -s "src-tauri/binaries/ffmpeg-$target.exe"
+          test -s "src-tauri/binaries/ffprobe-$target.exe"
+          mkdir -p "$RUNNER_TEMP/vedia-media"
+          for tool in ffmpeg ffprobe; do
+            cp "src-tauri/binaries/$tool-$target.exe" "$RUNNER_TEMP/vedia-media/$tool.exe"
+            "$RUNNER_TEMP/vedia-media/$tool.exe" -version
+          done
+          echo "$RUNNER_TEMP/vedia-media" >> "$GITHUB_PATH"
+
+      - name: Save compiled media tools
+        if: steps.media.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: src-tauri/binaries
+          key: ${{ steps.media.outputs.cache-primary-key }}
+
+      - name: Typecheck & build frontend
+        run: npm run build
+
+      - name: Run core Rust tests
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/vedia-rust.log"
+          if ! cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features 2>&1 | tee "$log"; then
+            python scripts/report-build-error.py "$log" || true
+            exit 1
+          fi
+
+      - name: Build Tauri Windows bundle (NSIS & MSI)
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/vedia-bundle.log"
+          if ! npx tauri build --config src-tauri/tauri.windows.conf.json --bundles nsis,msi 2>&1 | tee "$log"; then
+            python scripts/report-build-error.py "$log" || true
+            exit 1
+          fi
+
+      - name: Verify Windows bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          nsis="$(find src-tauri/target/release/bundle/nsis -name '*.exe' -print -quit)"
+          msi="$(find src-tauri/target/release/bundle/msi -name '*.msi' -print -quit)"
+          test -n "$nsis" && test -s "$nsis"
+          test -n "$msi" && test -s "$msi"
+          test -s src-tauri/target/release/vedia.exe
+          for tool in ffmpeg ffprobe; do
+            bundled="src-tauri/target/release/$tool.exe"
+            test -s "$bundled"
+            "$bundled" -version
+            if "$bundled" -version | grep -q -- '--enable-gpl'; then
+              echo "Bundled $tool enabled GPL" >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload Windows installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vedia-Windows-Installer
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+            ffmpeg-7.1.6.tar.gz
+            media-source/COPYING.LGPLv2.1
+            scripts/build-media-windows.sh
+          if-no-files-found: error
