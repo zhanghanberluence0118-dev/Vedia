@@ -309,7 +309,53 @@ fn burned_subtitles_do_not_change_sidecar_srt_contract() {
     let leftovers: Vec<_> = fs::read_dir(&tmp.0)
         .unwrap()
         .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().contains(".ass"))
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.contains(".ass") || name.contains("-sub")
+        })
         .collect();
     assert!(leftovers.is_empty());
+}
+
+#[test]
+fn overlay_burn_works_without_libass_filter() {
+    let tmp = Temp(std::env::temp_dir().join(format!("vedia-overlay-burn-{}", new_id())));
+    fs::create_dir_all(&tmp.0).unwrap();
+    let mut project = Project::new("图层烧录", "16:9", "25/1");
+    project.episodes[0].scenes[0].shots[0].dialogue_text = "Overlay line".into();
+    project.episodes[0].scenes[0].shots[0].subtitle_enabled = true;
+    let overlays = vedia_lib::subtitles::write_subtitle_overlays(
+        &tmp.0,
+        &project.assemble_active_episode(),
+        &project.settings.subtitle_style,
+        320,
+        180,
+    )
+    .unwrap();
+    let ffmpeg = resolve_binary("ffmpeg").unwrap();
+    let out = tmp.0.join("图层.mp4");
+    let status = Command::new(ffmpeg)
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x180:d=1:r=25",
+            "-i",
+        ])
+        .arg(&overlays[0].path)
+        .args([
+            "-filter_complex",
+            "[0:v][1:v]overlay=0:0",
+            "-frames:v",
+            "5",
+            "-c:v",
+            "mpeg4",
+        ])
+        .arg(&out)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(out.is_file());
 }

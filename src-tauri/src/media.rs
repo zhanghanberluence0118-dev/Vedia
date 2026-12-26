@@ -489,30 +489,64 @@ pub fn render_mp4(
         ));
     }
 
-    let mut ass_path: Option<PathBuf> = None;
+    let mut temp_files: Vec<PathBuf> = Vec::new();
     if project.settings.burn_subtitles {
-        let candidate = output_path.with_file_name(format!(".vedia-{}.ass", new_id()));
-        if crate::subtitles::write_ass(
-            &candidate,
-            &assembled,
-            &project.settings.subtitle_style,
-            width,
-            height,
-        )? {
-            let escaped = crate::subtitles::escape_filter_path(&candidate);
-            let fonts = subtitle_fontsdir();
-            filter_parts.push(format!(
-                "[{video_chain}]subtitles='{escaped}'{fonts}[vout]"
-            ));
-            ass_path = Some(candidate);
+        if ffmpeg_has_filter(&ffmpeg, "subtitles") {
+            let candidate = output_path.with_file_name(format!(".vedia-{}.ass", new_id()));
+            if crate::subtitles::write_ass(
+                &candidate,
+                &assembled,
+                &project.settings.subtitle_style,
+                width,
+                height,
+            )? {
+                let filter = crate::subtitles::subtitles_filter(&candidate);
+                filter_parts.push(format!("[{video_chain}]{filter}[vout]"));
+                temp_files.push(candidate);
+            } else {
+                filter_parts.push(format!("[{video_chain}]null[vout]"));
+            }
         } else {
-            filter_parts.push(format!("[{video_chain}]null[vout]"));
+            let parent = output_path.parent().unwrap_or_else(|| Path::new("."));
+            let overlays = crate::subtitles::write_subtitle_overlays(
+                parent,
+                &assembled,
+                &project.settings.subtitle_style,
+                width,
+                height,
+            )?;
+            if overlays.is_empty() {
+                filter_parts.push(format!("[{video_chain}]null[vout]"));
+            } else {
+                let mut current = video_chain.clone();
+                for (idx, overlay) in overlays.iter().enumerate() {
+                    inputs.push(vec!["-i".into(), overlay.path.to_string_lossy().into_owned()]);
+                    let input_idx = inputs.len() - 1;
+                    let next = if idx + 1 == overlays.len() {
+                        "vout".to_string()
+                    } else {
+                        format!("vo{idx}")
+                    };
+                    let start = us_to_ffmpeg(overlay.start_us);
+                    let end = us_to_ffmpeg(overlay.end_us);
+                    filter_parts.push(format!(
+                        "[{current}][{input_idx}:v:0]overlay=0:0:enable='gte(t,{start})*lt(t,{end})'[{next}]"
+                    ));
+                    current = next;
+                    temp_files.push(overlay.path.clone());
+                }
+            }
         }
     } else {
         filter_parts.push(format!("[{video_chain}]null[vout]"));
     }
 
-    crate::documents::protect_sources(project, output_path)?;
+    if let Err(error) = crate::documents::protect_sources(project, output_path) {
+        for path in &temp_files {
+            let _ = fs::remove_file(path);
+        }
+        return Err(error);
+    }
     let stage = output_path.with_file_name(format!(".vedia-{}.mp4", new_id()));
     let (encoder, _) = pick_best_h264_encoder(&ffmpeg);
     let mut args = vec![
@@ -588,7 +622,7 @@ pub fn render_mp4(
     }
 
     let result = run_encoder(&ffmpeg, &args, total_duration_us, cancel, &progress);
-    if let Some(path) = &ass_path {
+    for path in &temp_files {
         let _ = fs::remove_file(path);
     }
     if let Err(error) = result {
@@ -619,18 +653,17 @@ fn cancelled() -> VediaError {
     VediaError::new("cancelled", "已取消导出，原文件未更改。")
 }
 
-fn subtitle_fontsdir() -> String {
-    for dir in [
-        "/usr/share/fonts",
-        "/System/Library/Fonts",
-        "/Library/Fonts",
-        "C:\\Windows\\Fonts",
-    ] {
-        if Path::new(dir).is_dir() {
-            return format!(":fontsdir='{}'", dir.replace('\\', "/").replace(':', "\\:"));
-        }
-    }
-    String::new()
+fn ffmpeg_has_filter(ffmpeg: &Path, name: &str) -> bool {
+    Command::new(ffmpeg)
+        .args(["-hide_banner", "-filters"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .is_some_and(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .any(|line| line.split_whitespace().nth(1) == Some(name))
+        })
 }
 
 /// Join per-shot picture and audio beds. Crossfades overlap both streams by the
