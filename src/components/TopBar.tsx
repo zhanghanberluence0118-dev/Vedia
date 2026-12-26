@@ -24,6 +24,7 @@ import {
   exportMp4Dialog,
   openProjectDialog,
   saveProjectDialog,
+  clearMediaCache,
 } from "../lib/api";
 import { ProjectMenu } from "./ProjectMenu";
 import { useRecovery, type Draft } from "../lib/recovery";
@@ -280,6 +281,16 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
             void handleSave(true);
           }}
           restore={(d) => void replace(d)}
+          clearCache={() => {
+            void clearMediaCache()
+              .then((bytes) =>
+                showToast(
+                  "success",
+                  bytes ? `已清理本机缓存 ${Math.max(1, Math.round(bytes / 1024))} KB` : "已清理本机缓存",
+                ),
+              )
+              .catch((err) => showToast("error", errorMessage(err)));
+          }}
         />
       )}
       {/* Brand + Project Meta */}

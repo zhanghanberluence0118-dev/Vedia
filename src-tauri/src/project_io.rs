@@ -32,7 +32,18 @@ pub fn load_project_file(path: &Path) -> Result<Project, VediaError> {
     {
         return Err(VediaError::new("invalid_episode", "工程没有有效的当前集。"));
     }
+    let mut project = project;
+    normalize_project_mix(&mut project);
     Ok(project)
+}
+
+fn normalize_project_mix(project: &mut Project) {
+    for episode in &mut project.episodes {
+        episode.audio_mix.normalize();
+        for cut in &mut episode.cuts {
+            cut.audio_mix.normalize();
+        }
+    }
 }
 
 /// Parse pasted storyboard script text (TSV, CSV, Markdown table, or plain lines)

@@ -8,13 +8,15 @@ export function snapshot(content: CutContent, name: string): EpisodeCut {
     created_at: new Date().toISOString(),
     scenes: content.scenes,
     bgm_clips: content.bgm_clips,
+    audio_mix: content.audio_mix,
   };
 }
 
 export function sameCut(a: CutContent, b: CutContent) {
   return (
     JSON.stringify(a.scenes) === JSON.stringify(b.scenes) &&
-    JSON.stringify(a.bgm_clips) === JSON.stringify(b.bgm_clips)
+    JSON.stringify(a.bgm_clips) === JSON.stringify(b.bgm_clips) &&
+    JSON.stringify(a.audio_mix ?? null) === JSON.stringify(b.audio_mix ?? null)
   );
 }
 

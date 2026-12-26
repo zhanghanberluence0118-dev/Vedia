@@ -1,6 +1,8 @@
 import { uid } from "./time";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { clearLoudnessCache } from "./loudness";
+import { clearWaveformCache } from "./waveform";
 import type {
   Asset,
   FcpxmlExportResult,
@@ -161,6 +163,13 @@ export async function exportFcpxmlDialog(project: Project): Promise<FcpxmlExport
   });
   if (!outputPath) return null;
   return invoke<FcpxmlExportResult>("export_fcpxml_cmd", { project, outputPath });
+}
+
+export async function clearMediaCache(): Promise<number> {
+  clearWaveformCache();
+  clearLoudnessCache();
+  if (!isTauriEnv()) return 0;
+  return invoke<number>("clear_media_cache_cmd");
 }
 
 export async function exportDocumentDialog(project: Project, kind: "csv" | "srt" | "retakes") {

@@ -1,3 +1,4 @@
+pub mod audio_mix;
 #[cfg(feature = "desktop")]
 pub mod commands;
 pub mod documents;
@@ -29,6 +30,8 @@ pub fn run() {
             commands::cancel_export,
             commands::export_jianying_cmd,
             commands::export_fcpxml_cmd,
+            commands::measure_loudness_cmd,
+            commands::clear_media_cache_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vedia application");

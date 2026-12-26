@@ -19,6 +19,22 @@ export interface Asset {
   height: number | null;
   has_audio: boolean;
   thumbnail_path: string | null;
+  peaks_path?: string | null;
+}
+
+export interface TrackMix {
+  muted: boolean;
+  solo: boolean;
+}
+
+export interface AudioMix {
+  voice_loudness_enabled: boolean;
+  voice_loudness_target_lufs: number;
+  bgm_ducking_enabled: boolean;
+  bgm_ducking_db: number;
+  picture: TrackMix;
+  voice: TrackMix;
+  bgm: TrackMix;
 }
 
 export interface Take {
@@ -82,6 +98,7 @@ export interface BgmClip {
 export interface CutContent {
   scenes: Scene[];
   bgm_clips: BgmClip[];
+  audio_mix?: AudioMix;
 }
 
 export interface EpisodeCut extends CutContent {
