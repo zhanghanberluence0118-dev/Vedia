@@ -61,7 +61,9 @@ export function reviewEpisode(project: Project, missing: Set<string>): Issue[] {
   }
   const ep = project.episodes.find((e) => e.id === project.active_episode_id);
   const assets = new Map(project.assets.map((a) => [a.id, a]));
-  const end = shots.reduce((n, s) => n + s.duration_us, 0);
+  const end = shots.length
+    ? shots[shots.length - 1].timeline_start_us + shots[shots.length - 1].duration_us
+    : 0;
   for (const b of ep?.bgm_clips ?? []) {
     if (b.muted) continue;
     if (b.timeline_start_us >= end)

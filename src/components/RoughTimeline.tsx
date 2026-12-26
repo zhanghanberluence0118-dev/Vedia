@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject
 import { pickAndProbeMedia, toPlayableUrl } from "../lib/api";
 import { formatSec, frameUs } from "../lib/time";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
+import { timelineDuration, transitionLabel } from "../lib/transitions";
 import type { Asset, AssembledShot } from "../types/vedia";
 
 type Edge = "trim_in_us" | "trim_out_us";
@@ -79,7 +80,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
   } = useWorkbenchStore.getState();
   const ep = project.episodes.find((e) => e.id === project.active_episode_id);
   const shots = useMemo(() => assembleEpisode(project), [project]);
-  const total = shots.reduce((t, s) => t + s.duration_us, 0);
+  const total = timelineDuration(shots);
   const [zoom, setZoom] = useState(72);
   const [drag, setDrag] = useState<Drag | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -295,6 +296,14 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
                     </div>
                     {handle(s, "trim_in_us")}
                     {handle(s, "trim_out_us")}
+                    {s.transition_out.kind !== "none" && (
+                      <span
+                        data-testid="transition-marker"
+                        className="absolute right-1 bottom-1 px-1 rounded bg-black/70 text-[9px] text-amber-200"
+                      >
+                        {transitionLabel(s.transition_out.kind)}
+                      </span>
+                    )}
                   </div>
                 );
               })}

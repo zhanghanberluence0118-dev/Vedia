@@ -98,6 +98,8 @@ export function compareCuts(a: Index, b: Index): Change[] {
       details.push("台词 " + (x.dialogue_text || "无") + " → " + (y.dialogue_text || "无"));
     if (x.subtitle_enabled !== y.subtitle_enabled)
       details.push(y.subtitle_enabled ? "启用字幕" : "关闭字幕");
+    if (JSON.stringify(x.transition_out ?? null) !== JSON.stringify(y.transition_out ?? null))
+      details.push("转场变化");
     if (from.length !== to.length)
       details.push("时长 " + formatTimecode(from.length) + " → " + formatTimecode(to.length));
     const picture = takeChanges("画面", from.picture, to.picture);

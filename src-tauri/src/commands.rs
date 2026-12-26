@@ -145,3 +145,10 @@ pub fn export_document_cmd(
 ) -> Result<PathBuf, VediaError> {
     crate::documents::export_document(&project, &PathBuf::from(output_path), &kind)
 }
+
+#[tauri::command]
+pub fn import_srt_cmd(mut project: Project, path: String) -> Result<Project, VediaError> {
+    let text = std::fs::read_to_string(&path).map_err(|e| VediaError::io("读取字幕文件", e))?;
+    crate::subtitles::apply_srt_to_project(&mut project, &text)?;
+    Ok(project)
+}

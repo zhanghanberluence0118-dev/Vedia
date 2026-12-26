@@ -20,7 +20,7 @@ pub fn export_fcpxml(
     project: &Project,
     output_path: &Path,
 ) -> Result<FcpxmlExportResult, VediaError> {
-    let assembled = project.assemble_active_episode();
+    let assembled = project.assemble_hard_cuts();
     if assembled.is_empty() {
         return Err(VediaError::new(
             "empty_episode",
