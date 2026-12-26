@@ -681,3 +681,120 @@ test("整集方案：补镜记录与版本独立保存，重新指定素材检�
   await dialog.getByText("确认恢复").click();
   await expect(page.getByLabel("导演审片")).toContainText("补拍雨夜");
 });
+
+test("安全框、字幕预设和转场可编辑并反映到预览", async ({ page }) => {
+  await openEpisode(page);
+  await page.getByRole("checkbox", { name: "安全框" }).check();
+  await expect(page.getByTestId("safe-frame-overlay")).toHaveAttribute("data-mode", "9:16");
+  await expect(page.getByTestId("safe-frame-overlay").locator("[data-guide=caption]")).toBeVisible();
+  await expect(page.getByTestId("safe-frame-overlay").locator("[data-guide=social]")).toBeVisible();
+  await page.getByLabel("安全框模式").selectOption("16:9");
+  await expect(page.getByTestId("safe-frame-overlay")).toHaveAttribute("data-mode", "16:9");
+  await expect(page.getByTestId("safe-frame-overlay").locator("[data-guide=title]")).toBeVisible();
+  await page.getByLabel("字幕样式预设").selectOption("short_drama");
+  await expect(page.getByTestId("subtitle-preview")).toBeVisible();
+  await page.getByLabel("字幕位置").selectOption("top");
+  await page.getByLabel("镜头转场").selectOption("crossfade");
+  await expect(page.getByTestId("transition-marker")).toHaveText("叠化");
+  const shortened = await page.evaluate(async () => {
+    const { assembleEpisode, useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+    const shots = assembleEpisode(useWorkbenchStore.getState().project);
+    return shots[1].timeline_start_us;
+  });
+  expect(shortened).toBe(2500000);
+  await page.getByLabel("转场时长").fill("9");
+  const clamped = await page.evaluate(async () => {
+    const { useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+    return useWorkbenchStore.getState().project.episodes[0].scenes[0].shots[0].transition_out;
+  });
+  expect(clamped.duration_us).toBe(2900000);
+  await page.evaluate(async () => {
+    const { assembleEpisode, useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+    const shots = assembleEpisode(useWorkbenchStore.getState().project);
+    if (shots[1].timeline_start_us >= 3000000) throw new Error("过长转场未被夹紧");
+  });
+  await page.getByLabel("镜头转场").selectOption("fade_black");
+  await page.getByLabel("转场时长").fill("0.4");
+  await page.evaluate(async () => {
+    const { useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+    useWorkbenchStore.getState().setPlayheadUs(2_800_000);
+  });
+  await expect(page.getByTestId("fade-black-overlay")).toBeVisible();
+});
+
+test("旧版 v2 工程缺省字段可装配，SRT 导入保持纯文本时间轴", async ({ page }) => {
+  await page.goto("/");
+  const result = await page.evaluate(async () => {
+    const { assembleEpisode, normalizeProject } = await import("/src/store/useWorkbenchStore.ts");
+    const { parseSrt, applySrtToShots } = await import("/src/lib/subtitles.ts");
+    const { safeFrameGuides } = await import("/src/lib/safeFrame.ts");
+    const project = normalizeProject({
+      schema_version: 2,
+      id: "p",
+      name: "旧工程",
+      created_at: "",
+      updated_at: "",
+      settings: { width: 1080, height: 1920, aspect: "9:16", fps: "25/1", audio_sample_rate: 48000 },
+      assets: [],
+      episodes: [
+        {
+          id: "e",
+          number: 1,
+          title: "第 1 集",
+          bgm_clips: [],
+          scenes: [
+            {
+              id: "s",
+              number: 1,
+              title: "场",
+              shots: [
+                {
+                  id: "a",
+                  number: 1,
+                  title: "镜头 1",
+                  picture_description: "",
+                  dialogue_text: "",
+                  picture_takes: [],
+                  active_picture_id: null,
+                  voice_takes: [],
+                  active_voice_id: null,
+                  subtitle_enabled: true,
+                  fallback_duration_us: 2000000,
+                },
+                {
+                  id: "b",
+                  number: 2,
+                  title: "镜头 2",
+                  picture_description: "",
+                  dialogue_text: "",
+                  picture_takes: [],
+                  active_picture_id: null,
+                  voice_takes: [],
+                  active_voice_id: null,
+                  subtitle_enabled: true,
+                  fallback_duration_us: 2000000,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      active_episode_id: "e",
+    });
+    const shots = assembleEpisode(project);
+    const cues = parseSrt("1\n00:00:00,000 --> 00:00:02,000\n开场\n\n2\n00:00:02,000 --> 00:00:04,000\n下一镜\n");
+    return {
+      burn: project.settings.burn_subtitles,
+      start: shots[1].timeline_start_us,
+      assigned: [...applySrtToShots(shots, cues).entries()],
+      vertical: safeFrameGuides("9:16").map((guide) => guide.id),
+    };
+  });
+  expect(result.burn).toBeFalsy();
+  expect(result.start).toBe(2000000);
+  expect(result.assigned).toEqual([
+    ["a", "开场"],
+    ["b", "下一镜"],
+  ]);
+  expect(result.vertical).toEqual(["action", "title", "caption", "social"]);
+});

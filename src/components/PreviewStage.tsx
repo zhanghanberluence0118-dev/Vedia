@@ -1,9 +1,14 @@
 import { AudioClip, syncMedia } from "./AudioClip";
+import { PackagingBar } from "./PackagingBar";
+import { SafeFrameOverlay } from "./SafeFrameOverlay";
 import { Pause, Play, Repeat, SkipBack, SkipForward } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
 import { toPlayableUrl } from "../lib/api";
+import { normalizeSubtitleStyle, subtitlePreviewStyle } from "../lib/subtitles";
+import { coveringShots, timelineDuration } from "../lib/transitions";
 import { formatTimecode } from "../lib/time";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
+import type { AssembledShot } from "../types/vedia";
 
 export function PreviewStage() {
   const project = useWorkbenchStore((s) => s.project);
@@ -18,20 +23,18 @@ export function PreviewStage() {
   const selectShot = useWorkbenchStore((s) => s.selectShot);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const incomingVideoRef = useRef<HTMLVideoElement | null>(null);
   const assembled = useMemo(() => assembleEpisode(project), [project]);
-  const totalDurationUs = useMemo(
-    () => assembled.reduce((acc, s) => acc + s.duration_us, 0),
-    [assembled],
-  );
+  const totalDurationUs = useMemo(() => timelineDuration(assembled), [assembled]);
+  const covering = useMemo(() => coveringShots(assembled, playheadUs), [assembled, playheadUs]);
 
-  // Determine which shot is currently under the playhead
+  // Determine which shot is currently under the playhead. During a crossfade the
+  // later shot is the incoming picture.
   const currentShot = useMemo(() => {
     if (assembled.length === 0) return null;
-    const found = assembled.find(
-      (s) => playheadUs >= s.timeline_start_us && playheadUs < s.timeline_start_us + s.duration_us,
-    );
-    return found ?? assembled[assembled.length - 1];
-  }, [assembled, playheadUs]);
+    return covering[covering.length - 1] ?? assembled[assembled.length - 1];
+  }, [assembled, covering]);
+  const outgoingShot = covering.length > 1 ? covering[0] : null;
 
   useEffect(() => {
     if (playheadUs > totalDurationUs || (!totalDurationUs && isPlaying)) {
@@ -71,15 +74,49 @@ export function PreviewStage() {
   }, [isPlaying, totalDurationUs, contextLoopEnabled, setPlayheadUs, setIsPlaying]);
 
   const picUrl = toPlayableUrl(currentShot?.picture_asset?.source_path);
+  const outgoingUrl = toPlayableUrl(outgoingShot?.picture_asset?.source_path);
 
   const isImage = currentShot?.picture_asset?.kind === "image";
+  const outgoingIsImage = outgoingShot?.picture_asset?.kind === "image";
 
-  const syncVideo = () => {
-    if (!videoRef.current || !currentShot?.picture_take || isImage) return;
-    const offset = playheadUs - currentShot.timeline_start_us + currentShot.picture_take.trim_in_us;
-    syncMedia(videoRef.current, offset / 1e6, isPlaying, currentShot.picture_take.volume);
+  const syncShotVideo = (
+    el: HTMLVideoElement | null,
+    shot: AssembledShot | null | undefined,
+    image: boolean,
+  ) => {
+    if (!el || !shot?.picture_take || image) return;
+    const offset = playheadUs - shot.timeline_start_us + shot.picture_take.trim_in_us;
+    syncMedia(el, offset / 1e6, isPlaying, shot.picture_take.volume);
   };
-  useEffect(syncVideo, [playheadUs, isPlaying, currentShot, isImage]);
+  const syncVideo = () => {
+    syncShotVideo(videoRef.current, currentShot, isImage);
+    syncShotVideo(incomingVideoRef.current, outgoingShot, outgoingIsImage);
+  };
+  useEffect(syncVideo, [playheadUs, isPlaying, currentShot, outgoingShot, isImage, outgoingIsImage]);
+
+  const overlapUs =
+    outgoingShot && currentShot
+      ? outgoingShot.timeline_start_us + outgoingShot.duration_us - currentShot.timeline_start_us
+      : 0;
+  const crossfadeProgress =
+    outgoingShot && overlapUs > 0
+      ? Math.min(1, Math.max(0, (playheadUs - currentShot!.timeline_start_us) / overlapUs))
+      : 1;
+  const fadeBlack = (() => {
+    if (!currentShot) return 0;
+    const index = assembled.findIndex((shot) => shot.shot_id === currentShot.shot_id);
+    const outgoing = currentShot.transition_out;
+    const incoming = assembled[index - 1]?.transition_out;
+    const local = playheadUs - currentShot.timeline_start_us;
+    if (outgoing.kind === "fade_black" && local >= currentShot.duration_us - outgoing.duration_us) {
+      return Math.min(1, (local - (currentShot.duration_us - outgoing.duration_us)) / outgoing.duration_us);
+    }
+    if (incoming?.kind === "fade_black" && local < incoming.duration_us) {
+      return Math.max(0, 1 - local / incoming.duration_us);
+    }
+    return 0;
+  })();
+  const subtitleStyle = normalizeSubtitleStyle(project.settings.subtitle_style);
 
   const stepShot = (dir: -1 | 1) => {
     if (!currentShot) return;
@@ -105,9 +142,29 @@ export function PreviewStage() {
           data-shot-drop={currentShot?.shot_id}
           className={`relative bg-black rounded-lg overflow-hidden border border-surface-700/80 shadow-2xl flex items-center justify-center ${aspectClass}`}
         >
+          {outgoingShot && outgoingUrl && (
+            <div className="absolute inset-0" style={{ opacity: 1 - crossfadeProgress }}>
+              {outgoingIsImage ? (
+                <img src={outgoingUrl} alt="" className="w-full h-full object-contain" />
+              ) : (
+                <video
+                  ref={incomingVideoRef}
+                  onLoadedMetadata={syncVideo}
+                  src={outgoingUrl}
+                  playsInline
+                  className="w-full h-full object-contain"
+                />
+              )}
+            </div>
+          )}
           {picUrl ? (
             isImage ? (
-              <img src={picUrl} alt="" className="w-full h-full object-contain" />
+              <img
+                src={picUrl}
+                alt=""
+                className="w-full h-full object-contain"
+                style={{ opacity: outgoingShot ? crossfadeProgress : 1 }}
+              />
             ) : (
               <video
                 ref={videoRef}
@@ -115,6 +172,7 @@ export function PreviewStage() {
                 src={picUrl}
                 playsInline
                 className="w-full h-full object-contain"
+                style={{ opacity: outgoingShot ? crossfadeProgress : 1 }}
               />
             )
           ) : (
@@ -125,14 +183,25 @@ export function PreviewStage() {
               <div className="text-xs text-slate-500 mt-1">拖入视频或图片，开始选片</div>
             </div>
           )}
-
-          {currentShot?.voice_asset && currentShot.voice_take && (
-            <AudioClip
-              key={currentShot.voice_take.id}
-              clip={currentShot.voice_take}
-              path={currentShot.voice_asset.source_path}
-              startUs={currentShot.timeline_start_us}
+          {fadeBlack > 0 && (
+            <div
+              data-testid="fade-black-overlay"
+              className="absolute inset-0 bg-black pointer-events-none"
+              style={{ opacity: fadeBlack }}
             />
+          )}
+
+          {covering.map(
+            (shot) =>
+              shot.voice_asset &&
+              shot.voice_take && (
+                <AudioClip
+                  key={shot.voice_take.id}
+                  clip={shot.voice_take}
+                  path={shot.voice_asset.source_path}
+                  startUs={shot.timeline_start_us}
+                />
+              ),
           )}
           {episode?.bgm_clips.map((clip) => {
             const asset = project.assets.find((a) => a.id === clip.asset_id);
@@ -163,12 +232,29 @@ export function PreviewStage() {
 
           {/* Subtitle overlay preview */}
           {currentShot && currentShot.subtitle_enabled && currentShot.dialogue_text.trim() && (
-            <div className="absolute bottom-5 inset-x-4 text-center pointer-events-none">
-              <span className="inline-block px-3 py-1 rounded bg-black/70 text-white text-sm font-medium leading-relaxed shadow">
+            <div
+              data-testid="subtitle-preview"
+              className="absolute inset-x-4 text-center pointer-events-none"
+              style={subtitlePreviewStyle(subtitleStyle, project.settings.height).position}
+            >
+              <span
+                className="inline-block px-3 py-1 rounded font-medium leading-relaxed shadow"
+                style={{
+                  fontSize: subtitlePreviewStyle(subtitleStyle, project.settings.height).fontSize,
+                  color: subtitleStyle.color,
+                  textShadow: subtitlePreviewStyle(subtitleStyle, project.settings.height).textShadow,
+                  background: subtitlePreviewStyle(subtitleStyle, project.settings.height).background,
+                }}
+              >
                 {currentShot.dialogue_text}
               </span>
             </div>
           )}
+          <SafeFrameOverlay
+            enabled={!!project.settings.safe_frame_enabled}
+            mode={project.settings.safe_frame_mode}
+            aspect={project.settings.aspect}
+          />
         </div>
       </div>
 
@@ -222,6 +308,7 @@ export function PreviewStage() {
           接戏连播 ±1s
         </button>
       </div>
+      <PackagingBar />
     </section>
   );
 }

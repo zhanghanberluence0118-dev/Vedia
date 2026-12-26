@@ -1,12 +1,37 @@
 export type AssetKind = "video" | "audio" | "image";
 export type TakeRating = "starred" | "normal" | "rejected";
 
+export type TransitionKind = "none" | "crossfade" | "fade_black";
+export type SubtitlePreset = "classic" | "short_drama" | "minimal" | "top_caption" | "custom";
+export type SubtitlePosition = "bottom" | "lower_third" | "center" | "top";
+export type SafeFrameMode = "auto" | "9:16" | "16:9";
+
+export interface ShotTransition {
+  kind: TransitionKind;
+  duration_us: number;
+}
+
+export interface SubtitleStyle {
+  preset: SubtitlePreset | string;
+  font_size: number;
+  position: SubtitlePosition | string;
+  outline: boolean;
+  outline_width: number;
+  background: boolean;
+  background_opacity: number;
+  color: string;
+}
+
 export interface ProjectSettings {
   width: number;
   height: number;
   aspect: string;
   fps: string;
   audio_sample_rate: number;
+  subtitle_style?: SubtitleStyle;
+  burn_subtitles?: boolean;
+  safe_frame_enabled?: boolean;
+  safe_frame_mode?: SafeFrameMode | string;
 }
 
 export interface Asset {
@@ -59,6 +84,7 @@ export interface Shot {
   active_voice_id: string | null;
   subtitle_enabled: boolean;
   fallback_duration_us: number;
+  transition_out?: ShotTransition;
 }
 
 export interface Scene {
@@ -124,6 +150,7 @@ export interface AssembledShot {
   picture_asset: Asset | null;
   voice_take: Take | null;
   voice_asset: Asset | null;
+  transition_out: ShotTransition;
 }
 
 export interface ToolchainStatus {

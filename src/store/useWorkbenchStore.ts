@@ -1,4 +1,6 @@
 import { snapshot, sameCut, shotLength } from "../lib/cuts";
+import { normalizeSubtitleStyle } from "../lib/subtitles";
+import { clampTransition, CUT_TRANSITION, placeOnTimeline } from "../lib/transitions";
 import { create } from "zustand";
 import { uid } from "../lib/time";
 import type {
@@ -10,6 +12,8 @@ import type {
   ReviewMark,
   Scene,
   Shot,
+  ShotTransition,
+  SubtitleStyle,
   Take,
   TakeRating,
   ToolchainStatus,
@@ -33,6 +37,10 @@ function createInitialProject(): Project {
       aspect: "9:16",
       fps: "25/1",
       audio_sample_rate: 48000,
+      subtitle_style: normalizeSubtitleStyle(),
+      burn_subtitles: false,
+      safe_frame_enabled: false,
+      safe_frame_mode: "auto",
     },
     assets: [],
     episodes: [
@@ -103,13 +111,32 @@ export function blankProject(): Project {
   return project;
 }
 
+export function normalizeProject(project: Project): Project {
+  const next = structuredClone(project);
+  next.settings.subtitle_style = normalizeSubtitleStyle(next.settings.subtitle_style);
+  next.settings.burn_subtitles = !!next.settings.burn_subtitles;
+  next.settings.safe_frame_enabled = !!next.settings.safe_frame_enabled;
+  if (!["auto", "9:16", "16:9"].includes(next.settings.safe_frame_mode ?? "")) {
+    next.settings.safe_frame_mode = "auto";
+  }
+  for (const episode of next.episodes) {
+    const shots = episode.scenes.flatMap((scene) => scene.shots);
+    shots.forEach((shot, index) => {
+      const right = shots[index + 1];
+      shot.transition_out = right
+        ? clampTransition(shot.transition_out, shotLength(shot, shot.picture_takes.find((t) => t.id === shot.active_picture_id), shot.voice_takes.find((t) => t.id === shot.active_voice_id)), shotLength(right, right.picture_takes.find((t) => t.id === right.active_picture_id), right.voice_takes.find((t) => t.id === right.active_voice_id)))
+        : { ...CUT_TRANSITION };
+    });
+  }
+  return next;
+}
+
 export function assembleEpisode(project: Project): AssembledShot[] {
   const ep =
     project.episodes.find((e) => e.id === project.active_episode_id) ?? project.episodes[0];
   if (!ep) return [];
   const assetMap = new Map(project.assets.map((a) => [a.id, a]));
   const out: AssembledShot[] = [];
-  let cursor = 0;
 
   for (const scene of ep.scenes) {
     for (const shot of scene.shots) {
@@ -129,17 +156,23 @@ export function assembleEpisode(project: Project): AssembledShot[] {
         title: shot.title,
         dialogue_text: shot.dialogue_text,
         subtitle_enabled: shot.subtitle_enabled,
-        timeline_start_us: cursor,
+        timeline_start_us: 0,
         duration_us,
         picture_take: picTake,
         picture_asset: picAsset,
         voice_take: voiceTake,
         voice_asset: voiceAsset,
+        transition_out: shot.transition_out ?? { ...CUT_TRANSITION },
       });
-      cursor += duration_us;
     }
   }
-  return out;
+  for (let i = 0; i < out.length; i++) {
+    const next = out[i + 1];
+    out[i].transition_out = next
+      ? clampTransition(out[i].transition_out, out[i].duration_us, next.duration_us)
+      : { ...CUT_TRANSITION };
+  }
+  return placeOnTimeline(out);
 }
 
 interface WorkbenchState {
@@ -172,6 +205,14 @@ interface WorkbenchState {
   loadProject: (project: Project, path: string | null) => void;
   setProjectPath: (path: string | null) => void;
   updateProjectMeta: (patch: { name?: string; aspect?: string; fps?: string }) => void;
+  updatePackaging: (patch: {
+    burn_subtitles?: boolean;
+    safe_frame_enabled?: boolean;
+    safe_frame_mode?: string;
+    subtitle_style?: Partial<SubtitleStyle>;
+  }) => void;
+  updateShotTransition: (shotId: string, transition: ShotTransition) => void;
+  applyImportedSubtitles: (dialogueByShot: Record<string, string>) => void;
 
   undo: () => void;
   redo: () => void;
@@ -310,7 +351,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setIsPlaying: (isPlaying) => set({ isPlaying, loopRange: null }),
   loopReview: (reviewId, time) =>
     set((state) => {
-      const total = assembleEpisode(state.project).reduce((sum, s) => sum + s.duration_us, 0);
+      const shots = assembleEpisode(state.project);
+      const last = shots[shots.length - 1];
+      const total = last ? last.timeline_start_us + last.duration_us : 0;
       const startUs = Math.max(0, time - 1e6);
       const endUs = Math.min(total, time + 1e6);
       return { isPlaying: true, playheadUs: startUs, loopRange: { startUs, endUs, reviewId } };
@@ -332,8 +375,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   loadProject: (project, path) => {
+    const normalized = normalizeProject(project);
     set({
-      ...restoreSelection(project, null),
+      ...restoreSelection(normalized, null),
       projectPath: path,
       undoStack: [],
       redoStack: [],
@@ -365,6 +409,52 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         },
         patch.name !== undefined ? "name" : undefined,
       ),
+    ),
+
+  updatePackaging: (patch) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        if (patch.burn_subtitles !== undefined) p.settings.burn_subtitles = patch.burn_subtitles;
+        if (patch.safe_frame_enabled !== undefined)
+          p.settings.safe_frame_enabled = patch.safe_frame_enabled;
+        if (patch.safe_frame_mode !== undefined) p.settings.safe_frame_mode = patch.safe_frame_mode;
+        if (patch.subtitle_style)
+          p.settings.subtitle_style = normalizeSubtitleStyle({
+            ...p.settings.subtitle_style,
+            ...patch.subtitle_style,
+          });
+      }),
+    ),
+
+  updateShotTransition: (shotId, transition) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        const assembled = assembleEpisode(p);
+        const index = assembled.findIndex((shot) => shot.shot_id === shotId);
+        const shot = findShot(p, shotId);
+        if (!shot || index < 0) return;
+        const next = assembled[index + 1];
+        shot.transition_out = next
+          ? clampTransition(transition, assembled[index].duration_us, next.duration_us)
+          : { ...CUT_TRANSITION };
+      }),
+    ),
+
+  applyImportedSubtitles: (dialogueByShot) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        for (const episode of p.episodes) {
+          for (const scene of episode.scenes) {
+            for (const shot of scene.shots) {
+              const text = dialogueByShot[shot.id];
+              if (text) {
+                shot.dialogue_text = text;
+                shot.subtitle_enabled = true;
+              }
+            }
+          }
+        }
+      }),
     ),
 
   undo: () =>

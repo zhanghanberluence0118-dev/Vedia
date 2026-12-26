@@ -7,7 +7,9 @@ pub mod export_jianying;
 pub mod media;
 pub mod model;
 pub mod project_io;
+pub mod subtitles;
 pub mod timeutil;
+pub mod transitions;
 
 #[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -29,6 +31,7 @@ pub fn run() {
             commands::cancel_export,
             commands::export_jianying_cmd,
             commands::export_fcpxml_cmd,
+            commands::import_srt_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vedia application");

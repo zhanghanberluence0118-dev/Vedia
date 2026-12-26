@@ -10,6 +10,7 @@ import { ScriptSidebar } from "./components/ScriptSidebar";
 import { TopBar } from "./components/TopBar";
 import { VersionPool } from "./components/VersionPool";
 import { getToolchainStatus } from "./lib/api";
+import { timelineDuration } from "./lib/transitions";
 import { assembleEpisode, useWorkbenchStore } from "./store/useWorkbenchStore";
 
 export default function App() {
@@ -68,7 +69,7 @@ export default function App() {
       }
       if (e.code === "Space") {
         if (e.repeat) return;
-        const total = assembleEpisode(state.project).reduce((n, s) => n + s.duration_us, 0);
+        const total = timelineDuration(assembleEpisode(state.project));
         if (!state.isPlaying && state.playheadUs >= total) state.setPlayheadUs(0);
         e.preventDefault();
         state.setIsPlaying(!state.isPlaying);
@@ -78,7 +79,7 @@ export default function App() {
       if (["Comma", "Period", "KeyQ", "KeyW", "Home", "End"].includes(e.code)) {
         e.preventDefault();
         const shots = assembleEpisode(state.project);
-        const total = shots.reduce((n, s) => n + s.duration_us, 0);
+        const total = timelineDuration(shots);
         const frame = frameUs(state.project.settings.fps);
         const t = state.playheadUs;
         const shot = shots.find((s) => t < s.timeline_start_us + s.duration_us);

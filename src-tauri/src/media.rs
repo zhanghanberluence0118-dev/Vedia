@@ -332,12 +332,11 @@ pub fn render_mp4(
     let height = project.settings.height;
     let rate = ffmpeg_rate(&project.settings.fps);
     let sample_rate = project.settings.audio_sample_rate;
-    let total_duration_us: i64 = assembled.iter().map(|s| s.duration_us).sum();
+    let total_duration_us = crate::transitions::timeline_duration(&assembled);
 
     let mut inputs: Vec<Vec<String>> = Vec::new();
     let mut filter_parts: Vec<String> = Vec::new();
-    let mut v_labels: Vec<String> = Vec::new();
-    let mut a_labels: Vec<String> = Vec::new();
+    let mut shot_frames: Vec<i64> = Vec::new();
 
     let scale_chain = format!(
         "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate},format=yuv420p"
@@ -359,7 +358,9 @@ pub fn render_mp4(
                 format!("「{}」在当前帧率下不足一帧。", shot.title),
             ));
         }
+        shot_frames.push(frames as i64);
         let v_label = format!("v{idx}");
+        let mut picture_input: Option<usize> = None;
         if let (Some(take), Some(asset)) = (&shot.picture_take, &shot.picture_asset) {
             let src = Path::new(&asset.source_path);
             if !src.is_file() {
@@ -372,6 +373,7 @@ pub fn render_mp4(
                 ));
             }
             let input_idx = inputs.len();
+            picture_input = Some(input_idx);
             if asset.kind == AssetKind::Image {
                 inputs.push(vec![
                     "-loop".into(),
@@ -391,45 +393,65 @@ pub fn render_mp4(
                     us_to_ffmpeg(take.trim_in_us),
                     us_to_ffmpeg(take.trim_out_us)
                 ));
-                // Include original audio from video if present and volume > 0
-                if asset.has_audio && take.volume > 0.001 {
-                    let a_label = format!("ao{idx}");
-                    let delay = us_to_millis(shot.timeline_start_us);
-                    filter_parts.push(format!(
-                        "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
-                        us_to_ffmpeg(take.trim_in_us),
-                        us_to_ffmpeg(take.trim_out_us),
-                        take.volume
-                    ));
-                    a_labels.push(format!("[{a_label}]"));
-                }
             }
         } else {
             filter_parts.push(format!(
                 "color=c=black:s={width}x{height}:r={rate},trim=end_frame={frames},setsar=1,format=yuv420p[{v_label}]"
             ));
         }
-        v_labels.push(format!("[{v_label}]"));
+        let shot_dur = us_to_ffmpeg(shot.duration_us);
+        let sil = format!("sil{idx}");
+        filter_parts.push(format!(
+            "anullsrc=channel_layout=stereo:sample_rate={sample_rate},atrim=duration={shot_dur},asetpts=PTS-STARTPTS[{sil}]"
+        ));
+        let mut bed_inputs = vec![format!("[{sil}]")];
 
-        // Voice-over audio for this shot
+        if let (Some(take), Some(asset), Some(input_idx)) =
+            (&shot.picture_take, &shot.picture_asset, picture_input)
+        {
+            if asset.kind != AssetKind::Image && asset.has_audio && take.volume > 0.001 {
+                let a_label = format!("ao{idx}");
+                filter_parts.push(format!(
+                    "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur={shot_dur},atrim=duration={shot_dur}[{a_label}]",
+                    us_to_ffmpeg(take.trim_in_us),
+                    us_to_ffmpeg(take.trim_out_us),
+                    take.volume
+                ));
+                bed_inputs.push(format!("[{a_label}]"));
+            }
+        }
+
         if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
             if Path::new(&vasset.source_path).is_file() && vtake.volume > 0.001 {
                 let input_idx = inputs.len();
                 inputs.push(vec!["-i".into(), vasset.source_path.clone()]);
                 let a_label = format!("av{idx}");
-                let delay = us_to_millis(shot.timeline_start_us);
                 filter_parts.push(format!(
-                    "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
+                    "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur={shot_dur},atrim=duration={shot_dur}[{a_label}]",
                     us_to_ffmpeg(vtake.trim_in_us),
                     us_to_ffmpeg(vtake.trim_out_us.min(vtake.trim_in_us + shot.duration_us)),
                     vtake.volume
                 ));
-                a_labels.push(format!("[{a_label}]"));
+                bed_inputs.push(format!("[{a_label}]"));
             }
+        }
+
+        let sa_label = format!("sa{idx}");
+        if bed_inputs.len() == 1 {
+            filter_parts.push(format!("[{sil}]anull[{sa_label}]"));
+        } else {
+            filter_parts.push(format!(
+                "{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[{sa_label}]",
+                bed_inputs.join(""),
+                bed_inputs.len()
+            ));
         }
     }
 
-    // Episode BGM clips
+    let (video_chain, audio_chain) =
+        chain_shot_transitions(&assembled, &mut filter_parts, &shot_frames, fps_num, fps_den);
+
+    let mut bgm_labels: Vec<String> = Vec::new();
     if let Some(ep) = project.active_episode() {
         for (idx, bgm) in ep.bgm_clips.iter().enumerate() {
             if bgm.muted || bgm.volume <= 0.001 {
@@ -447,33 +469,84 @@ pub fn render_mp4(
                         us_to_ffmpeg(bgm.trim_out_us),
                         bgm.volume
                     ));
-                    a_labels.push(format!("[{a_label}]"));
+                    bgm_labels.push(format!("[{a_label}]"));
                 }
             }
         }
     }
 
-    filter_parts.push(format!(
-        "{}concat=n={}:v=1:a=0[vout]",
-        v_labels.join(""),
-        v_labels.len()
-    ));
-
-    filter_parts.push(format!(
-        "anullsrc=channel_layout=stereo:sample_rate={sample_rate},atrim=duration={},asetpts=PTS-STARTPTS[abase]",
-        us_to_ffmpeg(total_duration_us)
-    ));
-    if a_labels.is_empty() {
-        filter_parts.push("[abase]anull[aout]".into());
+    if bgm_labels.is_empty() {
+        filter_parts.push(format!("[{audio_chain}]anull[aout]"));
     } else {
-        let count = a_labels.len() + 1;
         filter_parts.push(format!(
-            "[abase]{}amix=inputs={count}:duration=first:dropout_transition=0:normalize=0[aout]",
-            a_labels.join("")
+            "anullsrc=channel_layout=stereo:sample_rate={sample_rate},atrim=duration={},asetpts=PTS-STARTPTS[abase]",
+            us_to_ffmpeg(total_duration_us)
+        ));
+        let count = bgm_labels.len() + 2;
+        filter_parts.push(format!(
+            "[abase][{audio_chain}]{}amix=inputs={count}:duration=first:dropout_transition=0:normalize=0[aout]",
+            bgm_labels.join("")
         ));
     }
 
-    crate::documents::protect_sources(project, output_path)?;
+    let mut temp_files: Vec<PathBuf> = Vec::new();
+    if project.settings.burn_subtitles {
+        if ffmpeg_has_filter(&ffmpeg, "subtitles") {
+            let candidate = output_path.with_file_name(format!(".vedia-{}.ass", new_id()));
+            if crate::subtitles::write_ass(
+                &candidate,
+                &assembled,
+                &project.settings.subtitle_style,
+                width,
+                height,
+            )? {
+                let filter = crate::subtitles::subtitles_filter(&candidate);
+                filter_parts.push(format!("[{video_chain}]{filter}[vout]"));
+                temp_files.push(candidate);
+            } else {
+                filter_parts.push(format!("[{video_chain}]null[vout]"));
+            }
+        } else {
+            let parent = output_path.parent().unwrap_or_else(|| Path::new("."));
+            let overlays = crate::subtitles::write_subtitle_overlays(
+                parent,
+                &assembled,
+                &project.settings.subtitle_style,
+                width,
+                height,
+            )?;
+            if overlays.is_empty() {
+                filter_parts.push(format!("[{video_chain}]null[vout]"));
+            } else {
+                let mut current = video_chain.clone();
+                for (idx, overlay) in overlays.iter().enumerate() {
+                    inputs.push(vec!["-i".into(), overlay.path.to_string_lossy().into_owned()]);
+                    let input_idx = inputs.len() - 1;
+                    let next = if idx + 1 == overlays.len() {
+                        "vout".to_string()
+                    } else {
+                        format!("vo{idx}")
+                    };
+                    let start = us_to_ffmpeg(overlay.start_us);
+                    let end = us_to_ffmpeg(overlay.end_us);
+                    filter_parts.push(format!(
+                        "[{current}][{input_idx}:v:0]overlay=0:0:enable='gte(t,{start})*lt(t,{end})'[{next}]"
+                    ));
+                    current = next;
+                    temp_files.push(overlay.path.clone());
+                }
+            }
+        }
+    } else {
+        filter_parts.push(format!("[{video_chain}]null[vout]"));
+    }
+
+    if let Err(error) = crate::documents::protect_sources(project, output_path) {
+        for path in &temp_files {
+            let _ = fs::remove_file(path);
+        }
+        return Err(error);
+    }
     let stage = output_path.with_file_name(format!(".vedia-{}.mp4", new_id()));
     let (encoder, _) = pick_best_h264_encoder(&ffmpeg);
     let mut args = vec![
@@ -549,6 +622,9 @@ pub fn render_mp4(
     }
 
     let result = run_encoder(&ffmpeg, &args, total_duration_us, cancel, &progress);
+    for path in &temp_files {
+        let _ = fs::remove_file(path);
+    }
     if let Err(error) = result {
         let _ = fs::remove_file(&stage);
         return Err(error);
@@ -575,6 +651,120 @@ pub fn render_mp4(
 
 fn cancelled() -> VediaError {
     VediaError::new("cancelled", "已取消导出，原文件未更改。")
+}
+
+fn ffmpeg_has_filter(ffmpeg: &Path, name: &str) -> bool {
+    Command::new(ffmpeg)
+        .args(["-hide_banner", "-filters"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .is_some_and(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .any(|line| line.split_whitespace().nth(1) == Some(name))
+        })
+}
+
+/// Join per-shot picture and audio beds. Crossfades overlap both streams by the
+/// same duration so the mixed soundtrack stays locked to picture.
+fn chain_shot_transitions(
+    assembled: &[crate::model::AssembledShot],
+    filter_parts: &mut Vec<String>,
+    shot_frames: &[i64],
+    fps_num: i64,
+    fps_den: i64,
+) -> (String, String) {
+    if assembled.len() == 1 {
+        return ("v0".into(), "sa0".into());
+    }
+    let mut vcur = "v0".to_string();
+    let mut acur = "sa0".to_string();
+    let mut timeline_us = assembled[0].duration_us;
+    let mut timeline_frames = shot_frames[0];
+    for i in 1..assembled.len() {
+        let transition = crate::transitions::clamp_pair(
+            &assembled[i - 1].transition_out,
+            assembled[i - 1].duration_us,
+            assembled[i].duration_us,
+        );
+        let vnext = format!("vx{i}");
+        let anext = format!("ax{i}");
+        match transition.kind {
+            crate::model::TransitionKind::Crossfade => {
+                let fade_frames = ((i128::from(transition.duration_us) * i128::from(fps_num)
+                    + (i128::from(fps_den) * 1_000_000) / 2)
+                    / (i128::from(fps_den) * 1_000_000))
+                    .max(1) as i64;
+                let offset_frames = (timeline_frames - fade_frames).max(0);
+                let offset_us = (offset_frames * fps_den * 1_000_000) / fps_num;
+                let fade_us = (fade_frames * fps_den * 1_000_000) / fps_num;
+                filter_parts.push(format!(
+                    "[{vcur}][v{i}]xfade=transition=fade:duration={}:offset={}[{vnext}]",
+                    us_to_ffmpeg(fade_us),
+                    us_to_ffmpeg(offset_us)
+                ));
+                filter_parts.push(format!(
+                    "[{acur}][sa{i}]acrossfade=d={}:c1=tri:c2=tri[{anext}]",
+                    us_to_ffmpeg(fade_us)
+                ));
+                timeline_us = timeline_us + assembled[i].duration_us - fade_us;
+                timeline_frames = timeline_frames + shot_frames[i] - fade_frames;
+            }
+            crate::model::TransitionKind::FadeBlack => {
+                let fade = us_to_ffmpeg(transition.duration_us);
+                let start = us_to_ffmpeg((timeline_us - transition.duration_us).max(0));
+                let vfade = format!("vf{i}");
+                let vin = format!("vi{i}");
+                let afade = format!("af{i}");
+                let ain = format!("ai{i}");
+                filter_parts.push(format!(
+                    "[{vcur}]fade=t=out:st={start}:d={fade}:color=black[{vfade}]"
+                ));
+                filter_parts.push(format!("[v{i}]fade=t=in:st=0:d={fade}:color=black[{vin}]"));
+                filter_parts.push(format!("[{vfade}][{vin}]concat=n=2:v=1:a=0[{vnext}]"));
+                filter_parts.push(format!(
+                    "[{acur}]afade=t=out:st={start}:d={fade}[{afade}]"
+                ));
+                filter_parts.push(format!("[sa{i}]afade=t=in:st=0:d={fade}[{ain}]"));
+                filter_parts.push(format!("[{afade}][{ain}]concat=n=2:v=0:a=1[{anext}]"));
+                timeline_us += assembled[i].duration_us;
+                timeline_frames += shot_frames[i];
+            }
+            crate::model::TransitionKind::None => {
+                filter_parts.push(format!("[{vcur}][v{i}]concat=n=2:v=1:a=0[{vnext}]"));
+                filter_parts.push(format!("[{acur}][sa{i}]concat=n=2:v=0:a=1[{anext}]"));
+                timeline_us += assembled[i].duration_us;
+                timeline_frames += shot_frames[i];
+            }
+        }
+        vcur = vnext;
+        acur = anext;
+    }
+    (vcur, acur)
+}
+
+/// Exposed for tests that inspect the export graph without muxing a file.
+pub fn mp4_filter_complex(project: &Project) -> Result<String, VediaError> {
+    let assembled = project.assemble_active_episode();
+    if assembled.is_empty() {
+        return Err(VediaError::new("empty_episode", "当前集没有任何镜头，无法导出。"));
+    }
+    let mut parts = Vec::new();
+    let (fps_num, fps_den) = parse_fps(&project.settings.fps);
+    let frames: Vec<i64> = assembled
+        .iter()
+        .map(|shot| {
+            let frame_at = |us: i64| {
+                let denominator = i128::from(fps_den) * 1_000_000;
+                (i128::from(us) * i128::from(fps_num) + denominator / 2) / denominator
+            };
+            (frame_at(shot.timeline_start_us + shot.duration_us) - frame_at(shot.timeline_start_us))
+                as i64
+        })
+        .collect();
+    let _ = chain_shot_transitions(&assembled, &mut parts, &frames, fps_num, fps_den);
+    Ok(parts.join(";"))
 }
 
 // Read both pipes concurrently. Checking the flag on a timer also supports

@@ -2,6 +2,9 @@ use crate::timeutil::{new_id, now_iso};
 use serde::{Deserialize, Serialize};
 
 pub const SCHEMA_VERSION: u32 = 2;
+pub const DEFAULT_TRANSITION_US: i64 = 500_000;
+pub const MIN_TRANSITION_US: i64 = 100_000;
+pub const MIN_SHOT_REMAIN_US: i64 = 100_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
@@ -23,6 +26,14 @@ pub struct ProjectSettings {
     pub aspect: String,
     pub fps: String,
     pub audio_sample_rate: u32,
+    #[serde(default)]
+    pub subtitle_style: SubtitleStyle,
+    #[serde(default)]
+    pub burn_subtitles: bool,
+    #[serde(default)]
+    pub safe_frame_enabled: bool,
+    #[serde(default = "default_safe_frame_mode")]
+    pub safe_frame_mode: String,
 }
 
 impl Default for ProjectSettings {
@@ -33,6 +44,128 @@ impl Default for ProjectSettings {
             aspect: "9:16".to_string(),
             fps: "25/1".to_string(),
             audio_sample_rate: 48000,
+            subtitle_style: SubtitleStyle::default(),
+            burn_subtitles: false,
+            safe_frame_enabled: false,
+            safe_frame_mode: default_safe_frame_mode(),
+        }
+    }
+}
+
+fn default_safe_frame_mode() -> String {
+    "auto".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SubtitleStyle {
+    #[serde(default = "default_subtitle_preset")]
+    pub preset: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: u32,
+    #[serde(default = "default_subtitle_position")]
+    pub position: String,
+    #[serde(default = "default_true")]
+    pub outline: bool,
+    #[serde(default = "default_outline_width")]
+    pub outline_width: u32,
+    #[serde(default = "default_true")]
+    pub background: bool,
+    #[serde(default = "default_background_opacity")]
+    pub background_opacity: f32,
+    #[serde(default = "default_subtitle_color")]
+    pub color: String,
+}
+
+fn default_subtitle_preset() -> String {
+    "classic".to_string()
+}
+fn default_font_size() -> u32 {
+    42
+}
+fn default_subtitle_position() -> String {
+    "bottom".to_string()
+}
+fn default_outline_width() -> u32 {
+    2
+}
+fn default_background_opacity() -> f32 {
+    0.7
+}
+fn default_subtitle_color() -> String {
+    "#FFFFFF".to_string()
+}
+
+impl Default for SubtitleStyle {
+    fn default() -> Self {
+        Self::preset("classic")
+    }
+}
+
+impl SubtitleStyle {
+    pub fn preset(name: &str) -> Self {
+        match name {
+            "short_drama" => Self {
+                preset: "short_drama".into(),
+                font_size: 48,
+                position: "lower_third".into(),
+                outline: true,
+                outline_width: 3,
+                background: false,
+                background_opacity: 0.0,
+                color: "#FFFFFF".into(),
+            },
+            "minimal" => Self {
+                preset: "minimal".into(),
+                font_size: 36,
+                position: "bottom".into(),
+                outline: true,
+                outline_width: 1,
+                background: false,
+                background_opacity: 0.0,
+                color: "#F8FAFC".into(),
+            },
+            "top_caption" => Self {
+                preset: "top_caption".into(),
+                font_size: 40,
+                position: "top".into(),
+                outline: true,
+                outline_width: 2,
+                background: true,
+                background_opacity: 0.55,
+                color: "#FFFFFF".into(),
+            },
+            _ => Self {
+                preset: "classic".into(),
+                font_size: 42,
+                position: "bottom".into(),
+                outline: true,
+                outline_width: 2,
+                background: true,
+                background_opacity: 0.7,
+                color: "#FFFFFF".into(),
+            },
+        }
+    }
+
+    pub fn normalize(&mut self) {
+        if !matches!(
+            self.preset.as_str(),
+            "classic" | "short_drama" | "minimal" | "top_caption" | "custom"
+        ) {
+            *self = Self::preset("classic");
+            return;
+        }
+        self.font_size = self.font_size.clamp(18, 96);
+        if !matches!(
+            self.position.as_str(),
+            "bottom" | "lower_third" | "center" | "top"
+        ) {
+            self.position = "bottom".into();
+        }
+        self.outline_width = self.outline_width.clamp(0, 8);
+        self.background_opacity = self.background_opacity.clamp(0.0, 1.0);
+        if !self.color.starts_with('#') || self.color.len() != 7 {
+            self.color = "#FFFFFF".into();
         }
     }
 }
@@ -125,6 +258,52 @@ pub struct Shot {
     pub subtitle_enabled: bool,
     #[serde(default = "default_shot_duration")]
     pub fallback_duration_us: i64,
+    #[serde(default, skip_serializing_if = "ShotTransition::is_cut")]
+    pub transition_out: ShotTransition,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionKind {
+    #[default]
+    None,
+    Crossfade,
+    FadeBlack,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShotTransition {
+    #[serde(default)]
+    pub kind: TransitionKind,
+    #[serde(default = "default_transition_us")]
+    pub duration_us: i64,
+}
+
+fn default_transition_us() -> i64 {
+    DEFAULT_TRANSITION_US
+}
+
+impl Default for ShotTransition {
+    fn default() -> Self {
+        Self {
+            kind: TransitionKind::None,
+            duration_us: DEFAULT_TRANSITION_US,
+        }
+    }
+}
+
+impl ShotTransition {
+    pub fn is_cut(&self) -> bool {
+        self.kind == TransitionKind::None || self.duration_us <= 0
+    }
+
+    pub fn overlap_us(&self) -> i64 {
+        if self.kind == TransitionKind::Crossfade && self.duration_us > 0 {
+            self.duration_us
+        } else {
+            0
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -197,6 +376,7 @@ pub struct AssembledShot {
     pub picture_asset: Option<Asset>,
     pub voice_take: Option<Take>,
     pub voice_asset: Option<Asset>,
+    pub transition_out: ShotTransition,
 }
 
 impl Project {
@@ -236,7 +416,6 @@ impl Project {
             return Vec::new();
         };
         let mut out = Vec::new();
-        let mut cursor = 0i64;
         for scene in &ep.scenes {
             for shot in &scene.shots {
                 let pic_take = shot
@@ -280,17 +459,49 @@ impl Project {
                     title: shot.title.clone(),
                     dialogue_text: shot.dialogue_text.clone(),
                     subtitle_enabled: shot.subtitle_enabled,
-                    timeline_start_us: cursor,
+                    timeline_start_us: 0,
                     duration_us,
                     picture_take: pic_take,
                     picture_asset: pic_asset,
                     voice_take,
                     voice_asset,
+                    transition_out: shot.transition_out.clone(),
                 });
-                cursor += duration_us;
             }
         }
+        crate::transitions::place_on_timeline(&mut out);
         out
+    }
+
+    pub fn assemble_hard_cuts(&self) -> Vec<AssembledShot> {
+        let mut shots = self.assemble_active_episode();
+        let mut cursor = 0i64;
+        for shot in &mut shots {
+            shot.timeline_start_us = cursor;
+            cursor += shot.duration_us;
+            shot.transition_out = ShotTransition::default();
+        }
+        shots
+    }
+
+    pub fn output_duration_us(&self) -> i64 {
+        crate::transitions::timeline_duration(&self.assemble_active_episode())
+    }
+
+    pub fn normalize(&mut self) {
+        self.settings.subtitle_style.normalize();
+        if !matches!(
+            self.settings.safe_frame_mode.as_str(),
+            "auto" | "9:16" | "16:9"
+        ) {
+            self.settings.safe_frame_mode = default_safe_frame_mode();
+        }
+        for episode in &mut self.episodes {
+            crate::transitions::clamp_scene_transitions(&mut episode.scenes);
+            for cut in &mut episode.cuts {
+                crate::transitions::clamp_scene_transitions(&mut cut.scenes);
+            }
+        }
     }
 }
 
@@ -355,6 +566,7 @@ impl Shot {
             subtitle_enabled: true,
             fallback_duration_us: 3_000_000,
             review_marks: Vec::new(),
+            transition_out: ShotTransition::default(),
         }
     }
 }

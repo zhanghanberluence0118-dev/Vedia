@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { FilePlus2, History, Save, Trash2, X } from "lucide-react";
+import { importSrtDialog, isTauriEnv } from "../lib/api";
+import { applySrtToShots, parseSrt } from "../lib/subtitles";
+import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Draft } from "../lib/recovery";
 
 interface Props {
@@ -17,7 +20,36 @@ interface Props {
 
 export function ProjectMenu({drafts,last,failed,path,close,create,saveAs,restore,remove,deliver}:Props) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [deleting,setDeleting] = useState("");
+  const importSrt = async (file?: File) => {
+    const store = useWorkbenchStore.getState();
+    try {
+      if (file) {
+        const assigned = applySrtToShots(assembleEpisode(store.project), parseSrt(await file.text()));
+        if (!assigned.size) throw new Error("字幕时间轴与当前镜头对不上。");
+        store.applyImportedSubtitles(Object.fromEntries(assigned));
+        store.showToast("success", `已导入 ${assigned.size} 镜字幕`);
+        return;
+      }
+      if (!isTauriEnv()) {
+        fileInput.current?.click();
+        return;
+      }
+      const next = await importSrtDialog(store.project);
+      if (next) {
+        const assigned: Record<string, string> = {};
+        for (const episode of next.episodes)
+          for (const scene of episode.scenes)
+            for (const shot of scene.shots)
+              if (shot.dialogue_text.trim()) assigned[shot.id] = shot.dialogue_text;
+        store.applyImportedSubtitles(assigned);
+        store.showToast("success", "已按当前时间线导入 SRT 字幕");
+      }
+    } catch (err) {
+      store.showToast("error", err instanceof Error ? err.message : String(err));
+    }
+  };
   useEffect(()=>{
     const el=dialog.current!;
     el.showModal();
@@ -37,6 +69,19 @@ export function ProjectMenu({drafts,last,failed,path,close,create,saveAs,restore
     <p className="text-slate-400 mt-2">无需编码视频。清单包含镜头时间、台词、选用文件名和备注。</p>
     <div className="flex gap-3 my-4">
       <button className="p-3 rounded bg-surface-800 hover:bg-surface-700" onClick={()=>deliver("srt")}>导出字幕 SRT</button>
+      <button className="p-3 rounded bg-surface-800 hover:bg-surface-700" onClick={()=>void importSrt()}>导入字幕 SRT</button>
+      <input
+        ref={fileInput}
+        type="file"
+        accept=".srt,text/plain"
+        aria-label="选择 SRT 字幕"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void importSrt(file);
+        }}
+      />
       <button className="p-3 rounded bg-surface-800 hover:bg-surface-700" onClick={()=>deliver("csv")}>导出分镜清单 CSV</button>
     </div>
     <h3 className="flex items-center gap-2 font-semibold text-sm border-t pt-4"><History size={15}/>本机恢复草稿</h3>

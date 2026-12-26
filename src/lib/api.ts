@@ -163,6 +163,17 @@ export async function exportFcpxmlDialog(project: Project): Promise<FcpxmlExport
   return invoke<FcpxmlExportResult>("export_fcpxml_cmd", { project, outputPath });
 }
 
+export async function importSrtDialog(project: Project): Promise<Project | null> {
+  if (!isTauriEnv()) return null;
+  const selected = await open({
+    title: "导入标准 SRT 字幕",
+    multiple: false,
+    filters: [{ name: "SRT 字幕", extensions: ["srt"] }],
+  });
+  if (!selected || typeof selected !== "string") return null;
+  return invoke<Project>("import_srt_cmd", { project, path: selected });
+}
+
 export async function exportDocumentDialog(project: Project, kind: "csv" | "srt" | "retakes") {
   const episode = project.episodes.find((ep) => ep.id === project.active_episode_id);
   const name = `${project.name} - ${episode?.title ?? "本集"}`.replace(/[\\/:*?"<>|]/g, "_");

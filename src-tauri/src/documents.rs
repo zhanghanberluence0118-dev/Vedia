@@ -268,7 +268,11 @@ pub fn export_document(project: &Project, path: &Path, kind: &str) -> Result<Pat
         ));
     }
     protect_sources(project, path)?;
-    let shots = project.assemble_active_episode();
+    let shots = if kind == "retakes" || kind == "csv" {
+        project.assemble_hard_cuts()
+    } else {
+        project.assemble_active_episode()
+    };
     if shots.is_empty() {
         return Err(VediaError::new("empty_episode", "本集没有镜头。"));
     }
