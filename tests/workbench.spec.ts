@@ -735,6 +735,53 @@ test("无法解码的画面给出诊断，不留下黑屏监视器", async ({ pa
   await expect(page.getByRole("button", { name: "生成轻量预览" })).toBeVisible();
 });
 
+test("对齐配音时长、本集台词和 SRT 导入", async ({ page }) => {
+  await openEpisode(page);
+  await page.getByRole("button", { name: "对齐时长" }).click();
+  const align = page.getByRole("dialog", { name: "音画时长对齐" });
+  await align.getByLabel("配音裁到画面").check();
+  await align.getByText(/应用/).click();
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+        const shot = useWorkbenchStore.getState().project.episodes[0].scenes[0].shots[0];
+        const voice = shot.voice_takes.find((t) => t.id === shot.active_voice_id);
+        return voice?.trim_out_us;
+      }),
+    )
+    .toBe(3000000);
+  await page.getByRole("button", { name: "本集台词" }).click();
+  const script = page.getByRole("dialog", { name: "本集台词" });
+  await script.getByLabel("镜头 1 台词").fill("改过的开场白");
+  await script.getByLabel("镜头 1 台词").blur();
+  await script.getByLabel("选择 SRT 文件").setInputFiles({
+    name: "episode.srt",
+    mimeType: "text/plain",
+    buffer: Buffer.from(
+      "1\n00:00:00,000 --> 00:00:03,000\n导入的第一句\n\n2\n00:00:03,000 --> 00:00:06,000\n导入的第二句\n\n3\n00:00:06,000 --> 00:00:09,000\n导入的第三句\n",
+    ),
+  });
+  await expect(script.getByLabel("镜头 2 台词")).toHaveValue("导入的第二句");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "导入的第一句" })).toBeVisible();
+});
+
+test("快捷键一览和最近工程可记住", async ({ page }) => {
+  await desktop(page);
+  await page.goto("/");
+  await page.getByTitle("快捷键一览 (?)").click();
+  await expect(page.getByRole("dialog", { name: "快捷键一览" })).toContainText("J / K / L");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Shift+Slash");
+  await expect(page.getByRole("dialog", { name: "快捷键一览" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+s");
+  await page.getByRole("button", { name: "工程管理" }).click();
+  await expect(page.getByText("最近工程")).toBeVisible();
+  await expect(page.getByRole("button", { name: /未命名 AI 短剧 rain.vedia.json/ })).toBeVisible();
+});
+
 test("整集方案：补镜记录与版本独立保存，重新指定素材检查旧方案长度", async ({ page }) => {
   await openEpisode(page);
   await markHere(page, "补拍雨夜");

@@ -1,4 +1,5 @@
 import { snapshot, sameCut, shotLength } from "../lib/cuts";
+import { readUiMemory, writeUiMemory } from "../lib/workspace";
 import { create } from "zustand";
 import { uid } from "../lib/time";
 import type {
@@ -33,6 +34,7 @@ function createInitialProject(): Project {
       aspect: "9:16",
       fps: "25/1",
       audio_sample_rate: 48000,
+      audio_fade_ms: 20,
     },
     assets: [],
     episodes: [
@@ -175,7 +177,16 @@ interface WorkbenchState {
 
   loadProject: (project: Project, path: string | null) => void;
   setProjectPath: (path: string | null) => void;
-  updateProjectMeta: (patch: { name?: string; aspect?: string; fps?: string }) => void;
+  updateProjectMeta: (patch: {
+    name?: string;
+    aspect?: string;
+    fps?: string;
+    audio_fade_ms?: number;
+  }) => void;
+  applyAlignments: (
+    rows: { shotId: string; pictureOut?: number; voiceOut?: number }[],
+  ) => void;
+  applyDialogueBatch: (rows: { shotId: string; text: string; subtitle?: boolean }[]) => void;
 
   undo: () => void;
   redo: () => void;
@@ -300,7 +311,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   playheadUs: 0,
   isPlaying: false,
   shuttleRate: 0,
-  timelineZoom: 72,
+  timelineZoom: readUiMemory().timelineZoom,
   contextLoopEnabled: true,
   loopRange: null,
   toolchain: null,
@@ -322,7 +333,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       isPlaying: rate !== 0,
       loopRange: null,
     }),
-  setTimelineZoom: (zoom) => set({ timelineZoom: Math.min(240, Math.max(24, Math.round(zoom))) }),
+  setTimelineZoom: (zoom) => {
+    const timelineZoom = Math.min(240, Math.max(24, Math.round(zoom)));
+    writeUiMemory({ timelineZoom });
+    set({ timelineZoom });
+  },
   loopReview: (reviewId, time) =>
     set((state) => {
       const total = assembleEpisode(state.project).reduce((sum, s) => sum + s.duration_us, 0);
@@ -369,6 +384,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         (p) => {
           if (patch.name !== undefined) p.name = patch.name;
           if (patch.fps !== undefined) p.settings.fps = patch.fps;
+          if (patch.audio_fade_ms !== undefined)
+            p.settings.audio_fade_ms = Math.min(80, Math.max(0, Math.round(patch.audio_fade_ms)));
           if (patch.aspect !== undefined) {
             p.settings.aspect = patch.aspect;
             if (patch.aspect === "16:9") {
@@ -672,6 +689,36 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       mutateProject(state, (p) => {
         const shot = findShot(p, shotId);
         if (shot) shot.review_marks = shot.review_marks?.filter((m) => m.id !== id);
+      }),
+    ),
+
+  applyAlignments: (rows) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        for (const row of rows) {
+          const shot = findShot(p, row.shotId);
+          if (!shot) continue;
+          if (row.pictureOut !== undefined) {
+            const take = shot.picture_takes.find((t) => t.id === shot.active_picture_id);
+            if (take) take.trim_out_us = Math.max(take.trim_in_us + 100_000, row.pictureOut);
+          }
+          if (row.voiceOut !== undefined) {
+            const take = shot.voice_takes.find((t) => t.id === shot.active_voice_id);
+            if (take) take.trim_out_us = Math.max(take.trim_in_us + 100_000, row.voiceOut);
+          }
+        }
+      }),
+    ),
+
+  applyDialogueBatch: (rows) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        for (const row of rows) {
+          const shot = findShot(p, row.shotId);
+          if (!shot) continue;
+          shot.dialogue_text = row.text;
+          if (row.subtitle !== undefined) shot.subtitle_enabled = row.subtitle;
+        }
       }),
     ),
 

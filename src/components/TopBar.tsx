@@ -23,6 +23,7 @@ import {
   exportJianyingDialog,
   exportMp4Dialog,
   openProjectDialog,
+  openProjectPath,
   saveProjectDialog,
   previewCacheStatus,
   clearPreviewCache,
@@ -31,19 +32,24 @@ import { ProjectMenu } from "./ProjectMenu";
 import { useRecovery, type Draft } from "../lib/recovery";
 import type { Project } from "../types/vedia";
 import { blankProject, useWorkbenchStore } from "../store/useWorkbenchStore";
+import { forgetProject, readRecentProjects, rememberProject } from "../lib/workspace";
 
 interface TopBarProps {
   inspect: (item: ReviewItem) => void;
   onOpenImportModal: () => void;
+  onOpenAlign: () => void;
+  onOpenScript: () => void;
+  onOpenHelp: () => void;
 }
 
-export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
+export function TopBar({ onOpenImportModal, inspect, onOpenAlign, onOpenScript, onOpenHelp }: TopBarProps) {
   const [job, setJob] = useState<{ id: string; percent: number } | null>(null);
   const [review, setReview] = useState<"mp4" | "jianying" | "fcpxml" | null>(null);
   const project = useWorkbenchStore((s) => s.project);
   const [saved, setSaved] = useState<Project | null>(project);
   const [menu, setMenu] = useState(false);
   const [cacheLabel, setCacheLabel] = useState("尚未生成预览缓存");
+  const [recent, setRecent] = useState(readRecentProjects);
   const dirty = saved !== project;
   const recovery = useRecovery(project, dirty);
   const hasRecovery = recovery.drafts.length > 0;
@@ -153,6 +159,8 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
         recovery.switchDocument();
         loadProject(res.project, res.path);
         setSaved(res.project);
+        rememberProject(res.path, res.project.name);
+        setRecent(readRecentProjects());
         showToast("success", `已打开工程：${res.project.name}`);
       }
     } catch (err) {
@@ -170,6 +178,8 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
       if (res) {
         setProjectPath(res.path);
         setSaved(project);
+        rememberProject(res.path, project.name);
+        setRecent(readRecentProjects());
         showToast("success", `已保存到 ${res.path}`);
       }
     } catch (err) {
@@ -289,6 +299,25 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
             void handleSave(true);
           }}
           restore={(d) => void replace(d)}
+          recent={recent}
+          openRecent={(path) => {
+            setMenu(false);
+            void (async () => {
+              try {
+                const res = await openProjectPath(path);
+                recovery.switchDocument();
+                loadProject(res.project, res.path);
+                setSaved(res.project);
+                rememberProject(res.path, res.project.name);
+                setRecent(readRecentProjects());
+                showToast("success", `已打开工程：${res.project.name}`);
+              } catch (err) {
+                forgetProject(path);
+                setRecent(readRecentProjects());
+                showToast("error", `打开失败：${errorMessage(err)}`);
+              }
+            })();
+          }}
           cacheLabel={cacheLabel}
           clearCache={() => {
             void clearPreviewCache().then((status) => {
@@ -395,6 +424,32 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
         >
           <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-400" />
           批量导分镜
+        </button>
+
+        <button
+          onClick={() => {
+            useWorkbenchStore.getState().setIsPlaying(false);
+            onOpenScript();
+          }}
+          className="px-2.5 py-1.5 rounded text-xs font-medium bg-surface-800 hover:bg-surface-700 text-slate-200 border border-surface-700"
+        >
+          本集台词
+        </button>
+        <button
+          onClick={() => {
+            useWorkbenchStore.getState().setIsPlaying(false);
+            onOpenAlign();
+          }}
+          className="px-2.5 py-1.5 rounded text-xs font-medium bg-surface-800 hover:bg-surface-700 text-slate-200 border border-surface-700"
+        >
+          对齐时长
+        </button>
+        <button
+          onClick={onOpenHelp}
+          className="px-2 py-1.5 rounded text-xs text-slate-300 hover:bg-surface-800"
+          title="快捷键一览 (?)"
+        >
+          ?
         </button>
 
         <button

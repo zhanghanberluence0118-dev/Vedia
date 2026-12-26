@@ -104,6 +104,11 @@ export async function openProjectDialog(): Promise<{ path: string; project: Proj
   return { path: selected, project };
 }
 
+export async function openProjectPath(path: string): Promise<{ path: string; project: Project }> {
+  const project = await invoke<Project>("open_project", { path });
+  return { path, project };
+}
+
 export async function saveProjectDialog(
   project: Project,
   existingPath: string | null,

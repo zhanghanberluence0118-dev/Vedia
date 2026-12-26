@@ -7,6 +7,7 @@ export interface ProjectSettings {
   aspect: string;
   fps: string;
   audio_sample_rate: number;
+  audio_fade_ms?: number;
 }
 
 export interface Asset {

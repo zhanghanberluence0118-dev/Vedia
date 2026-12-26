@@ -3,7 +3,10 @@ import { useShotDrop } from "./lib/drop";
 import { frameUs } from "./lib/time";
 import { Loader2, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { DurationAlign } from "./components/DurationAlign";
+import { EpisodeScript } from "./components/EpisodeScript";
 import { ImportScriptModal } from "./components/ImportScriptModal";
+import { ShortcutHelp } from "./components/ShortcutHelp";
 import { PreviewStage } from "./components/PreviewStage";
 import { RoughTimeline } from "./components/RoughTimeline";
 import { ScriptSidebar } from "./components/ScriptSidebar";
@@ -16,6 +19,9 @@ export default function App() {
   const review = useDirectorReview();
   const addReview = review.add;
   const [importOpen, setImportOpen] = useState(false);
+  const [alignOpen, setAlignOpen] = useState(false);
+  const [scriptOpen, setScriptOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
 
   const toast = useWorkbenchStore((s) => s.toast);
   const busyLabel = useWorkbenchStore((s) => s.busyLabel);
@@ -64,6 +70,11 @@ export default function App() {
         e.preventDefault();
         const zoom = state.timelineZoom;
         state.setTimelineZoom(e.key === "-" || e.key === "_" ? zoom / 1.2 : zoom * 1.2);
+        return;
+      }
+      if (e.key === "?" || (e.shiftKey && e.code === "Slash")) {
+        e.preventDefault();
+        setHelpOpen((open) => !open);
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -201,6 +212,9 @@ export default function App() {
       <TopBar
         inspect={(item) => review.jump(item, true)}
         onOpenImportModal={() => setImportOpen(true)}
+        onOpenAlign={() => setAlignOpen(true)}
+        onOpenScript={() => setScriptOpen(true)}
+        onOpenHelp={() => setHelpOpen(true)}
       />
 
       {/* Main 3-column director workbench + bottom rough timeline */}
@@ -215,6 +229,9 @@ export default function App() {
       <RoughTimeline review={review} />
       {review.editing && <ReviewEditor item={review.editing} review={review} />}
       <ImportScriptModal open={importOpen} onClose={() => setImportOpen(false)} />
+      {alignOpen && <DurationAlign close={() => setAlignOpen(false)} />}
+      {scriptOpen && <EpisodeScript close={() => setScriptOpen(false)} />}
+      {helpOpen && <ShortcutHelp close={() => setHelpOpen(false)} />}
 
       {/* Busy overlay */}
       {busyLabel && (

@@ -23,6 +23,12 @@ pub struct ProjectSettings {
     pub aspect: String,
     pub fps: String,
     pub audio_sample_rate: u32,
+    #[serde(default = "default_audio_fade_ms")]
+    pub audio_fade_ms: u32,
+}
+
+fn default_audio_fade_ms() -> u32 {
+    20
 }
 
 impl Default for ProjectSettings {
@@ -33,6 +39,7 @@ impl Default for ProjectSettings {
             aspect: "9:16".to_string(),
             fps: "25/1".to_string(),
             audio_sample_rate: 48000,
+            audio_fade_ms: default_audio_fade_ms(),
         }
     }
 }

@@ -395,11 +395,13 @@ pub fn render_mp4(
                 if asset.has_audio && take.volume > 0.001 {
                     let a_label = format!("ao{idx}");
                     let delay = us_to_millis(shot.timeline_start_us);
+                    let clip_us = (take.trim_out_us - take.trim_in_us).max(0);
                     filter_parts.push(format!(
-                        "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
+                        "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3}{},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
                         us_to_ffmpeg(take.trim_in_us),
                         us_to_ffmpeg(take.trim_out_us),
-                        take.volume
+                        take.volume,
+                        fade_filters(clip_us, project.settings.audio_fade_ms)
                     ));
                     a_labels.push(format!("[{a_label}]"));
                 }
@@ -418,11 +420,14 @@ pub fn render_mp4(
                 inputs.push(vec!["-i".into(), vasset.source_path.clone()]);
                 let a_label = format!("av{idx}");
                 let delay = us_to_millis(shot.timeline_start_us);
+                let voice_end = vtake.trim_out_us.min(vtake.trim_in_us + shot.duration_us);
+                let clip_us = (voice_end - vtake.trim_in_us).max(0);
                 filter_parts.push(format!(
-                    "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
+                    "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3}{},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
                     us_to_ffmpeg(vtake.trim_in_us),
-                    us_to_ffmpeg(vtake.trim_out_us.min(vtake.trim_in_us + shot.duration_us)),
-                    vtake.volume
+                    us_to_ffmpeg(voice_end),
+                    vtake.volume,
+                    fade_filters(clip_us, project.settings.audio_fade_ms)
                 ));
                 a_labels.push(format!("[{a_label}]"));
             }
@@ -571,6 +576,16 @@ pub fn render_mp4(
         encoder_used: encoder,
         duration_us: total_duration_us,
     })
+}
+
+fn fade_filters(duration_us: i64, fade_ms: u32) -> String {
+    let fade_ms = fade_ms.min(80);
+    if fade_ms == 0 || duration_us <= i64::from(fade_ms) * 2_000 {
+        return String::new();
+    }
+    let fade = f64::from(fade_ms) / 1000.0;
+    let start_out = (duration_us as f64 / 1_000_000.0) - fade;
+    format!(",afade=t=in:st=0:d={fade:.3},afade=t=out:st={start_out:.3}:d={fade:.3}")
 }
 
 fn cancelled() -> VediaError {
