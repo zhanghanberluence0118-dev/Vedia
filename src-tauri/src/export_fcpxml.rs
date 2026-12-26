@@ -1,6 +1,6 @@
 use crate::error::VediaError;
 use crate::model::Project;
-use crate::timeutil::{linear_to_db, parse_fps};
+use crate::timeutil::{frame_at, frames_to_fcpxml, linear_to_db, parse_fps};
 use serde::Serialize;
 use std::collections::HashMap;
 #[cfg(test)]
@@ -29,7 +29,9 @@ pub fn export_fcpxml(
     }
 
     let (fps_n, fps_d) = parse_fps(&project.settings.fps);
+    let fps = project.settings.fps.as_str();
     let total_duration_us: i64 = assembled.iter().map(|s| s.duration_us).sum();
+    let total_frames = frame_at(total_duration_us, fps).max(1);
     let ep_title = project
         .active_episode()
         .map(|e| e.title.as_str())
@@ -57,7 +59,7 @@ pub fn export_fcpxml(
         resource_xml.push_str(&format!(
             "    <asset id=\"{rid}\" name=\"{}\" start=\"0s\" duration=\"{}\" hasVideo=\"{has_video}\" hasAudio=\"{has_audio}\">\n      <media-rep kind=\"original-media\" src=\"{}\"/>\n    </asset>\n",
             xml_escape(&asset.file_name),
-            us_to_rational(asset.duration_us),
+            frames_to_fcpxml(frame_at(asset.duration_us, fps).max(1), fps),
             xml_escape(&uri),
         ));
         asset_ref_map.insert(asset_id.to_string(), rid.clone());
@@ -84,13 +86,15 @@ pub fn export_fcpxml(
     let mut clip_count = 0usize;
 
     for shot in &assembled {
-        let offset = us_to_rational(shot.timeline_start_us);
-        let dur = us_to_rational(shot.duration_us);
+        let start_frame = frame_at(shot.timeline_start_us, fps);
+        let end_frame = frame_at(shot.timeline_start_us + shot.duration_us, fps).max(start_frame + 1);
+        let offset = frames_to_fcpxml(start_frame, fps);
+        let dur = frames_to_fcpxml(end_frame - start_frame, fps);
 
         // Nested attached voice/subtitle inside the primary spine clip
         // Connected clips use their parent's source time, not sequence time.
         let parent_start = shot.picture_take.as_ref().map_or(0, |t| t.trim_in_us);
-        let parent_offset = us_to_rational(parent_start);
+        let parent_offset = frames_to_fcpxml(frame_at(parent_start, fps), fps);
         let mut attached = String::new();
         if let Some(ep) = project.active_episode() {
             for (index, bgm) in ep.bgm_clips.iter().enumerate() {
@@ -98,9 +102,9 @@ pub fn export_fcpxml(
                 if bgm.muted || !(0..shot.duration_us).contains(&local) {
                     continue;
                 }
-                let dur = (bgm.trim_out_us - bgm.trim_in_us)
-                    .min(total_duration_us - bgm.timeline_start_us);
-                if dur <= 0 {
+                let bgm_frames = (frame_at(bgm.trim_out_us, fps) - frame_at(bgm.trim_in_us, fps))
+                    .min(total_frames - frame_at(bgm.timeline_start_us, fps));
+                if bgm_frames <= 0 {
                     continue;
                 }
                 if let Some(bref) = asset_ref_map.get(&bgm.asset_id) {
@@ -109,25 +113,28 @@ pub fn export_fcpxml(
                         "          <asset-clip ref=\"{bref}\" lane=\"-{}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\">\n            <adjust-volume amount=\"{db:.2}dB\"/>\n          </asset-clip>\n",
                         index + 2,
                         xml_escape(&bgm.label),
-                        us_to_rational(parent_start + local),
-                        us_to_rational(bgm.trim_in_us),
-                        us_to_rational(dur),
+                        frames_to_fcpxml(frame_at(parent_start + local, fps), fps),
+                        frames_to_fcpxml(frame_at(bgm.trim_in_us, fps), fps),
+                        frames_to_fcpxml(bgm_frames, fps),
                     ));
                 }
             }
         }
         if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
             if let Some(vref) = asset_ref_map.get(&vasset.id) {
-                let vdur = (vtake.trim_out_us - vtake.trim_in_us)
+                let vdur_us = (vtake.trim_out_us - vtake.trim_in_us)
                     .max(100_000)
                     .min(shot.duration_us);
+                let vframes = (frame_at(vtake.trim_in_us + vdur_us, fps)
+                    - frame_at(vtake.trim_in_us, fps))
+                .max(1);
                 let db = linear_to_db(vtake.volume);
                 attached.push_str(&format!(
                     "          <asset-clip ref=\"{vref}\" lane=\"-1\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\">\n            <adjust-volume amount=\"{db:.2}dB\"/>\n          </asset-clip>\n",
                     xml_escape(&vasset.file_name),
                     parent_offset,
-                    us_to_rational(vtake.trim_in_us),
-                    us_to_rational(vdur),
+                    frames_to_fcpxml(frame_at(vtake.trim_in_us, fps), fps),
+                    frames_to_fcpxml(vframes, fps),
                 ));
             }
         }
@@ -145,7 +152,7 @@ pub fn export_fcpxml(
                 spine_xml.push_str(&format!(
                     "        <asset-clip ref=\"{pref}\" name=\"{}\" offset=\"{offset}\" start=\"{}\" duration=\"{dur}\">\n          <adjust-volume amount=\"{db:.2}dB\"/>\n{attached}        </asset-clip>\n",
                     xml_escape(&shot.title),
-                    us_to_rational(take.trim_in_us),
+                    frames_to_fcpxml(frame_at(take.trim_in_us, fps), fps),
                 ));
                 clip_count += 1;
                 continue;
@@ -179,12 +186,12 @@ pub fn export_fcpxml(
 "#,
         project.settings.width,
         project.settings.height,
-        fps_n,
+        format_rate_label(fps_n, fps_d),
         project.settings.width,
         project.settings.height,
         xml_escape(&project.name),
         xml_escape(ep_title),
-        us_to_rational(total_duration_us),
+        frames_to_fcpxml(total_frames, fps),
     );
 
     if !output_path
@@ -202,20 +209,22 @@ pub fn export_fcpxml(
     })
 }
 
-fn us_to_rational(us: i64) -> String {
-    let us = us.max(0);
-    if us % 1_000_000 == 0 {
-        format!("{}s", us / 1_000_000)
+fn format_rate_label(fps_n: i64, fps_d: i64) -> String {
+    if fps_d == 1 {
+        fps_n.to_string()
+    } else if fps_n == 30000 && fps_d == 1001 {
+        "2997".into()
     } else {
-        format!("{us}/1000000s")
+        format!("{fps_n}-{fps_d}")
     }
 }
 
 fn path_to_file_uri(path: &str) -> String {
-    let encoded: String = path
+    let normalized = path.replace('\\', "/");
+    let encoded: String = normalized
         .bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
                 (b as char).to_string()
             }
             _ => format!("%{b:02X}"),
@@ -284,9 +293,10 @@ mod tests {
         let content = fs::read_to_string(&out).unwrap();
         assert!(content.contains("<fcpxml version=\"1.10\">"));
         assert!(content.contains("file:///Users/test/clip%201.mp4"));
-        assert!(content.contains(
-            "offset=\"500000/1000000s\" start=\"100000/1000000s\" duration=\"3500000/1000000s\""
-        ));
+        assert!(content.contains("offset=\"13/25s\" start=\"3/25s\" duration=\"87/25s\""));
+        assert!(content.contains("width=\"1920\""));
+        assert!(content.contains("height=\"1080\""));
+        assert!(content.contains("frameDuration=\"1/25s\""));
         assert!(content.contains("A &amp; B"));
         assert!(content.contains("<title ref=\"basicTitle\""));
         let _ = fs::remove_file(&out);

@@ -27,6 +27,52 @@ export function toPlayableUrl(localPath: string | null | undefined): string | nu
   return localPath;
 }
 
+export interface PreviewInspect {
+  source_path: string;
+  kind: string;
+  video_codec: string | null;
+  audio_codec: string | null;
+  pix_fmt: string | null;
+  width: number | null;
+  height: number | null;
+  likely_webview_playable: boolean;
+  diagnostic: string;
+}
+
+export interface PreviewProxyResult {
+  source_path: string;
+  preview_path: string;
+  reused: boolean;
+  encoder_used: string;
+  bytes: number;
+}
+
+export interface PreviewCacheStatus {
+  directory: string;
+  files: number;
+  bytes: number;
+  limit_bytes: number;
+}
+
+export async function inspectPreview(path: string): Promise<PreviewInspect | null> {
+  if (!isTauriEnv() || path.startsWith("blob:")) return null;
+  return invoke<PreviewInspect>("inspect_preview_cmd", { path });
+}
+
+export async function preparePreviewProxy(path: string): Promise<PreviewProxyResult> {
+  return invoke<PreviewProxyResult>("prepare_preview_proxy_cmd", { path });
+}
+
+export async function previewCacheStatus(): Promise<PreviewCacheStatus | null> {
+  if (!isTauriEnv()) return null;
+  return invoke<PreviewCacheStatus>("preview_cache_status_cmd");
+}
+
+export async function clearPreviewCache(): Promise<PreviewCacheStatus | null> {
+  if (!isTauriEnv()) return null;
+  return invoke<PreviewCacheStatus>("clear_preview_cache_cmd");
+}
+
 export async function getToolchainStatus(): Promise<ToolchainStatus> {
   if (!isTauriEnv()) {
     return {
@@ -56,6 +102,11 @@ export async function openProjectDialog(): Promise<{ path: string; project: Proj
   if (!selected || typeof selected !== "string") return null;
   const project = await invoke<Project>("open_project", { path: selected });
   return { path: selected, project };
+}
+
+export async function openProjectPath(path: string): Promise<{ path: string; project: Project }> {
+  const project = await invoke<Project>("open_project", { path });
+  return { path, project };
 }
 
 export async function saveProjectDialog(
