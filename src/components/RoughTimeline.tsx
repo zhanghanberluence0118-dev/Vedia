@@ -3,7 +3,9 @@ import type { ReviewControls } from "./DirectorReview";
 import { Flag, BookmarkPlus, Plus, Trash2, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { pickAndProbeMedia, toPlayableUrl } from "../lib/api";
+import { episodeMix, LOUDNESS_PRESETS } from "../lib/audioMix";
 import { formatSec, frameUs } from "../lib/time";
+import { drawWaveform, loadWaveformPeaks } from "../lib/waveform";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Asset, AssembledShot } from "../types/vedia";
 
@@ -14,24 +16,80 @@ function Wave({
   asset,
   start,
   duration,
+  color,
 }: {
   asset?: Asset | null;
   start: number;
   duration: number;
+  color: string;
 }) {
-  const url = toPlayableUrl(asset?.thumbnail_path);
-  if (!asset || !url || duration <= 0) return null;
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [peaks, setPeaks] = useState<Uint8Array | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setPeaks(null);
+    void loadWaveformPeaks(asset).then((next) => {
+      if (!cancelled) setPeaks(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [asset?.id, asset?.peaks_path, asset?.source_path]);
+  useEffect(() => {
+    const el = canvas.current;
+    if (!el || !peaks || !asset || duration <= 0) return;
+    const paint = () => drawWaveform(el, peaks, asset.duration_us, start, duration, color);
+    paint();
+    const observer = new ResizeObserver(paint);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [peaks, asset, start, duration, color]);
+  if (!asset || duration <= 0) return null;
   return (
-    <img
-      alt=""
-      src={url}
-      draggable={false}
-      className="absolute h-full top-0 opacity-40 pointer-events-none max-w-none"
-      style={{
-        left: (-100 * start) / duration + "%",
-        width: (100 * asset.duration_us) / duration + "%",
-      }}
+    <canvas
+      ref={canvas}
+      aria-hidden
+      className="absolute inset-0 h-full w-full pointer-events-none opacity-80"
     />
+  );
+}
+
+function TrackButtons({
+  track,
+  label,
+}: {
+  track: "picture" | "voice" | "bgm";
+  label: string;
+}) {
+  const project = useWorkbenchStore((s) => s.project);
+  const toggle = useWorkbenchStore((s) => s.toggleTrackMix);
+  const ep = project.episodes.find((e) => e.id === project.active_episode_id);
+  const mix = episodeMix(ep);
+  const state = mix[track];
+  return (
+    <div className="flex items-center gap-1">
+      <span className="w-12 truncate">{label}</span>
+      <button
+        type="button"
+        title={`${label}静音`}
+        aria-label={`${label}静音`}
+        aria-pressed={state.muted}
+        className={`w-5 h-5 rounded text-[10px] font-semibold ${state.muted ? "bg-rose-500/30 text-rose-200" : "bg-surface-800 text-slate-400"}`}
+        onClick={() => toggle(track, "muted")}
+      >
+        M
+      </button>
+      <button
+        type="button"
+        title={`${label}独奏`}
+        aria-label={`${label}独奏`}
+        aria-pressed={state.solo}
+        className={`w-5 h-5 rounded text-[10px] font-semibold ${state.solo ? "bg-amber-400/30 text-amber-100" : "bg-surface-800 text-slate-400"}`}
+        onClick={() => toggle(track, "solo")}
+      >
+        S
+      </button>
+    </div>
   );
 }
 
@@ -75,6 +133,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
     updateBgm,
     deleteBgm,
     addBgmAssets,
+    updateAudioMix,
     showToast,
   } = useWorkbenchStore.getState();
   const ep = project.episodes.find((e) => e.id === project.active_episode_id);
@@ -89,6 +148,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
   const tracks = ep?.bgm_clips ?? [];
   const music = tracks.find((b) => b.id === musicId) ?? tracks[0];
   const musicAsset = project.assets.find((a) => a.id === music?.asset_id);
+  const mix = episodeMix(ep);
   const step = Math.max(1, Math.ceil(total / 1e9));
   const ticks = useMemo(
     () => Array.from({ length: Math.ceil(total / 1e6 / step) + 1 }, (_, i) => i * step),
@@ -174,7 +234,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
 
   return (
     <section className="shrink-0 bg-surface-900 border-t border-surface-700 select-none text-xs text-slate-400">
-      <div className="h-10 flex items-center gap-4 px-4 border-b border-surface-800">
+      <div className="min-h-10 flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1 border-b border-surface-800">
         <strong className="text-slate-200">粗剪时间线</strong>
         <span>
           {shots.length} 镜 · {formatSec(total)}
@@ -202,6 +262,50 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
             批注 N
           </button>
         </div>
+        <label className="flex items-center gap-1 text-emerald-200">
+          <input
+            type="checkbox"
+            checked={mix.voice_loudness_enabled}
+            onChange={(e) => updateAudioMix({ voice_loudness_enabled: e.target.checked })}
+          />
+          响度均衡
+        </label>
+        <select
+          aria-label="目标响度"
+          className="bg-surface-900 rounded"
+          value={mix.voice_loudness_target_lufs}
+          disabled={!mix.voice_loudness_enabled}
+          onChange={(e) => updateAudioMix({ voice_loudness_target_lufs: Number(e.target.value) })}
+        >
+          {LOUDNESS_PRESETS.map((preset) => (
+            <option key={preset.id} value={preset.value}>
+              {preset.label}
+            </option>
+          ))}
+        </select>
+        <label className="flex items-center gap-1 text-amber-200">
+          <input
+            type="checkbox"
+            checked={mix.bgm_ducking_enabled}
+            onChange={(e) => updateAudioMix({ bgm_ducking_enabled: e.target.checked })}
+          />
+          配乐闪避
+        </label>
+        <label className="flex items-center gap-1">
+          压低
+          <input
+            aria-label="闪避幅度"
+            type="range"
+            min="-24"
+            max="-3"
+            step="1"
+            disabled={!mix.bgm_ducking_enabled}
+            value={mix.bgm_ducking_db}
+            onChange={(e) => updateAudioMix({ bgm_ducking_db: Number(e.target.value) })}
+            className="w-16 accent-amber-400"
+          />
+          {mix.bgm_ducking_db} dB
+        </label>
         <label className="flex items-center gap-2">
           缩放
           <input
@@ -219,12 +323,18 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
         </button>
       </div>
       <div className="flex">
-        <div className="w-24 shrink-0 bg-surface-950/60 border-r border-surface-700 pl-4">
+        <div className="w-28 shrink-0 bg-surface-950/60 border-r border-surface-700 pl-2 pr-1">
           <div className="h-6" />
-          <div className="h-14 flex items-center text-slate-200">主画面</div>
-          <div className="h-9 flex items-center text-emerald-300">配音</div>
-          <div className="h-9 flex items-center text-amber-300">配乐</div>
-          <div className="h-8 flex items-center text-sky-300">字幕</div>
+          <div className="h-14 flex items-center text-slate-200">
+            <TrackButtons track="picture" label="主画面" />
+          </div>
+          <div className="h-12 flex items-center text-emerald-300">
+            <TrackButtons track="voice" label="配音" />
+          </div>
+          <div className="h-12 flex items-center text-amber-300">
+            <TrackButtons track="bgm" label="配乐" />
+          </div>
+          <div className="h-8 flex items-center text-sky-300 pl-1">字幕</div>
         </div>
         <div ref={scroll} className="flex-1 overflow-x-auto overflow-y-hidden pb-1.5">
           <div className="relative min-w-full" style={{ width: px(total) + 60 }}>
@@ -299,7 +409,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
                 );
               })}
             </div>
-            <div className="h-9 relative bg-surface-950/40">
+            <div className="h-12 relative bg-surface-950/40">
               {shots.map((s) => {
                 const t = s.voice_take;
                 if (!t) return null;
@@ -311,7 +421,12 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
                     style={{ left: px(s.timeline_start_us), width: Math.max(1, px(dur) - 1) }}
                     className="absolute top-1 bottom-1 rounded overflow-hidden bg-emerald-600/25 text-emerald-100"
                   >
-                    <Wave asset={s.voice_asset} start={t.trim_in_us} duration={dur} />
+                    <Wave
+                      asset={s.voice_asset}
+                      start={t.trim_in_us}
+                      duration={dur}
+                      color="rgba(167,243,208,0.85)"
+                    />
                     <span className="relative bg-emerald-950/75 px-1">
                       {Math.round(t.volume * 100)}%
                     </span>
@@ -319,7 +434,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
                 );
               })}
             </div>
-            <div className="h-9 relative">
+            <div className="h-12 relative">
               {music && (
                 <div
                   className="absolute top-1 bottom-1 overflow-hidden bg-amber-500/20 rounded"
@@ -344,11 +459,12 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
                       music.trim_out_us - music.trim_in_us,
                       total - music.timeline_start_us,
                     )}
+                    color="rgba(253,230,138,0.9)"
                   />
                 </div>
               )}
               {music && (
-                <div className="sticky left-1 w-fit flex items-center gap-2 h-9 text-amber-200">
+                <div className="sticky left-1 w-fit flex items-center gap-2 h-12 text-amber-200">
                   <select
                     aria-label="选择要调节的配乐"
                     className="max-w-48 bg-surface-900 rounded"

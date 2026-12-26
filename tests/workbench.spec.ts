@@ -681,3 +681,82 @@ test("整集方案：补镜记录与版本独立保存，重新指定素材检�
   await dialog.getByText("确认恢复").click();
   await expect(page.getByLabel("导演审片")).toContainText("补拍雨夜");
 });
+
+test("旧版 v2 工程补齐混音默认值，响度闪避和静音独奏可持久化", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => {
+    const { useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+    const project = structuredClone(useWorkbenchStore.getState().project);
+    for (const episode of project.episodes) delete (episode as { audio_mix?: unknown }).audio_mix;
+    useWorkbenchStore.getState().loadProject(project, null);
+  });
+  const mix = () =>
+    page.evaluate(async () => {
+      const { useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+      return useWorkbenchStore.getState().project.episodes[0].audio_mix;
+    });
+  expect(await mix()).toMatchObject({
+    voice_loudness_enabled: false,
+    voice_loudness_target_lufs: -16,
+    bgm_ducking_enabled: false,
+    bgm_ducking_db: -12,
+    voice: { muted: false, solo: false },
+  });
+  await page.getByLabel("响度均衡").check();
+  await page.getByLabel("目标响度").selectOption("-14");
+  await page.getByLabel("配乐闪避").check();
+  await page.getByLabel("闪避幅度").fill("-9");
+  await page.getByRole("button", { name: "配音静音" }).click();
+  await page.getByRole("button", { name: "配乐独奏" }).click();
+  expect(await mix()).toMatchObject({
+    voice_loudness_enabled: true,
+    voice_loudness_target_lufs: -14,
+    bgm_ducking_enabled: true,
+    bgm_ducking_db: -9,
+    voice: { muted: true, solo: false },
+    bgm: { muted: false, solo: true },
+  });
+  await page.evaluate(async () => {
+    const { useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+    const saved = structuredClone(useWorkbenchStore.getState().project);
+    useWorkbenchStore.getState().loadProject(saved, "mix.vedia.json");
+  });
+  expect(await mix()).toMatchObject({
+    voice_loudness_enabled: true,
+    bgm_ducking_db: -9,
+    bgm: { solo: true },
+  });
+});
+
+test("独奏与闪避改变预览音量，波形随缩放重绘", async ({ page }) => {
+  await openEpisode(page);
+  await expect(page.locator("canvas")).toHaveCount(2);
+  const zoom = page.getByLabel("缩放");
+  await zoom.fill("160");
+  await expect
+    .poll(() => page.locator("canvas").evaluateAll((nodes) => nodes.map((n) => n.clientWidth)))
+    .toEqual(expect.arrayContaining([expect.any(Number)]));
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Space");
+  await expect
+    .poll(() =>
+      page.locator("audio").evaluateAll((nodes) => nodes.map((el) => Number(el.volume.toFixed(3)))),
+    )
+    .toEqual(expect.arrayContaining([1, 0.25]));
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Home");
+  await page.getByLabel("配乐闪避").check();
+  await expect
+    .poll(async () => {
+      const volumes = await page
+        .locator("audio")
+        .evaluateAll((nodes) => nodes.map((el) => el.volume));
+      return Math.min(...volumes);
+    })
+    .toBeLessThan(0.2);
+  await page.keyboard.press("Space");
+  await page.getByRole("button", { name: "配音独奏" }).click();
+  await expect(page.locator("audio")).toHaveCount(1);
+  await page.getByRole("button", { name: "配音静音" }).click();
+  await expect(page.locator("audio")).toHaveCount(0);
+});

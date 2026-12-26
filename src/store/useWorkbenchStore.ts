@@ -1,9 +1,11 @@
 import { snapshot, sameCut, shotLength } from "../lib/cuts";
+import { defaultAudioMix, normalizeAudioMix, normalizeProjectMix } from "../lib/audioMix";
 import { create } from "zustand";
 import { uid } from "../lib/time";
 import type {
   AssembledShot,
   Asset,
+  AudioMix,
   BgmClip,
   Episode,
   Project,
@@ -41,6 +43,7 @@ function createInitialProject(): Project {
         number: 1,
         title: "第 1 集",
         bgm_clips: [],
+        audio_mix: defaultAudioMix(),
         scenes: [
           {
             id: uid(),
@@ -222,6 +225,8 @@ interface WorkbenchState {
     >,
   ) => void;
   deleteBgm: (bgmId: string) => void;
+  updateAudioMix: (patch: Partial<AudioMix>) => void;
+  toggleTrackMix: (track: "picture" | "voice" | "bgm", key: "muted" | "solo") => void;
 }
 
 const initialProject = createInitialProject();
@@ -332,8 +337,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   loadProject: (project, path) => {
+    const normalized = normalizeProjectMix(project);
     set({
-      ...restoreSelection(project, null),
+      ...restoreSelection(normalized, null),
       projectPath: path,
       undoStack: [],
       redoStack: [],
@@ -432,6 +438,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }
         ep.scenes = structuredClone(cut.scenes);
         ep.bgm_clips = structuredClone(cut.bgm_clips);
+        ep.audio_mix = structuredClone(normalizeAudioMix(cut.audio_mix));
       });
       return { ...next, ...restoreSelection(next.project!, state.selectedShotId) };
     }),
@@ -447,6 +454,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           number: num,
           title: `第 ${num} 集`,
           bgm_clips: [],
+          audio_mix: defaultAudioMix(),
           scenes: [
             {
               id: uid(),
@@ -836,6 +844,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const ep = getActiveEp(p);
         if (!ep) return;
         ep.bgm_clips = ep.bgm_clips.filter((b) => b.id !== bgmId);
+      }),
+    ),
+
+  updateAudioMix: (patch) =>
+    set((state) =>
+      mutateProject(
+        state,
+        (p) => {
+          const ep = getActiveEp(p);
+          if (!ep) return;
+          ep.audio_mix = normalizeAudioMix({ ...normalizeAudioMix(ep.audio_mix), ...patch });
+        },
+        "audio-mix",
+      ),
+    ),
+
+  toggleTrackMix: (track, key) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        const ep = getActiveEp(p);
+        if (!ep) return;
+        const mix = normalizeAudioMix(ep.audio_mix);
+        mix[track] = { ...mix[track], [key]: !mix[track][key] };
+        ep.audio_mix = mix;
       }),
     ),
 }));

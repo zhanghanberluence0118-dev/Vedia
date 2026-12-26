@@ -57,6 +57,9 @@ pub struct Asset {
     pub height: Option<u32>,
     pub has_audio: bool,
     pub thumbnail_path: Option<String>,
+    /// Compact peak envelope for timeline waveforms. Absent on older v2 projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peaks_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -161,6 +164,84 @@ fn default_bgm_volume() -> f32 {
     0.25
 }
 
+/// Per-track mute / solo. Mute wins when both are set.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrackMix {
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub solo: bool,
+}
+
+/// Episode mix controls. Missing fields keep older v2 projects unchanged.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AudioMix {
+    #[serde(default)]
+    pub voice_loudness_enabled: bool,
+    #[serde(default = "default_loudness_lufs")]
+    pub voice_loudness_target_lufs: f32,
+    #[serde(default)]
+    pub bgm_ducking_enabled: bool,
+    #[serde(default = "default_ducking_db")]
+    pub bgm_ducking_db: f32,
+    #[serde(default)]
+    pub picture: TrackMix,
+    #[serde(default)]
+    pub voice: TrackMix,
+    #[serde(default)]
+    pub bgm: TrackMix,
+}
+
+fn default_loudness_lufs() -> f32 {
+    -16.0
+}
+
+fn default_ducking_db() -> f32 {
+    -12.0
+}
+
+impl Default for AudioMix {
+    fn default() -> Self {
+        Self {
+            voice_loudness_enabled: false,
+            voice_loudness_target_lufs: default_loudness_lufs(),
+            bgm_ducking_enabled: false,
+            bgm_ducking_db: default_ducking_db(),
+            picture: TrackMix::default(),
+            voice: TrackMix::default(),
+            bgm: TrackMix::default(),
+        }
+    }
+}
+
+impl AudioMix {
+    pub fn normalize(&mut self) {
+        if !self.voice_loudness_target_lufs.is_finite() {
+            self.voice_loudness_target_lufs = default_loudness_lufs();
+        }
+        self.voice_loudness_target_lufs = self.voice_loudness_target_lufs.clamp(-24.0, -9.0);
+        if !self.bgm_ducking_db.is_finite() {
+            self.bgm_ducking_db = default_ducking_db();
+        }
+        self.bgm_ducking_db = self.bgm_ducking_db.clamp(-36.0, 0.0);
+    }
+
+    pub fn any_solo(&self) -> bool {
+        self.picture.solo || self.voice.solo || self.bgm.solo
+    }
+
+    pub fn track_audible(&self, track: &TrackMix) -> bool {
+        if track.muted {
+            return false;
+        }
+        if self.any_solo() {
+            track.solo
+        } else {
+            true
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpisodeCut {
     pub id: String,
@@ -168,6 +249,8 @@ pub struct EpisodeCut {
     pub created_at: String,
     pub scenes: Vec<Scene>,
     pub bgm_clips: Vec<BgmClip>,
+    #[serde(default)]
+    pub audio_mix: AudioMix,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,6 +263,8 @@ pub struct Episode {
     pub scenes: Vec<Scene>,
     #[serde(default)]
     pub bgm_clips: Vec<BgmClip>,
+    #[serde(default)]
+    pub audio_mix: AudioMix,
 }
 
 /// Flattened, derived timeline item for playback and exporters (MP4 / Jianying / FCPXML).
@@ -325,6 +410,7 @@ impl Episode {
             scenes: vec![Scene::new(1, "第 1 场")],
             bgm_clips: Vec::new(),
             cuts: Vec::new(),
+            audio_mix: AudioMix::default(),
         }
     }
 }

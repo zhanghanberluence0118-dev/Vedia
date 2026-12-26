@@ -1,7 +1,16 @@
 import { AudioClip, syncMedia } from "./AudioClip";
 import { Pause, Play, Repeat, SkipBack, SkipForward } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toPlayableUrl } from "../lib/api";
+import {
+  duckGainAt,
+  episodeMix,
+  loudnessGain,
+  previewClipVolume,
+  trackAudible,
+  voiceIntervals,
+} from "../lib/audioMix";
+import { measureAssetLoudness } from "../lib/loudness";
 import { formatTimecode } from "../lib/time";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 
@@ -19,6 +28,9 @@ export function PreviewStage() {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const assembled = useMemo(() => assembleEpisode(project), [project]);
+  const mix = episodeMix(episode);
+  const intervals = useMemo(() => voiceIntervals(project, assembled), [project, assembled]);
+  const [loudness, setLoudness] = useState<Record<string, number>>({});
   const totalDurationUs = useMemo(
     () => assembled.reduce((acc, s) => acc + s.duration_us, 0),
     [assembled],
@@ -74,12 +86,45 @@ export function PreviewStage() {
 
   const isImage = currentShot?.picture_asset?.kind === "image";
 
+  useEffect(() => {
+    if (!mix.voice_loudness_enabled) return;
+    let cancelled = false;
+    const jobs = assembled
+      .filter((shot) => shot.voice_asset && shot.voice_take)
+      .map(async (shot) => {
+        const asset = shot.voice_asset!;
+        const value = await measureAssetLoudness(asset.id, asset.source_path);
+        return value == null ? null : ([asset.id, value] as const);
+      });
+    void Promise.all(jobs).then((rows) => {
+      if (cancelled) return;
+      setLoudness((prev) => {
+        const next = { ...prev };
+        for (const row of rows) if (row) next[row[0]] = row[1];
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [assembled, mix.voice_loudness_enabled]);
+
+  const pictureAudible = trackAudible(mix, mix.picture);
+  const voiceAudible = trackAudible(mix, mix.voice);
+  const bgmAudible = trackAudible(mix, mix.bgm);
+  const voiceGain =
+    mix.voice_loudness_enabled && currentShot?.voice_asset
+      ? loudnessGain(loudness[currentShot.voice_asset.id], mix.voice_loudness_target_lufs)
+      : 1;
+  const bgmDuck = duckGainAt(mix, intervals, playheadUs);
+
   const syncVideo = () => {
     if (!videoRef.current || !currentShot?.picture_take || isImage) return;
     const offset = playheadUs - currentShot.timeline_start_us + currentShot.picture_take.trim_in_us;
-    syncMedia(videoRef.current, offset / 1e6, isPlaying, currentShot.picture_take.volume);
+    const volume = pictureAudible ? currentShot.picture_take.volume : 0;
+    syncMedia(videoRef.current, offset / 1e6, isPlaying, volume);
   };
-  useEffect(syncVideo, [playheadUs, isPlaying, currentShot, isImage]);
+  useEffect(syncVideo, [playheadUs, isPlaying, currentShot, isImage, pictureAudible]);
 
   const stepShot = (dir: -1 | 1) => {
     if (!currentShot) return;
@@ -126,28 +171,31 @@ export function PreviewStage() {
             </div>
           )}
 
-          {currentShot?.voice_asset && currentShot.voice_take && (
+          {voiceAudible && currentShot?.voice_asset && currentShot.voice_take && (
             <AudioClip
               key={currentShot.voice_take.id}
               clip={currentShot.voice_take}
               path={currentShot.voice_asset.source_path}
               startUs={currentShot.timeline_start_us}
+              volume={previewClipVolume(currentShot.voice_take.volume, voiceGain)}
             />
           )}
-          {episode?.bgm_clips.map((clip) => {
-            const asset = project.assets.find((a) => a.id === clip.asset_id);
-            return (
-              asset &&
-              !clip.muted && (
-                <AudioClip
-                  key={clip.id}
-                  clip={clip}
-                  path={asset.source_path}
-                  startUs={clip.timeline_start_us}
-                />
-              )
-            );
-          })}
+          {bgmAudible &&
+            episode?.bgm_clips.map((clip) => {
+              const asset = project.assets.find((a) => a.id === clip.asset_id);
+              return (
+                asset &&
+                !clip.muted && (
+                  <AudioClip
+                    key={clip.id}
+                    clip={clip}
+                    path={asset.source_path}
+                    startUs={clip.timeline_start_us}
+                    volume={previewClipVolume(clip.volume, bgmDuck)}
+                  />
+                )
+              );
+            })}
 
           {/* Current shot badge */}
           {currentShot && (

@@ -1,7 +1,10 @@
 use crate::error::VediaError;
 use crate::export_fcpxml::{export_fcpxml, FcpxmlExportResult};
 use crate::export_jianying::{export_jianying_draft, JianyingExportResult};
-use crate::media::{detect_toolchain, probe_asset, render_mp4, Mp4ExportResult, ToolchainStatus};
+use crate::media::{
+    cache_loudness, clear_media_cache, detect_toolchain, measure_integrated_lufs, probe_asset,
+    render_mp4, Mp4ExportResult, ToolchainStatus,
+};
 use crate::model::{Asset, Project, Scene};
 use crate::project_io::{load_project_file, parse_script_into_scenes, save_project_file};
 use std::path::PathBuf;
@@ -144,4 +147,32 @@ pub fn export_document_cmd(
     kind: String,
 ) -> Result<PathBuf, VediaError> {
     crate::documents::export_document(&project, &PathBuf::from(output_path), &kind)
+}
+
+fn media_cache_dir(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_cache_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("vedia-cache"))
+        .join("thumbs")
+}
+
+#[tauri::command]
+pub async fn measure_loudness_cmd(
+    app: AppHandle,
+    path: String,
+    asset_id: String,
+) -> Result<f32, VediaError> {
+    let cache_dir = media_cache_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let lufs = measure_integrated_lufs(&PathBuf::from(&path))?;
+        let _ = cache_loudness(&cache_dir, &asset_id, lufs);
+        Ok(lufs)
+    })
+    .await
+    .map_err(|e| VediaError::new("loudness_failed", e.to_string()))?
+}
+
+#[tauri::command]
+pub fn clear_media_cache_cmd(app: AppHandle) -> Result<u64, VediaError> {
+    clear_media_cache(&media_cache_dir(&app))
 }
