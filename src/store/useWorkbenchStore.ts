@@ -103,7 +103,11 @@ export function blankProject(): Project {
   return project;
 }
 
+const assembledCache = new WeakMap<Project, AssembledShot[]>();
+
 export function assembleEpisode(project: Project): AssembledShot[] {
+  const cached = assembledCache.get(project);
+  if (cached) return cached;
   const ep =
     project.episodes.find((e) => e.id === project.active_episode_id) ?? project.episodes[0];
   if (!ep) return [];
@@ -139,6 +143,7 @@ export function assembleEpisode(project: Project): AssembledShot[] {
       cursor += duration_us;
     }
   }
+  assembledCache.set(project, out);
   return out;
 }
 
