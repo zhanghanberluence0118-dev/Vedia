@@ -4,6 +4,7 @@ import { cue, filters, matches, replacements, type Cue, type CueFilter } from ".
 import { formatTimecode } from "../lib/time";
 import { shotAt } from "../lib/timeline";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
+import { SrtImport } from "./SrtImport";
 import type { Project } from "../types/vedia";
 
 const action =
@@ -29,6 +30,7 @@ function EpisodeEditor({ project, close }: { project: Project; close: () => void
   const [filter, setFilter] = useState<CueFilter>("全部");
   const [follow, setFollow] = useState(true);
   const [editing, setEditing] = useState<string | null>(null);
+  const [importing, setImporting] = useState<{ project: Project; rows: Cue[] } | null>(null);
   const [showReplace, setShowReplace] = useState(false);
   const [replacement, setReplacement] = useState("");
   const [preview, setPreview] = useState<{
@@ -95,6 +97,16 @@ function EpisodeEditor({ project, close }: { project: Project; close: () => void
             <ArrowLeft size={16} />
           </button>
           <h2 className="font-semibold mr-auto">字幕校对</h2>
+          <button
+            className={action}
+            disabled={!rows.length}
+            onClick={() => {
+              setIsPlaying(false);
+              setImporting({ project, rows });
+            }}
+          >
+            回填 SRT
+          </button>
           <button
             title={rule}
             className="text-amber-300 hover:underline"
@@ -292,6 +304,7 @@ function EpisodeEditor({ project, close }: { project: Project; close: () => void
       <p className="px-3 py-1.5 text-[10px] text-slate-400 border-t border-surface-700">
         Ctrl / ⌘ + Enter 编辑下一条 · 加 Shift 回上一条
       </p>
+      {importing && <SrtImport {...importing} close={() => setImporting(null)} />}
       {preview && <ReplacePreview {...preview} close={() => setPreview(null)} />}
     </aside>
   );
