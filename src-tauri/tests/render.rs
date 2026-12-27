@@ -54,6 +54,7 @@ fn render_preserves_late_audio_and_cuts_voice_at_picture_boundary() {
         trim_in_us: 0,
         trim_out_us: end,
         volume: 1.0,
+        muted: false,
         rating: TakeRating::Normal,
         note: String::new(),
         created_at: String::new(),
@@ -80,6 +81,8 @@ fn render_preserves_late_audio_and_cuts_voice_at_picture_boundary() {
         trim_out_us: 2_000_000,
         volume: 0.5,
         muted: false,
+        fade_in_us: 0,
+        fade_out_us: 0,
     });
     project.assets = vec![picture, audio, image];
     let path = tmp.0.join("工程.json");
@@ -237,6 +240,7 @@ fn mixed_sources_follow_absolute_cut_positions() {
                 trim_in_us: 100_000,
                 trim_out_us: 750_000,
                 volume: 1.0,
+                muted: false,
                 rating: TakeRating::Normal,
                 note: String::new(),
                 created_at: String::new(),

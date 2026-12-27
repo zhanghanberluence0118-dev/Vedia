@@ -265,6 +265,7 @@ mod tests {
             trim_in_us: 0,
             trim_out_us: 4_000_000,
             volume: 1.0,
+            muted: false,
             rating: TakeRating::Normal,
             note: String::new(),
             created_at: "2026-12-17T00:00:00Z".into(),

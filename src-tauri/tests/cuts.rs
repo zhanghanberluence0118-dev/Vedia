@@ -46,6 +46,8 @@ fn cuts_round_trip_without_altering_the_live_timeline() {
             trim_out_us: 1_000_000,
             volume: 0.25,
             muted: true,
+            fade_in_us: 0,
+            fade_out_us: 0,
         }],
     });
     let mut live = Shot::new(1, "新镜头");

@@ -359,6 +359,7 @@ mod tests {
             trim_in_us: 500_000,
             trim_out_us: 3_500_000,
             volume: 0.8,
+            muted: false,
             rating: TakeRating::Starred,
             note: String::new(),
             created_at: "2026-12-17T00:00:00Z".into(),

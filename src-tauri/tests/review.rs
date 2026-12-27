@@ -25,6 +25,7 @@ fn review_round_trip_and_retake_handoff() {
         trim_in_us: 400_000,
         trim_out_us: 2_400_000,
         volume: 1.0,
+        muted: false,
         rating: TakeRating::Normal,
         note: String::new(),
         created_at: String::new(),

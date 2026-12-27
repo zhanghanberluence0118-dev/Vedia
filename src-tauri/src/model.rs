@@ -84,6 +84,8 @@ pub struct Take {
     #[serde(default = "default_volume")]
     pub volume: f32,
     #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
     pub rating: TakeRating,
     #[serde(default)]
     pub note: String,
@@ -155,6 +157,33 @@ pub struct BgmClip {
     pub volume: f32,
     #[serde(default)]
     pub muted: bool,
+    #[serde(default)]
+    pub fade_in_us: i64,
+    #[serde(default)]
+    pub fade_out_us: i64,
+}
+
+impl BgmClip {
+    pub fn duration_us(&self, end_us: i64) -> i64 {
+        self.trim_out_us
+            .saturating_sub(self.trim_in_us)
+            .min(end_us.saturating_sub(self.timeline_start_us))
+            .max(0)
+    }
+
+    // Shortening the cut can shorten a music cue without editing the clip.
+    // Compress both ramps proportionally, keeping the requested values intact.
+    pub fn fades(&self, duration_us: i64) -> (i64, i64) {
+        let a = self.fade_in_us.max(0);
+        let b = self.fade_out_us.max(0);
+        let duration = duration_us.max(0);
+        let sum = i128::from(a) + i128::from(b);
+        if sum <= i128::from(duration) {
+            return (a, b);
+        }
+        let head = ((i128::from(a) * i128::from(duration) + sum / 2) / sum) as i64;
+        (head, duration - head)
+    }
 }
 
 fn default_bgm_volume() -> f32 {
