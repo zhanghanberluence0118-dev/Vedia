@@ -1,5 +1,5 @@
 use crate::error::VediaError;
-use crate::model::Project;
+use crate::model::{Asset, AssetKind, Episode, Project, Take};
 use crate::timeutil::{linear_to_db, parse_fps};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -14,161 +14,332 @@ pub struct FcpxmlExportResult {
     pub total_duration_us: i64,
 }
 
-/// Export active episode as standard FCPXML v1.10 (compatible with DaVinci Resolve,
-/// Final Cut Pro, and Premiere Pro).
+// A shared integer clock represents both complete frames and microseconds.
+// For 30000/1001 fps, for example, a frame is 100100 ticks and 1 µs is 3.
+struct Clock {
+    per_us: i128,
+    frame: i128,
+}
+
+fn gcd(mut a: i128, mut b: i128) -> i128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+impl Clock {
+    fn new(n: i64, d: i64) -> Result<Self, VediaError> {
+        let n = i128::from(n);
+        let per_us = n / gcd(n, 1_000_000);
+        if per_us * 1_000_000 > i128::from(i32::MAX) || d > i64::from(i32::MAX) {
+            return Err(VediaError::new(
+                "invalid_fps",
+                "工程帧率超出 FCPXML 精度范围。",
+            ));
+        }
+        Ok(Self {
+            per_us,
+            frame: per_us * 1_000_000 / n * i128::from(d),
+        })
+    }
+    fn ticks(&self, us: i64) -> i128 {
+        i128::from(us) * self.per_us
+    }
+    fn boundary(&self, us: i64) -> i128 {
+        (self.ticks(us) + self.frame / 2) / self.frame * self.frame
+    }
+    fn time(&self, ticks: i128) -> String {
+        if ticks % self.per_us == 0 {
+            return us_to_rational((ticks / self.per_us) as i64);
+        }
+        let denominator = self.per_us * 1_000_000;
+        let factor = gcd(ticks, denominator);
+        format!("{}/{}s", ticks / factor, denominator / factor)
+    }
+}
+
+fn invalid_clip(label: &str) -> VediaError {
+    VediaError::new(
+        "invalid_clip",
+        format!("「{label}」的素材、选用版本、音量或入出点无效，请检查后再导出。"),
+    )
+}
+
+fn valid_gain(gain: f32) -> bool {
+    gain.is_finite() && gain >= 0.0
+}
+
+fn gain(take: &Take) -> f32 {
+    if take.muted {
+        0.0
+    } else {
+        take.volume
+    }
+}
+
+fn usable_audio(asset: &Asset, out: i64) -> bool {
+    asset.has_audio && asset.kind != AssetKind::Image && out <= asset.duration_us
+}
+
+// The project may have been edited outside Vedia. Validate selected takes
+// before assembly so a broken pointer cannot silently turn into a gap and
+// malicious lengths cannot overflow the sequence cursor.
+fn check_episode(ep: &Episode, clock: &Clock) -> Result<(), VediaError> {
+    let limit = i128::from(i64::MAX) / 2;
+    let mut end = 0;
+    for shot in ep.scenes.iter().flat_map(|s| &s.shots) {
+        let mut length = None;
+        for (active, takes) in [
+            (&shot.active_picture_id, &shot.picture_takes),
+            (&shot.active_voice_id, &shot.voice_takes),
+        ] {
+            let Some(id) = active else { continue };
+            let t = takes
+                .iter()
+                .find(|t| t.id == *id)
+                .ok_or_else(|| invalid_clip(&shot.title))?;
+            if t.trim_in_us < 0
+                || t.trim_out_us <= t.trim_in_us
+                || clock.ticks(t.trim_out_us) > limit
+                || !valid_gain(t.volume)
+            {
+                return Err(invalid_clip(&shot.title));
+            }
+            length.get_or_insert((t.trim_out_us - t.trim_in_us).max(100_000));
+        }
+        end += clock.ticks(length.unwrap_or_else(|| shot.fallback_duration_us.max(500_000)));
+        if end + clock.frame > limit {
+            return Err(VediaError::new(
+                "invalid_duration",
+                "本集时长超出 FCPXML 时间范围。",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Resources {
+    names: HashMap<String, String>,
+    xml: String,
+}
+
+impl Resources {
+    fn register(&mut self, asset: &Asset) -> Result<&str, VediaError> {
+        let next = self.names.len() + 2;
+        match self.names.entry(asset.id.clone()) {
+            std::collections::hash_map::Entry::Occupied(slot) => Ok(slot.into_mut()),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let rid = format!("r{next}");
+                let uri = path_to_file_uri(&asset.source_path).ok_or_else(|| {
+                    VediaError::new(
+                        "invalid_media_path",
+                        format!("「{}」缺少有效的绝对路径，请先重连素材。", asset.file_name),
+                    )
+                })?;
+                self.xml.push_str(&format!(
+                    "    <asset id=\"{rid}\" name=\"{}\" start=\"0s\" duration=\"{}\" hasVideo=\"{}\" hasAudio=\"{}\">\n      <media-rep kind=\"original-media\" src=\"{}\"/>\n    </asset>\n",
+                    xml_escape(&asset.file_name),
+                    us_to_rational(asset.duration_us),
+                    u8::from(asset.kind!=AssetKind::Audio),
+                    u8::from(asset.has_audio),
+                    xml_escape(&uri)
+                ));
+                Ok(slot.insert(rid))
+            }
+        }
+    }
+}
+
+fn volume(gain: f32, (head, tail): (i64, i64)) -> String {
+    let db = linear_to_db(gain);
+    if head == 0 && tail == 0 {
+        return format!("<adjust-volume amount=\"{db:.2}dB\"/>");
+    }
+    let mut fades = String::new();
+    for (tag, length) in [("fadeIn", head), ("fadeOut", tail)] {
+        if length > 0 {
+            fades.push_str(&format!(
+                "<{tag} type=\"linear\" duration=\"{}\"/>",
+                us_to_rational(length)
+            ));
+        }
+    }
+    format!(
+        "<adjust-volume><param name=\"amount\" value=\"{db:.2}dB\">{fades}</param></adjust-volume>"
+    )
+}
+
+fn audio_rate(rate: u32) -> Result<&'static str, VediaError> {
+    match rate {
+        32000 => Ok("32k"),
+        44100 => Ok("44.1k"),
+        48000 => Ok("48k"),
+        88200 => Ok("88.2k"),
+        96000 => Ok("96k"),
+        176400 => Ok("176.4k"),
+        192000 => Ok("192k"),
+        _ => Err(VediaError::new(
+            "invalid_sample_rate",
+            "工程采样率不受 FCPXML 支持。",
+        )),
+    }
+}
+
+/// Export the active episode as FCPXML 1.10 with original media references.
 pub fn export_fcpxml(
     project: &Project,
     output_path: &Path,
 ) -> Result<FcpxmlExportResult, VediaError> {
-    let assembled = project.assemble_active_episode();
-    if assembled.is_empty() {
-        return Err(VediaError::new(
-            "empty_episode",
-            "当前集没有镜头，无法导出 FCPXML。",
-        ));
-    }
-
+    let empty = || VediaError::new("empty_episode", "当前集没有镜头，无法导出 FCPXML。");
+    let ep = project.active_episode().ok_or_else(empty)?;
     let (fps_n, fps_d) = parse_fps(&project.settings.fps);
-    let total_duration_us: i64 = assembled.iter().map(|s| s.duration_us).sum();
-    let ep_title = project
-        .active_episode()
-        .map(|e| e.title.as_str())
-        .unwrap_or("Episode 1");
-
-    // Collect unique asset resource IDs
-    let mut asset_ref_map: HashMap<String, String> = HashMap::new();
-    let mut resource_xml = String::new();
-    let mut next_res_id = 2usize;
-
-    let mut register_asset = |asset_id: &str| -> Option<String> {
-        if let Some(existing) = asset_ref_map.get(asset_id) {
-            return Some(existing.clone());
-        }
-        let asset = project.asset(asset_id)?;
-        let rid = format!("r{next_res_id}");
-        next_res_id += 1;
-        let uri = path_to_file_uri(&asset.source_path);
-        let has_video = if asset.kind != crate::model::AssetKind::Audio {
-            "1"
-        } else {
-            "0"
-        };
-        let has_audio = if asset.has_audio { "1" } else { "0" };
-        resource_xml.push_str(&format!(
-            "    <asset id=\"{rid}\" name=\"{}\" start=\"0s\" duration=\"{}\" hasVideo=\"{has_video}\" hasAudio=\"{has_audio}\">\n      <media-rep kind=\"original-media\" src=\"{}\"/>\n    </asset>\n",
-            xml_escape(&asset.file_name),
-            us_to_rational(asset.duration_us),
-            xml_escape(&uri),
+    let clock = Clock::new(fps_n, fps_d)?;
+    let rate = audio_rate(project.settings.audio_sample_rate)?;
+    check_episode(ep, &clock)?;
+    let assembled = project.assemble_active_episode();
+    let last = assembled.last().ok_or_else(empty)?;
+    let nominal = last.timeline_start_us + last.duration_us;
+    let total = clock.boundary(nominal);
+    let total_duration_us = ((total + clock.per_us / 2) / clock.per_us) as i64;
+    // As in MP4, round absolute cut positions so adjacent clips always
+    // share the same frame, even after a long run of subframe edits.
+    let cuts: Vec<_> = assembled
+        .iter()
+        .map(|s| clock.boundary(s.timeline_start_us))
+        .chain(std::iter::once(total))
+        .collect();
+    if cuts.windows(2).any(|w| w[0] == w[1]) {
+        return Err(VediaError::new(
+            "short_shot",
+            "存在不足一帧的镜头，请调整时长或工程帧率。",
         ));
-        asset_ref_map.insert(asset_id.to_string(), rid.clone());
-        Some(rid)
-    };
-
-    for shot in &assembled {
-        if let Some(a) = &shot.picture_asset {
-            register_asset(&a.id);
-        }
-        if let Some(a) = &shot.voice_asset {
-            register_asset(&a.id);
-        }
-    }
-    if let Some(ep) = project.active_episode() {
-        for bgm in &ep.bgm_clips {
-            if !bgm.muted {
-                register_asset(&bgm.asset_id);
-            }
-        }
     }
 
+    // Anchor each music clip exactly once to the parent containing its
+    // absolute onset. It may span several subsequent cuts.
+    let mut music = vec![Vec::new(); assembled.len()];
+    for (index, clip) in ep.bgm_clips.iter().enumerate() {
+        let onset = clock.ticks(clip.timeline_start_us);
+        if clip.muted || onset >= total || clip.timeline_start_us >= nominal {
+            continue;
+        }
+        if onset < 0
+            || clip.trim_in_us < 0
+            || clip.trim_out_us <= clip.trim_in_us
+            || !valid_gain(clip.volume)
+        {
+            return Err(invalid_clip(&clip.label));
+        }
+        let parent = cuts.partition_point(|&cut| cut <= onset) - 1;
+        let duration = clock.ticks(clip.duration_us(nominal)).min(total - onset);
+        music[parent].push((index + 2, clip, onset - cuts[parent], duration));
+    }
+    let mut resources = Resources::default();
     let mut spine_xml = String::new();
-    let mut clip_count = 0usize;
-
-    for shot in &assembled {
-        let offset = us_to_rational(shot.timeline_start_us);
-        let dur = us_to_rational(shot.duration_us);
-
-        // Nested attached voice/subtitle inside the primary spine clip
-        // Connected clips use their parent's source time, not sequence time.
+    let mut clip_count = 0;
+    for (index, shot) in assembled.iter().enumerate() {
+        let offset = clock.time(cuts[index]);
+        let duration = cuts[index + 1] - cuts[index];
+        let dur = clock.time(duration);
+        let name = xml_escape(&shot.title);
         let parent_start = shot.picture_take.as_ref().map_or(0, |t| t.trim_in_us);
         let parent_offset = us_to_rational(parent_start);
-        let mut attached = String::new();
-        if let Some(ep) = project.active_episode() {
-            for (index, bgm) in ep.bgm_clips.iter().enumerate() {
-                let local = bgm.timeline_start_us - shot.timeline_start_us;
-                if bgm.muted || !(0..shot.duration_us).contains(&local) {
-                    continue;
-                }
-                let dur = (bgm.trim_out_us - bgm.trim_in_us)
-                    .min(total_duration_us - bgm.timeline_start_us);
-                if dur <= 0 {
-                    continue;
-                }
-                if let Some(bref) = asset_ref_map.get(&bgm.asset_id) {
-                    let db = linear_to_db(bgm.volume);
-                    attached.push_str(&format!(
-                        "          <asset-clip ref=\"{bref}\" lane=\"-{}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\">\n            <adjust-volume amount=\"{db:.2}dB\"/>\n          </asset-clip>\n",
-                        index + 2,
-                        xml_escape(&bgm.label),
-                        us_to_rational(parent_start + local),
-                        us_to_rational(bgm.trim_in_us),
-                        us_to_rational(dur),
-                    ));
-                }
+        let closing = if let Some(take) = &shot.picture_take {
+            let asset = shot
+                .picture_asset
+                .as_ref()
+                .filter(|a| match a.kind {
+                    AssetKind::Video => take.trim_out_us <= a.duration_us,
+                    AssetKind::Image => true,
+                    AssetKind::Audio => false,
+                })
+                .ok_or_else(|| invalid_clip(&shot.title))?;
+            let pref = resources.register(asset)?;
+            let enable = if asset.has_audio && gain(take) > 0.0 {
+                "all"
+            } else {
+                "video"
+            };
+            // A picture rounded up to the next frame must not include
+            // another fraction of a word from the original audio.
+            let audio_us = take.trim_out_us - take.trim_in_us;
+            let range = if enable == "all" && clock.ticks(audio_us) < duration {
+                format!(
+                    " audioStart=\"{parent_offset}\" audioDuration=\"{}\"",
+                    us_to_rational(audio_us)
+                )
+            } else {
+                String::new()
+            };
+            spine_xml.push_str(&format!(
+                "            <asset-clip ref=\"{pref}\" name=\"{name}\" offset=\"{offset}\" start=\"{parent_offset}\" duration=\"{dur}\" srcEnable=\"{enable}\"{range}>\n"));
+            if asset.has_audio {
+                spine_xml.push_str(&format!("              {}\n", volume(gain(take), (0, 0))));
             }
+            clip_count += 1;
+            "asset-clip"
+        } else {
+            spine_xml.push_str(&format!("            <gap name=\"{name}\" offset=\"{offset}\" start=\"0s\" duration=\"{dur}\">\n"));
+            "gap"
+        };
+        // Connected offsets are relative to the parent's source clock.
+        for &(lane, clip, local, length) in &music[index] {
+            let asset = project
+                .asset(&clip.asset_id)
+                .filter(|a| usable_audio(a, clip.trim_out_us))
+                .ok_or_else(|| invalid_clip(&clip.label))?;
+            let bref = resources.register(asset)?;
+            let fades = clip.fades((length / clock.per_us) as i64);
+            spine_xml.push_str(&format!(
+                "              <asset-clip ref=\"{bref}\" lane=\"-{lane}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\" srcEnable=\"audio\" enabled=\"{}\">\n                {}\n              </asset-clip>\n",
+                xml_escape(&clip.label),
+                clock.time(clock.ticks(parent_start)+local),
+                us_to_rational(clip.trim_in_us),
+                clock.time(length),
+                u8::from(clip.volume>0.0),
+                volume(clip.volume,fades),
+            ));
         }
-        if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
-            if let Some(vref) = asset_ref_map.get(&vasset.id) {
-                let vdur = (vtake.trim_out_us - vtake.trim_in_us)
-                    .max(100_000)
-                    .min(shot.duration_us);
-                let db = linear_to_db(vtake.volume);
-                attached.push_str(&format!(
-                    "          <asset-clip ref=\"{vref}\" lane=\"-1\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\">\n            <adjust-volume amount=\"{db:.2}dB\"/>\n          </asset-clip>\n",
-                    xml_escape(&vasset.file_name),
-                    parent_offset,
-                    us_to_rational(vtake.trim_in_us),
-                    us_to_rational(vdur),
-                ));
-            }
+        if let Some(take) = &shot.voice_take {
+            let asset = shot
+                .voice_asset
+                .as_ref()
+                .filter(|a| usable_audio(a, take.trim_out_us))
+                .ok_or_else(|| invalid_clip(&shot.title))?;
+            let vref = resources.register(asset)?;
+            let length = (take.trim_out_us - take.trim_in_us).min(shot.duration_us);
+            spine_xml.push_str(&format!(
+                "              <asset-clip ref=\"{vref}\" lane=\"-1\" name=\"{}\" offset=\"{parent_offset}\" start=\"{}\" duration=\"{}\" srcEnable=\"audio\" enabled=\"{}\">\n                {}\n              </asset-clip>\n",
+                xml_escape(&asset.file_name),
+                us_to_rational(take.trim_in_us),
+                clock.time(clock.ticks(length).min(duration)),
+                u8::from(gain(take)>0.0),
+                volume(gain(take),(0,0)),
+            ));
         }
         if shot.subtitle_enabled && !shot.dialogue_text.trim().is_empty() {
-            attached.push_str(&format!(
-                "          <title ref=\"basicTitle\" lane=\"1\" name=\"{}\" offset=\"{parent_offset}\" duration=\"{dur}\">\n            <text><text-style>{}</text-style></text>\n          </title>\n",
-                xml_escape(&shot.title),
+            spine_xml.push_str(&format!(
+                "              <title ref=\"basicTitle\" lane=\"1\" name=\"{name}\" offset=\"{parent_offset}\" duration=\"{dur}\">\n                <text><text-style>{}</text-style></text>\n              </title>\n",
                 xml_escape(shot.dialogue_text.trim()),
             ));
         }
-
-        if let (Some(take), Some(asset)) = (&shot.picture_take, &shot.picture_asset) {
-            if let Some(pref) = asset_ref_map.get(&asset.id) {
-                let db = linear_to_db(take.volume);
-                spine_xml.push_str(&format!(
-                    "        <asset-clip ref=\"{pref}\" name=\"{}\" offset=\"{offset}\" start=\"{}\" duration=\"{dur}\">\n          <adjust-volume amount=\"{db:.2}dB\"/>\n{attached}        </asset-clip>\n",
-                    xml_escape(&shot.title),
-                    us_to_rational(take.trim_in_us),
-                ));
-                clip_count += 1;
-                continue;
-            }
-        }
-        spine_xml.push_str(&format!(
-            "        <gap name=\"{}\" offset=\"{offset}\" duration=\"{dur}\">\n{attached}        </gap>\n",
-            xml_escape(&shot.title),
-        ));
+        spine_xml.push_str(&format!("            </{closing}>\n"));
     }
-
+    let resource_xml = resources.xml;
     let xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE fcpxml>
 <fcpxml version="1.10">
   <resources>
-    <format id="r1" name="FFVideoFormat{}x{}p{}" frameDuration="{fps_d}/{fps_n}s" width="{}" height="{}"/>
+    <format id="r1" frameDuration="{fps_d}/{fps_n}s" width="{}" height="{}"/>
     <effect id="basicTitle" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>
 {resource_xml}  </resources>
   <library>
     <event name="{}">
       <project name="{}">
-        <sequence format="r1" duration="{}" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
+        <sequence format="r1" duration="{}" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="{rate}">
           <spine>
 {spine_xml}          </spine>
         </sequence>
@@ -179,12 +350,9 @@ pub fn export_fcpxml(
 "#,
         project.settings.width,
         project.settings.height,
-        fps_n,
-        project.settings.width,
-        project.settings.height,
         xml_escape(&project.name),
-        xml_escape(ep_title),
-        us_to_rational(total_duration_us),
+        xml_escape(&ep.title),
+        clock.time(total),
     );
 
     if !output_path
@@ -211,30 +379,71 @@ fn us_to_rational(us: i64) -> String {
     }
 }
 
-fn path_to_file_uri(path: &str) -> String {
-    let encoded: String = path
-        .bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
-                (b as char).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect();
-    if encoded.starts_with('/') {
-        format!("file://{encoded}")
-    } else {
-        format!("file:///{encoded}")
+fn path_to_file_uri(path: &str) -> Option<String> {
+    if path.contains('\0') {
+        return None;
     }
+    // Keep literal backslashes on POSIX. Windows drive and UNC paths use
+    // slash separators in a URI, including extended-length paths.
+    let (mut uri, tail) = if path.starts_with('/') && !path.starts_with("//") {
+        ("file://".to_owned(), path.to_owned())
+    } else {
+        let win = path.replace('\\', "/");
+        let extended = win.strip_prefix("//?/");
+        let win = extended.unwrap_or(&win);
+        let bytes = win.as_bytes();
+        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":/" {
+            (format!("file:///{}", &win[..2]), win[2..].to_owned())
+        } else {
+            let unc = match extended {
+                Some(path) => path.strip_prefix("UNC/")?,
+                None => win.strip_prefix("//")?,
+            };
+            let (host, rest) = unc.split_once('/')?;
+            if matches!(host, "" | "." | "..")
+                || !host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+            {
+                return None;
+            }
+            (format!("file://{host}/"), rest.to_owned())
+        }
+    };
+    if tail.is_empty() || tail.ends_with('/') {
+        return None;
+    }
+    for b in tail.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) {
+            uri.push(b as char)
+        } else {
+            uri.push_str(&format!("%{b:02X}"))
+        }
+    }
+    Some(uri)
 }
 
 fn xml_escape(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    let mut result = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '&' => result.push_str("&amp;"),
+            '<' => result.push_str("&lt;"),
+            '>' => result.push_str("&gt;"),
+            '"' => result.push_str("&quot;"),
+            '\'' => result.push_str("&apos;"),
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                result.push_str("&#10;");
+            }
+            '\n' => result.push_str("&#10;"),
+            '\t' => result.push_str("&#9;"),
+            '\u{0}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => result.push('\u{fffd}'),
+            _ => result.push(c),
+        }
+    }
+    result
 }
 
 #[cfg(test)]

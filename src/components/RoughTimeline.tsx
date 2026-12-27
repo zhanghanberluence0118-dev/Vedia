@@ -1,3 +1,6 @@
+import { Filmstrip } from "./Filmstrip";
+import { Film } from "lucide-react";
+import { isTauriEnv } from "../lib/api";
 import { TrimEditor } from "./TrimEditor";
 import { Magnet, Scaling } from "lucide-react";
 import { useTimelineView } from "./useTimelineView";
@@ -71,6 +74,7 @@ export function RoughTimeline({
   transcriptOpen: boolean;
   toggleTranscript: () => void;
 }) {
+  const [strip, setStrip] = useState(false);
   const pending = review.items.filter((item) => !item.mark.resolved);
   const project = useWorkbenchStore((s) => s.project);
   const selected = useWorkbenchStore((s) => s.selectedShotId);
@@ -253,14 +257,28 @@ export function RoughTimeline({
       <div className="flex">
         <div className="w-24 shrink-0 bg-surface-950/60 border-r border-surface-700 pl-4">
           <div className="h-6" />
-          <div className="h-14 flex items-center text-slate-200">主画面</div>
+          <div className="h-14 flex items-center gap-1 text-slate-200">
+            主画面
+            {isTauriEnv() && (
+              <button
+                title="胶片模式 · 可见短视频多帧预览"
+                aria-label="胶片模式"
+                aria-pressed={strip}
+                className="rounded p-1 hover:bg-surface-700 aria-pressed:text-indigo-300 aria-pressed:bg-indigo-500/20"
+                onClick={() => setStrip(!strip)}
+              >
+                <Film size={14} />
+              </button>
+            )}
+          </div>
           <div className="h-9 flex items-center text-emerald-300">配音</div>
           <div className="h-9 flex items-center text-amber-300">配乐</div>
           <div className="h-8 flex items-center text-sky-300 gap-1">
             字幕
             <button
               className="px-1.5 py-1 rounded bg-surface-800 hover:text-white aria-pressed:bg-indigo-500/30"
-              title="字幕校对" aria-label="字幕校对"
+              title="字幕校对"
+              aria-label="字幕校对"
               aria-pressed={transcriptOpen}
               onClick={toggleTranscript}
             >
@@ -339,6 +357,9 @@ export function RoughTimeline({
                         draggable={false}
                         className="absolute inset-0 w-full h-full object-cover opacity-40"
                       />
+                    )}
+                    {strip && s.picture_asset?.kind === "video" && px(s.duration_us) >= 144 && (
+                      <Filmstrip shot={s} />
                     )}
                     <div className="relative truncate px-3 pt-1 text-white">{s.title}</div>
                     <div className="relative truncate px-3 text-[10px]">

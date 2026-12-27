@@ -63,7 +63,8 @@ test("区间循环、清除、快捷键焦点与大屏安全框", async ({ page 
   await key("Escape");
   await page.getByLabel("工程名称").focus();
   for (const k of ["i", "o", "j", "l", "Control+b", "t", "g"]) await key(k);
-  expect(await transport(page)).toMatchObject({ playing: false, history: 0, marks: {} });
+  await expect(page.getByLabel("工程名称")).toHaveValue(/iojl.*tg/);
+  expect(await transport(page)).toMatchObject({ playing: false, history: 1, marks: {} });
   await expect(page.locator("dialog[open]")).toHaveCount(0);
 });
 test("分数帧率绝对时间码、帧偏移和逐帧进退", async ({ page }) => {

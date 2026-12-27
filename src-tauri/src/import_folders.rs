@@ -42,6 +42,7 @@ pub async fn list_shot_folders(folder: String) -> Result<ShotFolders, VediaError
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn separate_shots_keep_nested_audio_and_ignore_loose_files() {

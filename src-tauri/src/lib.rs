@@ -1,12 +1,16 @@
+pub mod archive;
 #[cfg(feature = "desktop")]
 pub mod commands;
 pub mod documents;
 pub mod error;
 pub mod export_fcpxml;
 pub mod export_jianying;
+pub mod filmstrip;
+pub mod import_folders;
 pub mod media;
 pub mod model;
 pub mod project_io;
+pub mod relink;
 pub mod timeutil;
 
 #[cfg(feature = "desktop")]
@@ -14,16 +18,23 @@ pub mod timeutil;
 pub fn run() {
     tauri::Builder::default()
         .manage(commands::ExportJob::default())
+        .manage(archive::ArchiveJobs::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_toolchain_status,
             commands::create_project,
+            archive::plan_archive,
+            archive::write_archive,
+            archive::cancel_archive,
             commands::open_project,
             commands::save_project,
             commands::export_document_cmd,
             commands::probe_local_files,
+            filmstrip::preview_sheet,
             commands::missing_assets,
+            relink::find_relink_files,
+            import_folders::list_shot_folders,
             commands::parse_storyboard_script,
             commands::export_mp4_cmd,
             commands::cancel_export,
