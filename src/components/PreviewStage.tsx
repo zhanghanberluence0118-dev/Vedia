@@ -7,7 +7,7 @@ import { AudioClip, syncMedia } from "./AudioClip";
 import { Mixer } from "./Mixer";
 import { monitorGain, type Bus } from "../lib/audio";
 import { Pause, Play, Repeat, SkipBack, SkipForward } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
 import { toPlayableUrl } from "../lib/api";
 import { formatTimecode } from "../lib/time";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
@@ -115,7 +115,7 @@ export function PreviewStage() {
     const volume = take.muted ? 0 : take.volume * channel("picture");
     syncMedia(videoRef.current, offset / 1e6, isPlaying, volume, playbackRate);
   };
-  useEffect(syncVideo, [playheadUs, isPlaying, currentShot, isImage, playbackRate, gain, solo]);
+  useLayoutEffect(syncVideo, [playheadUs, isPlaying, currentShot, isImage, playbackRate, gain, solo]);
 
   const stepShot = (dir: -1 | 1) => {
     if (!currentShot) return;
@@ -293,7 +293,7 @@ export function PreviewStage() {
             title="切版本时自动从上一镜末尾 1 秒播到下一镜开头 1 秒，瞬间检查接戏流畅度"
           >
             <Repeat className="w-3.5 h-3.5" />
-            <span className="max-[1190px]:hidden">接戏连播 ±1s</span>
+            <span className="whitespace-nowrap">接戏连播 ±1s</span>
           </button>
           <button
             title="大屏监视器 (F)"

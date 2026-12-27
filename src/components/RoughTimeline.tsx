@@ -1,3 +1,4 @@
+import { TrimEditor } from "./TrimEditor";
 import { Magnet, Scaling } from "lucide-react";
 import { useTimelineView } from "./useTimelineView";
 import { SplitButton } from "./SplitButton";
@@ -189,6 +190,7 @@ export function RoughTimeline({
           {shots.length} 镜 · {formatSec(total)}
         </span>
         <SplitButton shots={shots} />
+        <TrimEditor />
         <RangeControls total={total} />
         <span className="flex-1 truncate">
           {drag

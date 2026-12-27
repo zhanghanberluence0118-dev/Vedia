@@ -1,3 +1,7 @@
+import { addImports, type ShotAsset } from "../lib/folderImport";
+import { validTrim, type SourceTrim } from "../lib/source";
+import type { DialogueChange } from "../lib/subtitles";
+import { trimPlan, type TrimRequest } from "../lib/trim";
 import type { RipplePlan } from "../lib/ripple";
 import { splitAt, joinAt } from "../lib/split";
 import {episodeLength, markFrame, markedBounds, nextRate, type Marks, type PlayLoop} from "../lib/transport";
@@ -184,6 +188,7 @@ interface WorkbenchState {
   setBusy: (label: string | null) => void;
   setPlayheadUs: (us: number) => void;
   setIsPlaying: (playing: boolean) => void;
+  applyTrim: (request: TrimRequest) => void;
   toggleContextLoop: () => void;
   loopReview: (id: string, time: number) => void;
   selectShot: (shotId: string, jumpPlayhead?: boolean) => void;
@@ -221,9 +226,11 @@ interface WorkbenchState {
       subtitle_enabled?: boolean;
     },
   ) => void;
+  replaceDialogue: (episodeId: string, changes: DialogueChange[]) => boolean;
   replaceEpisodeScenes: (scenes: Scene[]) => void;
 
   attachAssetsToShot: (shotId: string, slot: "picture" | "voice", assets: Asset[]) => void;
+  applySourceTrim: (trim: SourceTrim) => void;
   activateTake: (shotId: string, slot: "picture" | "voice", takeId: string) => void;
   updateTake: (
     shotId: string,
@@ -235,6 +242,8 @@ interface WorkbenchState {
   ) => void;
   deleteTake: (shotId: string, slot: "picture" | "voice", takeId: string) => void;
 
+  importShotAssets: (batch: ShotAsset[]) => void;
+  relinkAssets: (replacements: Asset[]) => void;
   relinkAsset: (id: string, replacement: Asset) => void;
   addBgmAssets: (assets: Asset[]) => void;
   updateBgm: (
@@ -316,6 +325,22 @@ function restoreSelection(
   };
 }
 
+function previewTake(project: Project, shotId: string, loop: boolean) {
+  const shots = assembleEpisode(project);
+  const index = shots.findIndex((s) => s.shot_id === shotId);
+  const shot = shots[index];
+  if (!shot) return null;
+  const startUs = shot.timeline_start_us - Math.min(1e6, shots[index - 1]?.duration_us ?? 0);
+  const endUs = shot.timeline_start_us + shot.duration_us + Math.min(1e6, shots[index + 1]?.duration_us ?? 0);
+  return {
+    selectedShotId: shotId,
+    playheadUs: loop ? startUs : shot.timeline_start_us,
+    isPlaying: loop,
+    playbackRate: 1,
+    loopRange: loop ? { startUs, endUs } : null,
+  };
+}
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   project: initialProject,
   editGroup: null,
@@ -338,6 +363,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   clearToast: () => set({ toast: null }),
   setBusy: (busyLabel) => set({ busyLabel }),
   setPlayheadUs: (playheadUs) => set({ playheadUs: Math.max(0, playheadUs) }),
+  applyTrim: request=>set(state=>{
+    if(state.busyLabel||!request.frames)return state;
+    if(request.project!==state.project)return {toast:{type:"info",text:"工程已变化，请重新确认修剪"}};
+    const plan=trimPlan(assembleEpisode(state.project),request)
+    if("error" in plan)return {toast:{type:"info",text:plan.error!}};
+    const {a,b,delta,at,roll}=plan
+    const next=mutateProject(state,draft=>{
+     const take=(item:typeof a)=>findShot(draft,item.shot.shot_id)!.picture_takes.find(t=>t.id===item.take.id)!
+     take(a).trim_out_us+=delta
+     take(b).trim_in_us+=delta
+    })
+    return {...next,...restoreSelection(next.project!,b.shot.shot_id,{playheadUs:roll?at:request.time,marks:state.marks}),
+     toast:{type:"success",text:(roll?"已移动切点":"已滑移画面")+(request.frames>0?" +":" ")+request.frames+" 帧"}}
+  }),
   setIsPlaying: (isPlaying) => set({ isPlaying, loopRange: null, playbackRate: 1 }),
   shuttle: direction=>set(s=>{
     const total=episodeLength(assembleEpisode(s.project))
@@ -780,6 +819,35 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       ),
     ),
 
+  replaceDialogue: (episodeId, changes) => {
+    const ep = getActiveEp(get().project);
+    if (!ep || ep.id !== episodeId || !changes.length) return false;
+    const edits = new Map(changes.map((c) => [c.id, c]));
+    if (edits.size !== changes.length) return false;
+    // Reject the entire stale preview before opening an undo transaction.
+    const seen = new Set<string>();
+    for (const scene of ep.scenes) {
+      for (const shot of scene.shots) {
+        const edit = edits.get(shot.id);
+        if (!edit) continue;
+        if (seen.has(shot.id) || shot.dialogue_text !== edit.before) return false;
+        seen.add(shot.id);
+      }
+    }
+    if (seen.size !== edits.size || changes.every((c) => c.before === c.after)) return false;
+    set((state) =>
+      mutateProject(state, (p) => {
+        for (const scene of getActiveEp(p)!.scenes) {
+          for (const shot of scene.shots) {
+            const edit = edits.get(shot.id);
+            if (edit) shot.dialogue_text = edit.after;
+          }
+        }
+      }),
+    );
+    return true;
+  },
+
   replaceEpisodeScenes: (scenes) =>
     set((state) => {
       const next = mutateProject(state, (p) => {
@@ -839,22 +907,40 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               shot.active_voice_id = takeId;
             }
           });
-      const shots = assembleEpisode(next.project!);
-      const index = shots.findIndex((s) => s.shot_id === shotId);
-      const shot = shots[index];
-      if (!shot) return state;
-      const startUs = shot.timeline_start_us - Math.min(1e6, shots[index - 1]?.duration_us ?? 0);
-      const endUs =
-        shot.timeline_start_us +
-        shot.duration_us +
-        Math.min(1e6, shots[index + 1]?.duration_us ?? 0);
-      return {
-        ...next,
-        selectedShotId: shotId,
-        playheadUs: state.contextLoopEnabled ? startUs : shot.timeline_start_us,
-        isPlaying: state.contextLoopEnabled,
-        loopRange: state.contextLoopEnabled ? { startUs, endUs } : null,
-      };
+      const preview = previewTake(next.project!, shotId, state.contextLoopEnabled);
+      return preview ? {...next, ...preview} : state;
+    }),
+
+  applySourceTrim: ({project,shotId,takeId,slot,trim_in_us,trim_out_us,choose}) =>
+    set((state) => {
+      if (state.busyLabel) return state;
+      if (state.project !== project || state.selectedShotId !== shotId)
+        return {toast:{type:"info",text:"工程或镜头已变化，请重新打开源监视器"}};
+      const source=findShot(project,shotId);
+      if(!source) return state;
+      const take=(slot==="picture"?source.picture_takes:source.voice_takes).find(t=>t.id===takeId);
+      const asset=take && project.assets.find(a=>a.id===take.asset_id);
+      if(!take||!asset||!validTrim(trim_in_us,trim_out_us,asset.duration_us))
+        return {toast:{type:"info",text:"请在素材范围内至少保留 0.1 秒"}};
+      const current=(slot==="picture"?source.active_picture_id:source.active_voice_id)===takeId;
+      if (take.trim_in_us===trim_in_us && take.trim_out_us===trim_out_us && (!choose || current)) return state;
+      const next=mutateProject(state,p=>{
+        const shot=findShot(p,shotId)!;
+        const target=(slot==="picture"?shot.picture_takes:shot.voice_takes).find(t=>t.id===takeId)!;
+        target.trim_in_us=trim_in_us;
+        target.trim_out_us=trim_out_us;
+        if(choose){
+          if(slot==="picture")shot.active_picture_id=takeId;
+          else shot.active_voice_id=takeId;
+        }
+      });
+      if(choose) {
+        const preview=previewTake(next.project!,shotId,state.contextLoopEnabled);
+        return preview?{...next,...preview}:state;
+      }
+      // Editing an unused candidate leaves program selection and time intact.
+      if(!current)return next;
+      return {...next,...restoreSelection(next.project!,shotId,{playheadUs:state.playheadUs,marks:state.marks})};
     }),
 
   updateTake: (shotId, slot, takeId, patch) =>
@@ -893,6 +979,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }
       }),
     ),
+
+  importShotAssets: (batch) =>
+    set((state) => {
+      if (!batch.length) return state;
+      const next = mutateProject(state, (p) => addImports(p, batch));
+      return { ...next, ...restoreSelection(next.project!, state.selectedShotId) };
+    }),
+
+  relinkAssets: (replacements) =>
+    set((state) => {
+      const byId = new Map(replacements.map((a) => [a.id, a]));
+      if (!state.project.assets.some((a) => byId.has(a.id))) return state;
+      return mutateProject(state, (p) => {
+        p.assets = p.assets.map((a) => byId.get(a.id) ?? a);
+      });
+    }),
 
   relinkAsset: (id, replacement) =>
     set((state) =>
