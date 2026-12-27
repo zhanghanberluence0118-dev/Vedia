@@ -62,6 +62,7 @@ pub fn export_jianying_draft(
     let mut videos_mat: Vec<Value> = Vec::new();
     let mut audios_mat: Vec<Value> = Vec::new();
     let mut texts_mat: Vec<Value> = Vec::new();
+    let mut audio_fades: Vec<Value> = Vec::new();
 
     let mut video_segments: Vec<Value> = Vec::new();
     let mut voice_segments: Vec<Value> = Vec::new();
@@ -99,7 +100,7 @@ pub fn export_jianying_draft(
                     "start": shot.timeline_start_us,
                     "duration": shot.duration_us
                 },
-                "volume": take.volume,
+                "volume": if take.muted { 0.0 } else { take.volume },
                 "speed": 1.0,
                 "visible": true,
                 "clip": {
@@ -136,7 +137,7 @@ pub fn export_jianying_draft(
                     "start": shot.timeline_start_us,
                     "duration": vdur
                 },
-                "volume": vtake.volume,
+                "volume": if vtake.muted { 0.0 } else { vtake.volume },
                 "speed": 1.0,
                 "visible": true
             }));
@@ -193,8 +194,7 @@ pub fn export_jianying_draft(
         if let Some(asset) = project.asset(&bgm.asset_id) {
             let mat_id = new_id().to_uppercase();
             let seg_id = new_id().to_uppercase();
-            let dur =
-                (bgm.trim_out_us - bgm.trim_in_us).min(total_duration_us - bgm.timeline_start_us);
+            let dur = bgm.duration_us(total_duration_us);
             if dur <= 0 {
                 continue;
             }
@@ -205,7 +205,21 @@ pub fn export_jianying_draft(
                 "name": asset.file_name,
                 "duration": asset.duration_us,
             }));
+            let mut extra_material_refs = Vec::new();
+            let (head, tail) = bgm.fades(dur);
+            if head > 0 || tail > 0 {
+                let fade_id = new_id().to_uppercase();
+                audio_fades.push(json!({
+                    "id": fade_id,
+                    "type": "audio_fade",
+                    "fade_type": 0,
+                    "fade_in_duration": head,
+                    "fade_out_duration": tail
+                }));
+                extra_material_refs.push(fade_id);
+            }
             bgm_segments.push(json!({
+                "extra_material_refs": extra_material_refs,
                 "id": seg_id,
                 "material_id": mat_id,
                 "source_timerange": {
@@ -275,6 +289,7 @@ pub fn export_jianying_draft(
         "materials": {
             "videos": videos_mat,
             "audios": audios_mat,
+            "audio_fades": audio_fades,
             "texts": texts_mat
         },
         "tracks": tracks
