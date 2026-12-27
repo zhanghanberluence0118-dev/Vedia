@@ -31,9 +31,7 @@ test("拖边、逐帧裁剪和撤销保持相邻切点", async ({ page }) => {
   await openEpisode(page);
   const length = () =>
     page.evaluate(async () => {
-      const { assembleEpisode, useWorkbenchStore } = await import(
-        "/src/store/useWorkbenchStore.ts"
-      );
+      const { assembleEpisode, useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
       return assembleEpisode(useWorkbenchStore.getState().project)[1].timeline_start_us;
     });
   await page.keyboard.press("Shift+Period");
@@ -117,10 +115,7 @@ test("分屏对照逐帧同步，取消不改版本，选用可撤销", async ({
 
 const soakSeconds = Number(process.env.VEDIA_SOAK_SECONDS);
 test("长时间接戏播放与切换版本", async ({ page }) => {
-  test.skip(
-    !Number.isFinite(soakSeconds) || soakSeconds < 10,
-    "设置 VEDIA_SOAK_SECONDS 启用耐久测试",
-  );
+  test.skip(!Number.isFinite(soakSeconds) || soakSeconds < 10, "设置 VEDIA_SOAK_SECONDS 启用耐久测试");
   test.setTimeout((soakSeconds + 60) * 1000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -234,9 +229,7 @@ test("配乐对齐镜头、裁剪、试听、撤销", async ({ page }) => {
   await dialog.getByLabel("素材出点").fill("4.5");
   await expect(dialog).toContainText("00:03.000 – 00:05.500");
   await dialog.getByText("试听 / 暂停").click();
-  await expect
-    .poll(() => dialog.locator("audio").evaluate((el) => el.currentTime))
-    .toBeGreaterThan(2);
+  await expect.poll(() => dialog.locator("audio").evaluate((el) => el.currentTime)).toBeGreaterThan(2);
   await dialog.getByText("应用裁剪").click();
   await page.keyboard.press("ArrowRight");
   await expect
@@ -472,9 +465,7 @@ test("桌面事件模拟：审片记录随工程保存，补镜清单走独立 C
   await page.keyboard.press("Control+s");
   await expect
     .poll(() =>
-      page.evaluate(
-        () => (window as any).saved?.episodes[0].scenes[0].shots[0].review_marks?.[0].text,
-      ),
+      page.evaluate(() => (window as any).saved?.episodes[0].scenes[0].shots[0].review_marks?.[0].text),
     )
     .toBe("镜头一补拍");
   await page.getByText(/导出补镜清单/).click();
@@ -623,4 +614,49 @@ test("整集方案：补镜记录与版本独立保存，重新指定素材检�
   await dialog.getByText("恢复左侧方案").click();
   await dialog.getByText("确认恢复").click();
   await expect(page.getByLabel("导演审片")).toContainText("补拍雨夜");
+});
+
+test("桌面胶片按需解码、重复打开复用缓存，裁剪后仅请求新范围", async ({ page }) => {
+  await desktop(page);
+  await page.goto("/");
+  const card = page.locator("aside [data-shot-drop]").nth(1);
+  await expect(card).toBeVisible();
+  await page.evaluate(
+    ({ x, y }) => {
+      const w = window as any;
+      const original = w.__TAURI_INTERNALS__.invoke;
+      w.sheets = [];
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, data: any) => {
+        if (cmd !== "preview_sheet") return original(cmd, data);
+        w.sheets.push(data);
+        const canvas = document.createElement("canvas");
+        canvas.width = 1024;
+        canvas.height = 72;
+        const image = await new Promise<Blob>((resolve) =>
+          canvas.toBlob((b) => resolve(b!), "image/jpeg"),
+        );
+        return image.arrayBuffer();
+      };
+      w.emitDrop(x + 10, y + 10);
+    },
+    (await card.boundingBox())!,
+  );
+  await expect(page.getByText("镜头 2 · 抽卡版本池")).toBeVisible();
+  const requests = () => page.evaluate(() => (window as any).sheets);
+  const button = page.getByRole("button", { name: "胶片模式" });
+  const sheet = page.locator("[data-filmstrip]");
+  expect(await requests()).toEqual([]);
+  await button.click();
+  await expect(sheet).toBeVisible();
+  await button.click();
+  await expect(sheet).toHaveCount(0);
+  await button.click();
+  await expect(sheet).toBeVisible();
+  expect(await requests()).toEqual([{ path: "rain.mov", startUs: 0, endUs: 3000000 }]);
+  await page.keyboard.press("Shift+Period");
+  await page.keyboard.press("q");
+  await expect.poll(requests).toEqual([
+    { path: "rain.mov", startUs: 0, endUs: 3000000 },
+    { path: "rain.mov", startUs: 400000, endUs: 3000000 },
+  ]);
 });
