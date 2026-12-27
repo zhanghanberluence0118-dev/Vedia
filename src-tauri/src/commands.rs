@@ -1,7 +1,9 @@
 use crate::error::VediaError;
 use crate::export_fcpxml::{export_fcpxml, FcpxmlExportResult};
 use crate::export_jianying::{export_jianying_draft, JianyingExportResult};
-use crate::media::{detect_toolchain, probe_asset, render_mp4, Mp4ExportResult, ToolchainStatus};
+use crate::media::{
+    detect_toolchain, probe_asset, render_mp4_range, Mp4ExportResult, RenderRange, ToolchainStatus,
+};
 use crate::model::{Asset, Project, Scene};
 use crate::project_io::{load_project_file, parse_script_into_scenes, save_project_file};
 use std::path::PathBuf;
@@ -78,6 +80,7 @@ pub fn cancel_export(job: tauri::State<'_, ExportJob>, job_id: String) -> Result
 
 #[tauri::command]
 pub async fn export_mp4_cmd(
+    range: Option<RenderRange>,
     project: Project,
     output_path: String,
     job_id: String,
@@ -96,9 +99,15 @@ pub async fn export_mp4_cmd(
         *active = Some((job_id, flag.clone()));
     }
     let result = tauri::async_runtime::spawn_blocking(move || {
-        render_mp4(&project, &PathBuf::from(output_path), &flag, |percent| {
-            let _ = progress.send(percent);
-        })
+        render_mp4_range(
+            &project,
+            &PathBuf::from(output_path),
+            range,
+            &flag,
+            |percent| {
+                let _ = progress.send(percent);
+            },
+        )
     })
     .await;
     if let Ok(mut active) = job.0.lock() {

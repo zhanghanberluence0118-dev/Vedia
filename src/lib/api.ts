@@ -39,11 +39,7 @@ export async function getToolchainStatus(): Promise<ToolchainStatus> {
   return invoke<ToolchainStatus>("get_toolchain_status");
 }
 
-export async function createProjectRemote(
-  name: string,
-  aspect: string,
-  fps: string,
-): Promise<Project> {
+export async function createProjectRemote(name: string, aspect: string, fps: string): Promise<Project> {
   return invoke<Project>("create_project", { name, aspect, fps });
 }
 
@@ -74,10 +70,7 @@ export async function saveProjectDialog(
   return { path, project: saved };
 }
 
-export async function pickAndProbeMedia(
-  mode: "video" | "audio",
-  multiple = true,
-): Promise<Asset[]> {
+export async function pickAndProbeMedia(mode: "video" | "audio", multiple = true): Promise<Asset[]> {
   const filters =
     mode === "video"
       ? [
@@ -117,10 +110,11 @@ export async function parseStoryboardScript(text: string): Promise<Scene[]> {
 export async function exportMp4Dialog(
   project: Project,
   report: (job: { id: string; percent: number }) => void,
+  range?: { startUs: number; endUs: number },
 ): Promise<Mp4ExportResult | null> {
   const outputPath = await save({
     title: "导出 H.264 MP4 成片",
-    defaultPath: `${project.name}.mp4`,
+    defaultPath: `${project.name}${range ? "-选段" : ""}.mp4`,
     filters: [{ name: "MP4 视频", extensions: ["mp4"] }],
   });
   if (!outputPath) return null;
@@ -136,6 +130,7 @@ export async function exportMp4Dialog(
       project,
       outputPath,
       jobId,
+      range,
       progress,
     });
   } finally {
@@ -155,7 +150,7 @@ export async function exportJianyingDialog(project: Project): Promise<JianyingEx
 
 export async function exportFcpxmlDialog(project: Project): Promise<FcpxmlExportResult | null> {
   const outputPath = await save({
-    title: "导出 FCPXML（达芬奇 / Final Cut Pro / Premiere）",
+    title: "导出 FCPXML 1.10（Final Cut Pro / DaVinci Resolve）",
     defaultPath: `${project.name}.fcpxml`,
     filters: [{ name: "FCPXML", extensions: ["fcpxml"] }],
   });

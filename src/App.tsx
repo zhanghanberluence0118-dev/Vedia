@@ -1,6 +1,6 @@
 import { useDirectorReview, ReviewPanel, ReviewEditor } from "./components/DirectorReview";
 import { useShotDrop } from "./lib/drop";
-import { frameUs } from "./lib/time";
+import { frameUs, nearestFrame } from "./lib/time";
 import { Loader2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ImportScriptModal } from "./components/ImportScriptModal";
@@ -8,12 +8,21 @@ import { PreviewStage } from "./components/PreviewStage";
 import { RoughTimeline } from "./components/RoughTimeline";
 import { ScriptSidebar } from "./components/ScriptSidebar";
 import { TopBar } from "./components/TopBar";
+import { TranscriptPanel } from "./components/TranscriptPanel";
 import { VersionPool } from "./components/VersionPool";
 import { getToolchainStatus } from "./lib/api";
 import { assembleEpisode, useWorkbenchStore } from "./store/useWorkbenchStore";
 
 export default function App() {
   const review = useDirectorReview();
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  useEffect(() => {
+    if (review.open) setTranscriptOpen(false);
+  }, [review.open]);
+  const toggleTranscript = () => {
+    if (review.open) review.setOpen(false);
+    setTranscriptOpen((value) => !value);
+  };
   const addReview = review.add;
   const [importOpen, setImportOpen] = useState(false);
 
@@ -39,7 +48,13 @@ export default function App() {
   // Global keyboard shortcuts (Space, ArrowLeft/Right, 1-9 take switch, Cmd+Z)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (importOpen || e.isComposing || document.querySelector("dialog[open]")) return;
+      if (
+        importOpen ||
+        e.isComposing ||
+        e.defaultPrevented ||
+        document.querySelector('dialog[open], [role="dialog"]')
+      )
+        return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -53,6 +68,12 @@ export default function App() {
 
       const state = useWorkbenchStore.getState();
 
+      if (state.busyLabel) return;
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyX") {
+        e.preventDefault();
+        state.setMark("clear");
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         if (e.shiftKey) state.redo();
@@ -61,6 +82,20 @@ export default function App() {
       }
 
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!e.shiftKey && ["KeyJ", "KeyK", "KeyL", "KeyI", "KeyO"].includes(e.code)) {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (e.code === "KeyK") state.setIsPlaying(false);
+        else if (e.code === "KeyI" || e.code === "KeyO")
+          state.setMark(e.code === "KeyI" ? "in" : "out");
+        else state.shuttle(e.code === "KeyJ" ? -1 : 1);
+        return;
+      }
+      if (e.shiftKey && e.code === "Space") {
+        e.preventDefault();
+        if (!e.repeat) state.playMarked();
+        return;
+      }
       if (e.code === "KeyN") {
         e.preventDefault();
         if (!e.repeat) addReview();
@@ -97,9 +132,7 @@ export default function App() {
             shot.shot_id,
             "picture",
             take.id,
-            left
-              ? { trim_in_us: take.trim_in_us + offset }
-              : { trim_out_us: take.trim_in_us + end },
+            left ? { trim_in_us: take.trim_in_us + offset } : { trim_out_us: take.trim_in_us + end },
           );
           state.selectShot(shot.shot_id, left);
         } else {
@@ -109,7 +142,7 @@ export default function App() {
               ? 0
               : e.code === "End"
                 ? total
-                : Math.min(total, Math.max(0, Math.round(t + frame * step)));
+                : Math.min(total, Math.max(0, Math.round((nearestFrame(t, frame) + step) * frame)));
           const next =
             shots.find((s) => us < s.timeline_start_us + s.duration_us) ?? shots[shots.length - 1];
           if (next) state.selectShot(next.shot_id, false);
@@ -168,10 +201,20 @@ export default function App() {
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
           <PreviewStage />
         </div>
-        {review.open ? <ReviewPanel review={review} /> : <VersionPool />}
+        {review.open ? (
+          <ReviewPanel review={review} />
+        ) : transcriptOpen ? (
+          <TranscriptPanel close={() => setTranscriptOpen(false)} />
+        ) : (
+          <VersionPool />
+        )}
       </div>
 
-      <RoughTimeline review={review} />
+      <RoughTimeline
+        review={review}
+        transcriptOpen={transcriptOpen}
+        toggleTranscript={toggleTranscript}
+      />
       {review.editing && <ReviewEditor item={review.editing} review={review} />}
       <ImportScriptModal open={importOpen} onClose={() => setImportOpen(false)} />
 

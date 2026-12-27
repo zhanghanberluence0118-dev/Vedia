@@ -28,6 +28,7 @@ export interface Take {
   trim_in_us: number;
   trim_out_us: number;
   volume: number;
+  muted?: boolean;
   rating: TakeRating;
   note: string;
   created_at: string;
@@ -77,6 +78,8 @@ export interface BgmClip {
   trim_out_us: number;
   volume: number;
   muted: boolean;
+  fade_in_us?: number;
+  fade_out_us?: number;
 }
 
 export interface CutContent {

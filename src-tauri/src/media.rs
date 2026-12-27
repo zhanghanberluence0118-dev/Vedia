@@ -1,9 +1,9 @@
 use crate::error::VediaError;
 use crate::model::{Asset, AssetKind, Project};
-use crate::timeutil::{ffmpeg_rate, new_id, parse_fps, us_to_ffmpeg, us_to_millis};
+use crate::timeutil::{ffmpeg_rate, new_id, parse_fps, us_to_ffmpeg};
 use serde::Serialize;
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -288,6 +288,23 @@ pub fn render_mp4(
     cancel: &AtomicBool,
     progress: impl Fn(u8) + Sync,
 ) -> Result<Mp4ExportResult, VediaError> {
+    render_mp4_range(project, output_path, None, cancel, progress)
+}
+
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderRange {
+    pub start_us: i64,
+    pub end_us: i64,
+}
+
+pub fn render_mp4_range(
+    project: &Project,
+    output_path: &Path,
+    range: Option<RenderRange>,
+    cancel: &AtomicBool,
+    progress: impl Fn(u8) + Sync,
+) -> Result<Mp4ExportResult, VediaError> {
     if cancel.load(Ordering::Acquire) {
         return Err(cancelled());
     }
@@ -311,6 +328,41 @@ pub fn render_mp4(
         ));
     }
 
+    // Round absolute cut positions, never individual durations. Adjacent
+    // clips share the same boundary even at fractional rates (e.g. 30000/1001).
+    let (fps_num, fps_den) = parse_fps(&project.settings.fps);
+    let frame_at = |us: i64| {
+        let denominator = i128::from(fps_den) * 1_000_000;
+        (i128::from(us) * i128::from(fps_num) + denominator / 2) / denominator
+    };
+
+    let episode_us: i64 = assembled.iter().map(|s| s.duration_us).sum();
+    let RenderRange { start_us, end_us } = range.unwrap_or(RenderRange {
+        start_us: 0,
+        end_us: episode_us,
+    });
+    if start_us < 0
+        || end_us > episode_us
+        || start_us >= end_us
+        || frame_at(end_us) <= frame_at(start_us)
+    {
+        return Err(VediaError::new(
+            "bad_range",
+            "导出范围无效，请在本集内至少选择一帧。",
+        ));
+    }
+    let total_duration_us = end_us - start_us;
+    let mut assembled: Vec<_> = assembled
+        .into_iter()
+        .filter(|s| s.timeline_start_us < end_us && s.timeline_start_us + s.duration_us > start_us)
+        .collect();
+    let music_in_range = |b: &crate::model::BgmClip| {
+        !b.muted
+            && b.volume > 0.0
+            && b.timeline_start_us < end_us
+            && b.duration_us(episode_us) > 0
+            && b.timeline_start_us + b.duration_us(episode_us) > start_us
+    };
     for shot in &assembled {
         if shot.picture_take.is_some() && shot.picture_asset.is_none() {
             return Err(VediaError::new(
@@ -318,12 +370,16 @@ pub fn render_mp4(
                 format!("「{}」画面引用无效", shot.title),
             ));
         }
-        if let Some(take) = &shot.voice_take {
+        if let Some(take) = shot.voice_take.as_ref().filter(|t| {
+            !t.muted
+                && t.volume > 0.0
+                && shot.timeline_start_us + (t.trim_out_us - t.trim_in_us) > start_us
+        }) {
             require_audio(project, &take.asset_id, &shot.title)?;
         }
     }
     if let Some(ep) = project.active_episode() {
-        for bgm in ep.bgm_clips.iter().filter(|b| !b.muted) {
+        for bgm in ep.bgm_clips.iter().filter(|b| music_in_range(b)) {
             require_audio(project, &bgm.asset_id, &bgm.label)?;
         }
     }
@@ -332,7 +388,8 @@ pub fn render_mp4(
     let height = project.settings.height;
     let rate = ffmpeg_rate(&project.settings.fps);
     let sample_rate = project.settings.audio_sample_rate;
-    let total_duration_us: i64 = assembled.iter().map(|s| s.duration_us).sum();
+    let sample_at =
+        |us: i64| (i128::from(us.max(0)) * i128::from(sample_rate) + 500_000) / 1_000_000;
 
     let mut inputs: Vec<Vec<String>> = Vec::new();
     let mut filter_parts: Vec<String> = Vec::new();
@@ -343,17 +400,17 @@ pub fn render_mp4(
         "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate},format=yuv420p"
     );
 
-    // Round absolute cut positions, never individual durations. Adjacent
-    // clips share the same boundary even at fractional rates (e.g. 30000/1001).
-    let (fps_num, fps_den) = parse_fps(&project.settings.fps);
-    let frame_at = |us: i64| {
-        let denominator = i128::from(fps_den) * 1_000_000;
-        (i128::from(us) * i128::from(fps_num) + denominator / 2) / denominator
-    };
-    for (idx, shot) in assembled.iter().enumerate() {
-        let frames =
-            frame_at(shot.timeline_start_us + shot.duration_us) - frame_at(shot.timeline_start_us);
-        if frames < 1 {
+    for (idx, shot) in assembled.iter_mut().enumerate() {
+        let source_start = shot.timeline_start_us;
+        let source_end = source_start + shot.duration_us;
+        let clip_start = source_start.max(start_us);
+        let clip_end = source_end.min(end_us);
+        let offset = clip_start - source_start;
+        let skip = frame_at(clip_start) - frame_at(source_start);
+        let frames = frame_at(clip_end) - frame_at(clip_start);
+        shot.timeline_start_us = clip_start - start_us;
+        shot.duration_us = clip_end - clip_start;
+        if frames < 1 && source_start >= start_us && source_end <= end_us {
             return Err(VediaError::new(
                 "short_shot",
                 format!("「{}」在当前帧率下不足一帧。", shot.title),
@@ -372,7 +429,7 @@ pub fn render_mp4(
                 ));
             }
             let input_idx = inputs.len();
-            if asset.kind == AssetKind::Image {
+            if asset.kind == AssetKind::Image && frames > 0 {
                 inputs.push(vec![
                     "-loop".into(),
                     "1".into(),
@@ -384,44 +441,54 @@ pub fn render_mp4(
                 filter_parts.push(format!(
                     "[{input_idx}:v:0]{scale_chain},trim=end_frame={frames},setpts=PTS-STARTPTS[{v_label}]"
                 ));
-            } else {
+            } else if asset.kind != AssetKind::Image {
                 inputs.push(vec!["-i".into(), asset.source_path.clone()]);
-                filter_parts.push(format!(
-                    "[{input_idx}:v:0]trim=start={}:end={},setpts=PTS-STARTPTS,{scale_chain},tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}[{v_label}]",
-                    us_to_ffmpeg(take.trim_in_us),
-                    us_to_ffmpeg(take.trim_out_us)
-                ));
-                // Include original audio from video if present and volume > 0
-                if asset.has_audio && take.volume > 0.001 {
-                    let a_label = format!("ao{idx}");
-                    let delay = us_to_millis(shot.timeline_start_us);
+                if frames > 0 {
                     filter_parts.push(format!(
-                        "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
-                        us_to_ffmpeg(take.trim_in_us),
-                        us_to_ffmpeg(take.trim_out_us),
+                    "[{input_idx}:v:0]trim=start={}:end={},setpts=PTS-STARTPTS,{scale_chain},tpad=stop_mode=clone:stop=-1,trim=start_frame={skip}:end_frame={},setpts=PTS-STARTPTS[{v_label}]",
+                    us_to_ffmpeg(take.trim_in_us),
+                    us_to_ffmpeg(take.trim_out_us),skip+frames
+                ));
+                }
+                // Include original audio from video if present and volume > 0
+                if asset.has_audio && !take.muted && take.volume > 0.0 {
+                    let a_label = format!("ao{idx}");
+                    let delay = sample_at(shot.timeline_start_us);
+                    filter_parts.push(format!(
+                        "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.6},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}S:all=1[{a_label}]",
+                        us_to_ffmpeg(take.trim_in_us+offset),
+                        us_to_ffmpeg(take.trim_out_us.min(take.trim_in_us+offset+shot.duration_us)),
                         take.volume
                     ));
                     a_labels.push(format!("[{a_label}]"));
                 }
             }
-        } else {
+        } else if frames > 0 {
             filter_parts.push(format!(
                 "color=c=black:s={width}x{height}:r={rate},trim=end_frame={frames},setsar=1,format=yuv420p[{v_label}]"
             ));
         }
-        v_labels.push(format!("[{v_label}]"));
+        if frames > 0 {
+            v_labels.push(format!("[{v_label}]"));
+        } else {
+            shot.subtitle_enabled = false;
+        }
 
         // Voice-over audio for this shot
         if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
-            if Path::new(&vasset.source_path).is_file() && vtake.volume > 0.001 {
+            if vtake.trim_in_us + offset < vtake.trim_out_us
+                && !vtake.muted
+                && vtake.volume > 0.0
+                && Path::new(&vasset.source_path).is_file()
+            {
                 let input_idx = inputs.len();
                 inputs.push(vec!["-i".into(), vasset.source_path.clone()]);
                 let a_label = format!("av{idx}");
-                let delay = us_to_millis(shot.timeline_start_us);
+                let delay = sample_at(shot.timeline_start_us);
                 filter_parts.push(format!(
-                    "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
-                    us_to_ffmpeg(vtake.trim_in_us),
-                    us_to_ffmpeg(vtake.trim_out_us.min(vtake.trim_in_us + shot.duration_us)),
+                    "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.6},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}S:all=1[{a_label}]",
+                    us_to_ffmpeg(vtake.trim_in_us+offset),
+                    us_to_ffmpeg(vtake.trim_out_us.min(vtake.trim_in_us + offset + shot.duration_us)),
                     vtake.volume
                 ));
                 a_labels.push(format!("[{a_label}]"));
@@ -432,7 +499,8 @@ pub fn render_mp4(
     // Episode BGM clips
     if let Some(ep) = project.active_episode() {
         for (idx, bgm) in ep.bgm_clips.iter().enumerate() {
-            if bgm.muted || bgm.volume <= 0.001 {
+            let duration = bgm.duration_us(episode_us);
+            if !music_in_range(bgm) {
                 continue;
             }
             if let Some(asset) = project.asset(&bgm.asset_id) {
@@ -440,11 +508,32 @@ pub fn render_mp4(
                     let input_idx = inputs.len();
                     inputs.push(vec!["-i".into(), asset.source_path.clone()]);
                     let a_label = format!("ab{idx}");
-                    let delay = us_to_millis(bgm.timeline_start_us);
+                    let delay = sample_at(bgm.timeline_start_us - start_us);
+                    let (head, tail) = bgm.fades(duration);
+                    let mut ramps = String::new();
+                    if head > 0 {
+                        ramps.push_str(&format!(",afade=t=in:st=0:d={}", us_to_ffmpeg(head)));
+                    }
+                    if tail > 0 {
+                        ramps.push_str(&format!(
+                            ",afade=t=out:st={}:d={}",
+                            us_to_ffmpeg(duration - tail),
+                            us_to_ffmpeg(tail)
+                        ));
+                    }
+                    // Apply the envelope on the full source clock before
+                    // trimming the marked range, so fades never restart.
+                    let from = sample_at(start_us - bgm.timeline_start_us);
+                    let to = sample_at((end_us - bgm.timeline_start_us).min(duration));
+                    if from > 0 || to < sample_at(duration) {
+                        ramps.push_str(&format!(
+                            ",atrim=start_sample={from}:end_sample={to},asetpts=PTS-STARTPTS"
+                        ));
+                    }
                     filter_parts.push(format!(
-                        "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
+                        "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.6},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo{ramps},adelay={delay}S:all=1[{a_label}]",
                         us_to_ffmpeg(bgm.trim_in_us),
-                        us_to_ffmpeg(bgm.trim_out_us),
+                        us_to_ffmpeg(bgm.trim_in_us + duration),
                         bgm.volume
                     ));
                     a_labels.push(format!("[{a_label}]"));
@@ -486,26 +575,38 @@ pub fn render_mp4(
         "error".into(),
         "-y".into(),
     ];
+    // Decoder pools multiply with each input, even for repeated files.
+    let many_inputs = inputs.len() >= 12;
+    if many_inputs {
+        args.extend(["-filter_complex_threads".into(), "1".into()]);
+    }
     for inp in inputs {
+        if many_inputs {
+            args.extend(["-threads".into(), "1".into()]);
+        }
         args.extend(inp);
     }
+    // Stay below the OS per-argument limit on long timelines.
+    let graph = filter_parts.join(";");
+    let script = if graph.len() >= 48 * 1024 {
+        args.extend(["-filter_complex_script".into(), "pipe:0".into()]);
+        Some(graph.as_str())
+    } else {
+        args.extend(["-filter_complex".into(), graph.clone()]);
+        None
+    };
     args.extend([
-        "-filter_complex".into(),
-        filter_parts.join(";"),
         "-map".into(),
         "[vout]".into(),
         "-map".into(),
         "[aout]".into(),
     ]);
 
+    // Preserve the exact frame grid across concat and the MP4 muxer.
+    args.extend(["-r:v".into(), rate, "-fps_mode:v".into(), "cfr".into()]);
     if encoder == "h264_videotoolbox" {
-        // Preserve the exact frame grid across concat and the MP4 muxer.
         // Avoid reordered timestamps clipping the final decoded frame on macOS.
         args.extend([
-            "-r:v".into(),
-            rate.clone(),
-            "-fps_mode:v".into(),
-            "cfr".into(),
             "-bf:v".into(),
             "0".into(),
             "-c:v".into(),
@@ -548,7 +649,7 @@ pub fn render_mp4(
         fs::create_dir_all(parent).map_err(|e| VediaError::io("创建导出目录", e))?;
     }
 
-    let result = run_encoder(&ffmpeg, &args, total_duration_us, cancel, &progress);
+    let result = run_encoder(&ffmpeg, &args, script, total_duration_us, cancel, &progress);
     if let Err(error) = result {
         let _ = fs::remove_file(&stage);
         return Err(error);
@@ -582,6 +683,7 @@ fn cancelled() -> VediaError {
 fn run_encoder(
     ffmpeg: &Path,
     args: &[String],
+    script: Option<&str>,
     duration: i64,
     cancel: &AtomicBool,
     progress: &(impl Fn(u8) + Sync),
@@ -591,7 +693,11 @@ fn run_encoder(
     }
     let mut child = Command::new(ffmpeg)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if script.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -599,7 +705,14 @@ fn run_encoder(
     let stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
     let mut errors = Vec::new();
+    let input = child.stdin.take();
+    let mut script_result = Ok(());
     let result = std::thread::scope(|scope| {
+        // Never block the cancellation loop while FFmpeg is probing inputs.
+        if let (Some(mut pipe), Some(graph)) = (input, script) {
+            let result = &mut script_result;
+            scope.spawn(move || *result = pipe.write_all(graph.as_bytes()));
+        }
         scope.spawn(|| {
             let mut last = 0;
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -616,7 +729,8 @@ fn run_encoder(
             }
         });
         scope.spawn(|| {
-            let _ = stderr.read_to_end(&mut errors);
+            let _ = stderr.by_ref().take(16 * 1024).read_to_end(&mut errors);
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
         });
         loop {
             if cancel.load(Ordering::Acquire) {
@@ -644,5 +758,5 @@ fn run_encoder(
             ),
         ));
     }
-    Ok(())
+    script_result.map_err(|e| VediaError::io("传递导出滤镜配置", e))
 }

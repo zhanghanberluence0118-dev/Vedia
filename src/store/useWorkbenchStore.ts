@@ -1,3 +1,6 @@
+import type { RipplePlan } from "../lib/ripple";
+import { splitAt, joinAt } from "../lib/split";
+import {episodeLength, markFrame, markedBounds, nextRate, type Marks, type PlayLoop} from "../lib/transport";
 import { snapshot, sameCut, shotLength } from "../lib/cuts";
 import { create } from "zustand";
 import { uid } from "../lib/time";
@@ -142,6 +145,17 @@ export function assembleEpisode(project: Project): AssembledShot[] {
   return out;
 }
 
+interface EditSnapshot {
+  project: Project;
+  selectedShotId: string | null;
+  playheadUs: number;
+  marks: Marks;
+}
+
+function pushHistory(stack: EditSnapshot[], {project, selectedShotId, playheadUs, marks}: EditSnapshot) {
+  return [...stack.slice(-39), {project, selectedShotId, playheadUs, marks}];
+}
+
 interface WorkbenchState {
   project: Project;
   projectPath: string | null;
@@ -150,14 +164,19 @@ interface WorkbenchState {
   isPlaying: boolean;
   /** Killer feature: when switching takes, auto-play prev 1s -> current -> next 1s */
   contextLoopEnabled: boolean;
-  loopRange: { startUs: number; endUs: number; reviewId?: string } | null;
+  loopRange: PlayLoop | null;
+  marks: Marks;
+  playbackRate: number;
+  setMark: (edge:"in"|"out"|"clear")=>void;
+  playMarked: ()=>void;
+  shuttle: (direction:1|-1)=>void;
   toolchain: ToolchainStatus | null;
   toast: { type: "info" | "success" | "error"; text: string } | null;
   busyLabel: string | null;
   editGroup: { key: string; time: number } | null;
   finishEditing: () => void;
-  undoStack: Project[];
-  redoStack: Project[];
+  undoStack: EditSnapshot[];
+  redoStack: EditSnapshot[];
 
   setToolchain: (status: ToolchainStatus) => void;
   showToast: (type: "info" | "success" | "error", text: string) => void;
@@ -183,6 +202,9 @@ interface WorkbenchState {
   addEpisode: () => void;
   selectEpisode: (episodeId: string) => void;
   renameSection: (id: string, title: string) => void;
+  splitAtPlayhead: () => void;
+  joinAtPlayhead: () => void;
+  applyRipple: (plan: RipplePlan) => void;
   duplicateShot: (id: string) => void;
   addScene: () => void;
   addShot: (sceneId: string) => void;
@@ -208,7 +230,7 @@ interface WorkbenchState {
     slot: "picture" | "voice",
     takeId: string,
     patch: Partial<
-      Pick<Take, "trim_in_us" | "trim_out_us" | "volume" | "rating" | "note" | "label">
+      Pick<Take, "trim_in_us" | "trim_out_us" | "volume" | "muted" | "rating" | "note" | "label">
     >,
   ) => void;
   deleteTake: (shotId: string, slot: "picture" | "voice", takeId: string) => void;
@@ -218,7 +240,7 @@ interface WorkbenchState {
   updateBgm: (
     bgmId: string,
     patch: Partial<
-      Pick<BgmClip, "volume" | "muted" | "timeline_start_us" | "trim_in_us" | "trim_out_us">
+      Pick<BgmClip, "volume" | "muted" | "timeline_start_us" | "trim_in_us" | "trim_out_us" | "fade_in_us" | "fade_out_us">
     >,
   ) => void;
   deleteBgm: (bgmId: string) => void;
@@ -246,10 +268,10 @@ function mutateProject(
   const time = performance.now();
   const continued =
     editKey && state.editGroup?.key === editKey && time - state.editGroup.time < 1500;
-  const undoStack = continued ? state.undoStack : [...state.undoStack.slice(-39), state.project];
+  const undoStack = continued ? state.undoStack : pushHistory(state.undoStack, state);
   return {
     project: clone,
-    ...(state.loopRange?.reviewId ? { isPlaying: false } : {}),
+    ...(state.loopRange?.reviewId || state.loopRange?.marked ? { isPlaying: false, playbackRate: 1 } : {}),
     editGroup: editKey ? { key: editKey, time } : null,
     loopRange: null,
     undoStack,
@@ -273,14 +295,22 @@ function getActiveEp(project: Project): Episode | null {
   );
 }
 
-function restoreSelection(project: Project, selected: string | null) {
+function restoreSelection(
+  project: Project,
+  selected: string | null,
+  position?: Pick<EditSnapshot,"playheadUs" | "marks">,
+) {
   const shots = assembleEpisode(project);
   const shot = shots.find((s) => s.shot_id === selected) ?? shots[0];
   return {
     project,
     editGroup: null,
     selectedShotId: shot?.shot_id ?? null,
-    playheadUs: shot?.timeline_start_us ?? 0,
+    playheadUs: position
+      ? Math.min(position.playheadUs, shots.reduce((t,s)=>t+s.duration_us,0))
+      : shot?.timeline_start_us ?? 0,
+    playbackRate: 1,
+    marks: position?.marks ?? {},
     isPlaying: false,
     loopRange: null,
   };
@@ -295,6 +325,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   playheadUs: 0,
   isPlaying: false,
   contextLoopEnabled: true,
+  playbackRate:1, marks:{},
   loopRange: null,
   toolchain: null,
   toast: null,
@@ -307,18 +338,35 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   clearToast: () => set({ toast: null }),
   setBusy: (busyLabel) => set({ busyLabel }),
   setPlayheadUs: (playheadUs) => set({ playheadUs: Math.max(0, playheadUs) }),
-  setIsPlaying: (isPlaying) => set({ isPlaying, loopRange: null }),
+  setIsPlaying: (isPlaying) => set({ isPlaying, loopRange: null, playbackRate: 1 }),
+  shuttle: direction=>set(s=>{
+    const total=episodeLength(assembleEpisode(s.project))
+    if(!total) return s
+    const playbackRate=nextRate(s.isPlaying?s.playbackRate:0,direction)
+    const playheadUs=direction>0&&s.playheadUs>=total?0:direction<0&&s.playheadUs===0?total:s.playheadUs
+    return {playheadUs,playbackRate,isPlaying:true,loopRange:null}
+  }),
+  setMark: edge=>set(s=>{
+    const marks=edge==="clear"?{}:markFrame(s.marks,edge,s.playheadUs,episodeLength(assembleEpisode(s.project)),s.project.settings.fps)
+    return {marks,...(s.loopRange?.marked?{isPlaying:false,loopRange:null,playbackRate:1}:{})}
+  }),
+  playMarked: ()=>set(s=>{
+    if(s.loopRange?.marked)return {isPlaying:false,loopRange:null,playbackRate:1}
+    const range=markedBounds(s.marks,episodeLength(assembleEpisode(s.project)))
+    if(!range)return {toast:{type:"info",text:"先按 I 或 O 设置标记"}}
+    return {isPlaying:true,playbackRate:1,playheadUs:range.startUs,loopRange:{...range,marked:true}}
+  }),
   loopReview: (reviewId, time) =>
     set((state) => {
       const total = assembleEpisode(state.project).reduce((sum, s) => sum + s.duration_us, 0);
       const startUs = Math.max(0, time - 1e6);
       const endUs = Math.min(total, time + 1e6);
-      return { isPlaying: true, playheadUs: startUs, loopRange: { startUs, endUs, reviewId } };
+      return { isPlaying: true, playbackRate:1, playheadUs: startUs, loopRange: { startUs, endUs, reviewId } };
     }),
   toggleContextLoop: () =>
     set((s) => ({
       contextLoopEnabled: !s.contextLoopEnabled,
-      loopRange: s.loopRange?.reviewId ? s.loopRange : null,
+      loopRange: s.loopRange?.reviewId || s.loopRange?.marked ? s.loopRange : null,
     })),
 
   selectShot: (shotId, jumpPlayhead = true) => {
@@ -372,9 +420,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (state.undoStack.length === 0) return state;
       const previous = state.undoStack[state.undoStack.length - 1];
       return {
-        ...restoreSelection(previous, state.selectedShotId),
+        ...restoreSelection(previous.project, previous.selectedShotId, previous),
         undoStack: state.undoStack.slice(0, -1),
-        redoStack: [...state.redoStack.slice(-39), state.project],
+        redoStack: pushHistory(state.redoStack, state),
       };
     }),
 
@@ -383,9 +431,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (state.redoStack.length === 0) return state;
       const next = state.redoStack[state.redoStack.length - 1];
       return {
-        ...restoreSelection(next, state.selectedShotId),
+        ...restoreSelection(next.project, next.selectedShotId, next),
         redoStack: state.redoStack.slice(0, -1),
-        undoStack: [...state.undoStack.slice(-39), state.project],
+        undoStack: pushHistory(state.undoStack, state),
       };
     }),
 
@@ -486,6 +534,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         project: { ...state.project, active_episode_id: episodeId },
         selectedShotId: firstShot,
         playheadUs: 0,
+        playbackRate:1, marks:{},
         isPlaying: false,
         loopRange: null,
       };
@@ -502,6 +551,66 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const target = active.id === id ? active : active.scenes.find((sc) => sc.id === id)!;
         target.title = name;
       });
+    }),
+
+  splitAtPlayhead: () =>
+    set((state) => {
+      if (state.busyLabel) return state;
+      const { project, playheadUs, marks } = state;
+      const cut = splitAt(project, assembleEpisode(project), playheadUs);
+      if ("error" in cut) return { toast: { type: "info", text: cut.error } };
+      const next = mutateProject(state, (p) => {
+        const scene = getActiveEp(p)!.scenes.find((sc) => sc.id === cut.sceneId)!;
+        scene.shots.splice(cut.index, 1, cut.left, cut.right);
+        scene.shots.forEach((s, index) => {
+          s.number = index + 1;
+        });
+      });
+      return {
+        ...next,
+        ...restoreSelection(next.project!, cut.right.id, { playheadUs: cut.time, marks }),
+        toast: null,
+      };
+    }),
+
+  joinAtPlayhead: () =>
+    set((state) => {
+      if (state.busyLabel) return state;
+      const { project, playheadUs, marks } = state;
+      const join = joinAt(project, assembleEpisode(project), playheadUs);
+      if ("error" in join) return { toast: { type: "info", text: join.error } };
+      const next = mutateProject(state, (p) => {
+        const scene = getActiveEp(p)!.scenes.find((sc) => sc.id === join.sceneId)!;
+        scene.shots.splice(join.index, 2, join.shot);
+        scene.shots.forEach((s, index) => {
+          s.number = index + 1;
+        });
+      });
+      return {
+        ...next,
+        ...restoreSelection(next.project!, join.shot.id, { playheadUs: join.time, marks }),
+        toast: null,
+      };
+    }),
+
+  applyRipple: (plan) =>
+    set((state) => {
+      if (state.busyLabel) return state;
+      if (state.project !== plan.project || state.marks !== plan.marks)
+        return { toast: { type: "info", text: "工程或标记已变化，请重新确认删除区间" } };
+      const next = mutateProject(state, (p) => {
+        const ep = getActiveEp(p)!;
+        if (!plan.existing) ep.cuts = [plan.safety, ...(ep.cuts ?? [])];
+        ep.scenes = plan.scenes;
+      });
+      return {
+        ...next,
+        ...restoreSelection(next.project!, plan.selectedShotId, {
+          playheadUs: plan.startUs,
+          marks: {},
+        }),
+        toast: { type: "success", text: "已删除区间，原剪辑保留在「" + plan.safety.name + "」" },
+      };
     }),
 
   duplicateShot: (id) =>

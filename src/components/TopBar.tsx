@@ -1,3 +1,4 @@
+import { projectRate } from "../lib/time";
 import type { ReviewItem } from "../lib/director";
 import { RenderProgress } from "./RenderProgress";
 import { useState, useEffect } from "react";
@@ -195,10 +196,10 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
     }
   };
 
-  const handleExportMp4 = async () => {
+  const handleExportMp4 = async (output: Project, range?: { startUs: number; endUs: number }) => {
     try {
       setBusy("正在导出 H.264 MP4...");
-      const res = await exportMp4Dialog(project, setJob);
+      const res = await exportMp4Dialog(output, setJob, range);
       if (res) {
         showToast(
           "success",
@@ -323,14 +324,19 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
         </select>
 
         <select
-          value={project.settings.fps}
+          value={projectRate(project.settings.fps)}
           onChange={(e) => updateProjectMeta({ fps: e.target.value })}
           className="bg-surface-800 text-xs text-slate-200 px-2 py-1 rounded border border-surface-700 outline-none"
           title="帧率"
         >
+          <option value="24000/1001">23.976 fps</option>
           <option value="24/1">24 fps</option>
           <option value="25/1">25 fps</option>
+          <option value="30000/1001">29.97 fps</option>
           <option value="30/1">30 fps</option>
+          <option value="50/1">50 fps</option>
+          <option value="60000/1001">59.94 fps</option>
+          <option value="60/1">60 fps</option>
         </select>
 
         {toolchain && (
@@ -416,7 +422,7 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
           onClick={() => check("fcpxml")}
           disabled={Boolean(busyLabel)}
           className="flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/30 disabled:opacity-40 transition"
-          title="导出标准 FCPXML（达芬奇 / Final Cut Pro / Premiere）"
+          title="导出标准 FCPXML 1.10（Final Cut Pro / DaVinci Resolve）"
         >
           <Film className="w-3.5 h-3.5" />
           FCPXML
@@ -434,15 +440,16 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
       </div>
       {review && (
         <ExportReview
+          mp4={review === "mp4"}
           inspect={inspect}
           cancel={() => setReview(null)}
-          proceed={() => {
+          proceed={(output, range) => {
             setReview(null);
             void {
               mp4: handleExportMp4,
               jianying: handleExportJianying,
               fcpxml: handleExportFcpxml,
-            }[review]();
+            }[review](output, range);
           }}
         />
       )}

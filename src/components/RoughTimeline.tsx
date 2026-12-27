@@ -1,3 +1,9 @@
+import { Magnet, Scaling } from "lucide-react";
+import { useTimelineView } from "./useTimelineView";
+import { SplitButton } from "./SplitButton";
+import { RangeControls } from "./RangeControls";
+import { rulerTime, shotAt, timelineTicks } from "../lib/timeline";
+import { markedBounds } from "../lib/transport";
 import { MusicTiming } from "./MusicTiming";
 import type { ReviewControls } from "./DirectorReview";
 import { Flag, BookmarkPlus, Plus, Trash2, Volume2, VolumeX } from "lucide-react";
@@ -10,15 +16,7 @@ import type { Asset, AssembledShot } from "../types/vedia";
 type Edge = "trim_in_us" | "trim_out_us";
 type Drag = { shot: AssembledShot; edge: Edge; origin: number; value: number };
 
-function Wave({
-  asset,
-  start,
-  duration,
-}: {
-  asset?: Asset | null;
-  start: number;
-  duration: number;
-}) {
+function Wave({ asset, start, duration }: { asset?: Asset | null; start: number; duration: number }) {
   const url = toPlayableUrl(asset?.thumbnail_path);
   if (!asset || !url || duration <= 0) return null;
   return (
@@ -63,7 +61,15 @@ function Playhead({
   );
 }
 
-export function RoughTimeline({ review }: { review: ReviewControls }) {
+export function RoughTimeline({
+  review,
+  transcriptOpen,
+  toggleTranscript,
+}: {
+  review: ReviewControls;
+  transcriptOpen: boolean;
+  toggleTranscript: () => void;
+}) {
   const pending = review.items.filter((item) => !item.mark.resolved);
   const project = useWorkbenchStore((s) => s.project);
   const selected = useWorkbenchStore((s) => s.selectedShotId);
@@ -80,31 +86,34 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
   const ep = project.episodes.find((e) => e.id === project.active_episode_id);
   const shots = useMemo(() => assembleEpisode(project), [project]);
   const total = shots.reduce((t, s) => t + s.duration_us, 0);
-  const [zoom, setZoom] = useState(72);
+  const marks = useWorkbenchStore((s) => s.marks);
+  const bounds = markedBounds(marks, total);
+  const { scroll, zoom, manual, setManual, snapping, setSnap, width, origin, floor } =
+    useTimelineView(total);
   const [drag, setDrag] = useState<Drag | null>(null);
-  const scroll = useRef<HTMLDivElement>(null);
+  const visible = useMemo(() => {
+    const first = shotAt(shots, (Math.max(0, origin - width) * 1e6) / zoom);
+    const last = shotAt(shots, ((origin + width * 2) * 1e6) / zoom);
+    const items = shots.slice(first, last + 1);
+    if (drag && !items.includes(drag.shot) && shots.includes(drag.shot)) items.push(drag.shot);
+    return items;
+  }, [shots, width, origin, zoom, drag]);
   const px = (us: number) => (us * zoom) / 1e6;
   const frame = frameUs(project.settings.fps);
   const [musicId, setMusicId] = useState("");
   const tracks = ep?.bgm_clips ?? [];
   const music = tracks.find((b) => b.id === musicId) ?? tracks[0];
   const musicAsset = project.assets.find((a) => a.id === music?.asset_id);
-  const step = Math.max(1, Math.ceil(total / 1e9));
   const ticks = useMemo(
-    () => Array.from({ length: Math.ceil(total / 1e6 / step) + 1 }, (_, i) => i * step),
-    [total, step],
+    () => timelineTicks(total, zoom, Math.max(0, origin - width), width * 3),
+    [zoom, total, width, origin],
   );
 
   function seek(e: PointerEvent<HTMLDivElement>) {
     const offset = e.clientX - e.currentTarget.getBoundingClientRect().left;
     const raw = Math.max(0, Math.min(total, (offset * 1e6) / zoom));
-    const cut = shots.find((s) => Math.abs(px(s.timeline_start_us - raw)) <= 5);
-    const us =
-      !e.altKey && cut
-        ? cut.timeline_start_us
-        : Math.min(total, Math.round(Math.round(raw / frame) * frame));
-    const shot =
-      shots.find((s) => us < s.timeline_start_us + s.duration_us) ?? shots[shots.length - 1];
+    const us = rulerTime(shots, raw, total, frame, zoom, snapping && !e.altKey);
+    const shot = shots[shotAt(shots, us)];
     if (shot && shot.shot_id !== selected) selectShot(shot.shot_id, false);
     setPlayheadUs(us);
   }
@@ -174,15 +183,17 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
 
   return (
     <section className="shrink-0 bg-surface-900 border-t border-surface-700 select-none text-xs text-slate-400">
-      <div className="h-10 flex items-center gap-4 px-4 border-b border-surface-800">
+      <div className="h-10 flex items-center gap-2 px-3 whitespace-nowrap border-b border-surface-800">
         <strong className="text-slate-200">粗剪时间线</strong>
         <span>
           {shots.length} 镜 · {formatSec(total)}
         </span>
+        <SplitButton shots={shots} />
+        <RangeControls total={total} />
         <span className="flex-1 truncate">
           {drag
             ? "源片位置 " + (drag.value / 1e6).toFixed(3) + " s"
-            : "空格 播放　← → 切镜　, . 逐帧　Q W 剪头尾　1–9 切版本"}
+            : "J K L 回放　G 定位　, . 逐帧　Q W 剪头尾　1–9 切版本"}
         </span>
         <div className="flex items-center gap-1">
           <button
@@ -202,14 +213,33 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
             批注 N
           </button>
         </div>
+        <button
+          title="吸附切点 (S) · 按住 Alt 暂停吸附"
+          aria-pressed={snapping}
+          onClick={() => setSnap(!snapping)}
+          className="p-1.5 rounded aria-pressed:bg-indigo-400/15 aria-pressed:text-indigo-300"
+        >
+          <Magnet size={14} />
+        </button>
+        <button
+          title="适配整集 (反斜杠)"
+          aria-pressed={manual === null}
+          onClick={() => setManual(null)}
+          className="p-1.5 rounded aria-pressed:bg-indigo-400/15 aria-pressed:text-indigo-300"
+        >
+          <Scaling size={14} />
+        </button>
         <label className="flex items-center gap-2">
           缩放
           <input
             type="range"
-            min="36"
-            max="200"
-            value={zoom}
-            onChange={(e) => setZoom(Number(e.target.value))}
+            min={Math.log(floor)}
+            max={Math.log(600)}
+            step="any"
+            title="以播放头为中心缩放 (- / +)"
+            aria-valuetext={zoom.toFixed(1) + " 像素/秒"}
+            value={Math.log(zoom)}
+            onChange={(e) => setManual(Math.exp(e.target.valueAsNumber))}
             className="w-24 accent-indigo-400"
           />
         </label>
@@ -224,7 +254,17 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
           <div className="h-14 flex items-center text-slate-200">主画面</div>
           <div className="h-9 flex items-center text-emerald-300">配音</div>
           <div className="h-9 flex items-center text-amber-300">配乐</div>
-          <div className="h-8 flex items-center text-sky-300">字幕</div>
+          <div className="h-8 flex items-center text-sky-300 gap-1">
+            字幕
+            <button
+              className="px-1.5 py-1 rounded bg-surface-800 hover:text-white aria-pressed:bg-indigo-500/30"
+              title="字幕校对" aria-label="字幕校对"
+              aria-pressed={transcriptOpen}
+              onClick={toggleTranscript}
+            >
+              校对
+            </button>
+          </div>
         </div>
         <div ref={scroll} className="flex-1 overflow-x-auto overflow-y-hidden pb-1.5">
           <div className="relative min-w-full" style={{ width: px(total) + 60 }}>
@@ -239,6 +279,16 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
                 if (e.currentTarget.hasPointerCapture(e.pointerId)) seek(e);
               }}
             >
+              {bounds && (
+                <div
+                  aria-label="标记区间"
+                  className="absolute inset-y-0 bg-sky-400/20 border-x-2 border-sky-300 pointer-events-none"
+                  style={{
+                    left: px(bounds.startUs),
+                    width: Math.max(2, px(bounds.endUs - bounds.startUs)),
+                  }}
+                />
+              )}
               {pending.map((item) => (
                 <button
                   key={item.mark.id}
@@ -252,20 +302,19 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
                   <Flag size={13} fill="currentColor" />
                 </button>
               ))}
-              {ticks.map((sec) => (
+              {ticks.map(({ t: sec, label }) => (
                 <span
                   key={sec}
                   style={{ left: sec * zoom }}
                   className="absolute border-l pl-1 font-mono text-[10px]"
                 >
-                  {sec}s
+                  {label}
                 </span>
               ))}
             </div>
             <div className="h-14 relative">
-              {shots.map((s) => {
-                const diff =
-                  drag?.shot === s ? px(drag.value - drag.shot.picture_take![drag.edge]) : 0;
+              {visible.map((s) => {
+                const diff = drag?.shot === s ? px(drag.value - drag.shot.picture_take![drag.edge]) : 0;
                 const shift = drag?.edge === "trim_in_us" ? diff : 0;
                 const thumb = toPlayableUrl(s.picture_asset?.thumbnail_path);
                 return (
@@ -300,7 +349,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
               })}
             </div>
             <div className="h-9 relative bg-surface-950/40">
-              {shots.map((s) => {
+              {visible.map((s) => {
                 const t = s.voice_take;
                 if (!t) return null;
                 const dur = Math.min(s.duration_us, t.trim_out_us - t.trim_in_us);
@@ -328,10 +377,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
                     width: px(
                       Math.max(
                         0,
-                        Math.min(
-                          music.trim_out_us - music.trim_in_us,
-                          total - music.timeline_start_us,
-                        ),
+                        Math.min(music.trim_out_us - music.trim_in_us, total - music.timeline_start_us),
                       ),
                     ),
                     opacity: music.muted ? 0.3 : 1,
@@ -394,7 +440,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
               )}
             </div>
             <div className="h-8 relative bg-surface-950/40">
-              {shots.map(
+              {visible.map(
                 (s) =>
                   s.subtitle_enabled &&
                   s.dialogue_text && (
