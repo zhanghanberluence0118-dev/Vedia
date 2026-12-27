@@ -1,5 +1,20 @@
+import { SourceMonitor, type SourceSession } from "./SourceMonitor";
+import { SourceSkim } from "./SourceSkim";
 import { TakeNote } from "./TakeNote";
-import { Check, FileText, Mic, Plus, Star, Trash2, Video, Volume2, XCircle } from "lucide-react";
+import {
+  Check,
+  FileText,
+  Headphones,
+  Mic,
+  Plus,
+  ScanLine,
+  Star,
+  Trash2,
+  Video,
+  Volume2,
+  VolumeX,
+  XCircle,
+} from "lucide-react";
 import { useState } from "react";
 import { errorMessage, pickAndProbeMedia, toPlayableUrl } from "../lib/api";
 import { formatSec } from "../lib/time";
@@ -8,6 +23,7 @@ import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Shot, Take, TakeRating } from "../types/vedia";
 
 export function VersionPool() {
+  const [monitor, setMonitor] = useState<SourceSession | null>(null);
   const [comparison, setComparison] = useState<{ id: string; offset: number } | null>(null);
   const [tab, setTab] = useState<"picture" | "voice" | "script">("picture");
   const project = useWorkbenchStore((s) => s.project);
@@ -75,6 +91,7 @@ export function VersionPool() {
       data-shot-drop={shot.id}
       className="w-80 bg-surface-900 border-l border-surface-700/80 flex flex-col shrink-0 select-none"
     >
+      {monitor && <SourceMonitor session={monitor} close={() => setMonitor(null)} />}
       {comparison && candidate && candidateAsset && activeTake && activeAsset && (
         <TakeComparison
           current={{ take: activeTake, asset: activeAsset }}
@@ -196,6 +213,41 @@ export function VersionPool() {
                   const isActive = take.id === activeTakeId;
                   const thumb = toPlayableUrl(asset?.thumbnail_path);
                   const dur = take.trim_out_us - take.trim_in_us;
+                  const url = asset?.kind === "video" ? toPlayableUrl(asset.source_path) : null;
+                  const inspect = asset && (
+                    <button
+                      aria-label={`打开 ${take.label} 源监视器`}
+                      title={`源监视器 · ${take.label} · 独立试听与裁剪`}
+                      className={
+                        tab === "picture"
+                          ? "absolute bottom-1 left-1 rounded text-[10px] bg-black/75 text-sky-200 hover:bg-indigo-600 hover:text-white px-1 py-0.5 flex gap-1 items-center"
+                          : "rounded p-1 text-emerald-300 hover:bg-emerald-500/10"
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const state = useWorkbenchStore.getState();
+                        if (state.busyLabel) return;
+                        state.setIsPlaying(false);
+                        setMonitor({
+                          shotId: shot.id,
+                          slot: tab,
+                          project,
+                          take,
+                          asset,
+                          active: isActive,
+                        });
+                      }}
+                    >
+                      {tab === "picture" ? (
+                        <>
+                          <ScanLine size={11} />
+                          源片
+                        </>
+                      ) : (
+                        <Headphones size={14} />
+                      )}
+                    </button>
+                  );
 
                   return (
                     <div
@@ -226,6 +278,10 @@ export function VersionPool() {
                           ) : (
                             <Video className="w-5 h-5 text-slate-600" />
                           )}
+                          {url && (
+                            <SourceSkim url={url} start={take.trim_in_us} end={take.trim_out_us} />
+                          )}
+                          {inspect}
                           <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-bold text-white">
                             {take.label}
                           </span>
@@ -237,9 +293,7 @@ export function VersionPool() {
                                 e.stopPropagation();
                                 const state = useWorkbenchStore.getState();
                                 state.setIsPlaying(false);
-                                const s = assembleEpisode(project).find(
-                                  (s) => s.shot_id === shot.id,
-                                );
+                                const s = assembleEpisode(project).find((s) => s.shot_id === shot.id);
                                 const offset = state.playheadUs - (s?.timeline_start_us ?? 0);
                                 setComparison({
                                   id: take.id,
@@ -262,14 +316,12 @@ export function VersionPool() {
                       )}
 
                       <div className="p-1.5 flex items-center justify-between gap-1">
-                        <span
-                          className="text-[11px] text-slate-300 truncate"
-                          title={asset?.file_name}
-                        >
+                        <span className="text-[11px] text-slate-300 truncate" title={asset?.file_name}>
                           {tab === "voice" ? `${take.label} · ` : ""}
                           {asset?.file_name ?? "未知文件"}
                         </span>
                         <div className="flex items-center gap-0.5 shrink-0">
+                          {tab === "voice" && inspect}
                           <TakeNote
                             take={take}
                             file={asset?.file_name ?? ""}
@@ -314,10 +366,7 @@ export function VersionPool() {
                         </div>
                       </div>
                       {take.note && (
-                        <p
-                          title={take.note}
-                          className="truncate text-[11px] text-sky-200 px-2 pb-1.5"
-                        >
+                        <p title={take.note} className="truncate text-[11px] text-sky-200 px-2 pb-1.5">
                           {take.note}
                         </p>
                       )}
@@ -332,9 +381,7 @@ export function VersionPool() {
           {activeTake && activeAsset && (
             <div className="p-2 border-t border-surface-700/80 bg-surface-950/70 space-y-1">
               <div className="flex items-center justify-between text-[11px]">
-                <span className="font-medium text-slate-200">
-                  当前 {activeTake.label} 粗剪与音量
-                </span>
+                <span className="font-medium text-slate-200">当前 {activeTake.label} 粗剪与音量</span>
                 <span className="font-mono text-indigo-300">
                   {formatSec(activeTake.trim_out_us - activeTake.trim_in_us)}
                 </span>
@@ -383,8 +430,18 @@ export function VersionPool() {
               <div className="pt-1 border-t border-surface-800">
                 <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
                   <span className="flex items-center gap-1">
-                    <Volume2 className="w-3 h-3 text-emerald-400" />
-                    单段音量{activeTake.volume > 1 ? "（预览最高 100%）" : ""}
+                    <button
+                      aria-label="单段静音"
+                      title={activeTake.muted ? "取消单段静音" : "单段静音"}
+                      aria-pressed={!!activeTake.muted}
+                      onClick={() =>
+                        updateTake(shot.id, tab, activeTake.id, { muted: !activeTake.muted })
+                      }
+                      className="rounded p-0.5 text-emerald-400 hover:bg-surface-700 aria-pressed:text-rose-300"
+                    >
+                      {activeTake.muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                    </button>
+                    单段音量{activeTake.muted ? " · 静音" : ""}
                   </span>
                   <span className="font-mono text-slate-200">
                     {Math.round(activeTake.volume * 100)}%
@@ -395,6 +452,7 @@ export function VersionPool() {
                   min={0}
                   max={2}
                   step={0.05}
+                  aria-label="单段音量"
                   value={activeTake.volume}
                   onChange={(e) =>
                     updateTake(shot.id, tab, activeTake.id, {
