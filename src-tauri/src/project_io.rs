@@ -2,19 +2,93 @@ use crate::error::VediaError;
 use crate::model::{Project, Scene, Shot, SCHEMA_VERSION};
 use crate::timeutil::{new_id, now_iso};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+fn project_parent(path: &Path) -> Result<PathBuf, VediaError> {
+    std::path::absolute(path)
+        .map_err(|e| VediaError::io("定位工程目录", e))?
+        .parent()
+        .map(Path::to_owned)
+        .ok_or_else(|| VediaError::new("project_path", "工程文件没有有效的父目录。"))
+}
+
+// Missing descendants stay addressable for manual relinking. Relative paths
+// in a supplied project may never escape the reserved portable media folder.
+fn resolve_local(base: &Path, value: &str) -> Result<String, VediaError> {
+    let path = Path::new(value);
+    let bytes = value.as_bytes();
+    let foreign_drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\');
+    if path.is_absolute() || foreign_drive || value.starts_with(r"\\") {
+        return Ok(value.to_owned());
+    }
+    let invalid = || {
+        VediaError::new(
+            "relative_media",
+            "相对路径应指向工程目录内的 media 文件，不能包含上级目录或符号链接。",
+        )
+    };
+    if !value.starts_with("media/") {
+        return Err(invalid());
+    }
+    let mut resolved = base.to_owned();
+    for part in value.split('/') {
+        if matches!(part, "" | "." | "..")
+            || part.contains(['\\', ':'])
+            || part.chars().any(char::is_control)
+            || part.ends_with(['.', ' '])
+        {
+            return Err(invalid());
+        }
+        resolved.push(part);
+        match fs::symlink_metadata(&resolved) {
+            Ok(meta) if crate::relink::link(&meta) => return Err(invalid()),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(VediaError::io("检查工程素材路径", e)),
+        }
+    }
+    resolved
+        .into_os_string()
+        .into_string()
+        .map_err(|_| invalid())
+}
+
+fn relative_on_disk(base: &Path, value: &mut String) {
+    let Ok(path) = Path::new(value).strip_prefix(base) else {
+        return;
+    };
+    let Some(relative) = path.to_str() else {
+        return;
+    };
+    let portable = relative.replace(std::path::MAIN_SEPARATOR, "/");
+    if portable.starts_with("media/") && resolve_local(base, &portable).is_ok() {
+        *value = portable;
+    }
+}
 
 pub fn save_project_file(path: &Path, project: &mut Project) -> Result<(), VediaError> {
     crate::documents::protect_sources(project, path)?;
     project.updated_at = now_iso();
-    let json = serde_json::to_string_pretty(project)
+    // The running editor and its recovery drafts still need absolute paths.
+    let base = project_parent(path)?;
+    let mut disk = project.clone();
+    for asset in &mut disk.assets {
+        relative_on_disk(&base, &mut asset.source_path);
+        if let Some(thumb) = &mut asset.thumbnail_path {
+            relative_on_disk(&base, thumb);
+        }
+    }
+    let json = serde_json::to_string_pretty(&disk)
         .map_err(|e| VediaError::new("serialize_error", format!("序列化项目失败：{e}")))?;
     crate::documents::write_document(path, json.as_bytes())
 }
 
 pub fn load_project_file(path: &Path) -> Result<Project, VediaError> {
     let text = fs::read_to_string(path).map_err(|e| VediaError::io("读取项目文件", e))?;
-    let project: Project = serde_json::from_str(&text)
+    let mut project: Project = serde_json::from_str(&text)
         .map_err(|e| VediaError::new("invalid_project", format!("项目文件格式错误：{e}")))?;
     if project.schema_version != SCHEMA_VERSION {
         return Err(VediaError::new(
@@ -31,6 +105,15 @@ pub fn load_project_file(path: &Path) -> Result<Project, VediaError> {
         .any(|ep| ep.id == project.active_episode_id)
     {
         return Err(VediaError::new("invalid_episode", "工程没有有效的当前集。"));
+    }
+    let base = project_parent(path)?;
+    for asset in &mut project.assets {
+        asset.source_path = resolve_local(&base, &asset.source_path)?;
+        // Invalid thumbnail hints do not prevent opening the actual media.
+        asset.thumbnail_path = asset
+            .thumbnail_path
+            .as_deref()
+            .and_then(|s| resolve_local(&base, s).ok());
     }
     Ok(project)
 }
