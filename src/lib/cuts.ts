@@ -57,6 +57,7 @@ function takeChanges(name: string, a?: Take, b?: Take) {
   const range = (t: Take) => formatTimecode(t.trim_in_us) + "–" + formatTimecode(t.trim_out_us);
   if (a.trim_in_us !== b.trim_in_us || a.trim_out_us !== b.trim_out_us)
     changes.push(name + "裁剪 " + range(a) + " → " + range(b));
+  if (!!a.muted !== !!b.muted) changes.push(name + (b.muted ? "静音" : "取消静音"));
   if (a.volume !== b.volume)
     changes.push(
       name + "音量 " + Math.round(a.volume * 100) + "% → " + Math.round(b.volume * 100) + "%",
@@ -138,7 +139,9 @@ export function compareCuts(a: Index, b: Index): Change[] {
       "–" +
       formatTimecode(c.trim_out_us) +
       " · " +
-      (c.muted ? "静音" : Math.round(c.volume * 100) + "%");
+      (c.muted ? "静音" : Math.round(c.volume * 100) + "%") +
+      (c.fade_in_us ? " · 淡入 " + formatTimecode(c.fade_in_us) : "") +
+      (c.fade_out_us ? " · 淡出 " + formatTimecode(c.fade_out_us) : "");
     changes.push({
       type: !x ? "新增" : !y ? "移除" : "修改",
       title: "配乐 · " + (y ?? x)!.label,
