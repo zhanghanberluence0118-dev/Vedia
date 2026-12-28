@@ -583,19 +583,19 @@ fn build_mp4_graph(
                     asset.source_path.clone(),
                 ]);
                 filter_parts.push(format!(
-                    "[{input_idx}:v:0]{scale_chain},trim=end_frame={frames},setpts=PTS-STARTPTS[{v_label}]"
+                    "[{input_idx}:v:0]{scale_chain},trim=end_frame={frames},setpts=PTS-STARTPTS,fps={rate}[{v_label}]"
                 ));
             } else {
                 inputs.push(vec!["-i".into(), asset.source_path.clone()]);
                 filter_parts.push(format!(
-                    "[{input_idx}:v:0]trim=start={}:end={},setpts=PTS-STARTPTS,{scale_chain},tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}[{v_label}]",
+                    "[{input_idx}:v:0]trim=start={}:end={},setpts=PTS-STARTPTS,{scale_chain},tpad=stop_mode=clone:stop=-1,trim=end_frame={frames},setpts=PTS-STARTPTS,fps={rate}[{v_label}]",
                     us_to_ffmpeg(take.trim_in_us),
                     us_to_ffmpeg(take.trim_out_us)
                 ));
             }
         } else {
             filter_parts.push(format!(
-                "color=c=black:s={width}x{height}:r={rate},trim=end_frame={frames},setsar=1,format=yuv420p[{v_label}]"
+                "color=c=black:s={width}x{height}:r={rate},trim=end_frame={frames},setpts=PTS-STARTPTS,fps={rate},setsar=1,format=yuv420p[{v_label}]"
             ));
         }
         let shot_dur = us_to_ffmpeg(shot.duration_us);
