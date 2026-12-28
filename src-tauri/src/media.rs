@@ -133,6 +133,7 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
     let mut width: Option<u32> = None;
     let mut height: Option<u32> = None;
     let mut has_audio = false;
+    let mut fps: Option<String> = None;
 
     if let Some(ffprobe) = resolve_binary("ffprobe") {
         let output = Command::new(&ffprobe)
@@ -174,6 +175,12 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
                                         .get("height")
                                         .and_then(|v| v.as_u64())
                                         .map(|v| v as u32);
+                                    fps = stream
+                                        .get("avg_frame_rate")
+                                        .or_else(|| stream.get("r_frame_rate"))
+                                        .and_then(|v| v.as_str())
+                                        .filter(|rate| *rate != "0/0" && !rate.is_empty())
+                                        .map(str::to_string);
                                 }
                                 Some("audio") => {
                                     has_audio = true;
@@ -198,55 +205,65 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
         ));
     }
 
-    // Generate lightweight thumbnail for videos & images
+    // Generate lightweight thumbnail for videos & images.
+    // Cache files are keyed by source path so re-importing the same clip reuses a small JPEG/PNG.
+    let cache_key = thumb_cache_key(source_path);
     let mut thumbnail_path: Option<String> = None;
     if kind == AssetKind::Image {
         thumbnail_path = Some(source_path.to_string_lossy().into_owned());
     } else if kind == AssetKind::Video {
         if let Some(ffmpeg) = resolve_binary("ffmpeg") {
             let _ = fs::create_dir_all(thumb_cache_dir);
-            let thumb_file = thumb_cache_dir.join(format!("{asset_id}.jpg"));
-            let seek_us = (duration_us / 5).min(1_000_000);
-            let status = Command::new(&ffmpeg)
-                .args([
-                    "-nostdin",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    "-ss",
-                    &us_to_ffmpeg(seek_us),
-                    "-i",
-                ])
-                .arg(source_path)
-                .args([
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    "scale=360:-2",
-                    "-q:v",
-                    "5",
-                    "-update",
-                    "1",
-                ])
-                .arg(&thumb_file)
-                .stdin(Stdio::null())
-                .status();
-            if status.is_ok_and(|s| s.success()) && thumb_file.is_file() {
+            let thumb_file = thumb_cache_dir.join(format!("{cache_key}.jpg"));
+            if thumb_file.is_file() {
                 thumbnail_path = Some(thumb_file.to_string_lossy().into_owned());
+            } else {
+                let seek_us = (duration_us / 5).min(1_000_000);
+                let status = Command::new(&ffmpeg)
+                    .args([
+                        "-nostdin",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-y",
+                        "-ss",
+                        &us_to_ffmpeg(seek_us),
+                        "-i",
+                    ])
+                    .arg(source_path)
+                    .args([
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        "scale=360:-2",
+                        "-q:v",
+                        "5",
+                        "-update",
+                        "1",
+                    ])
+                    .arg(&thumb_file)
+                    .stdin(Stdio::null())
+                    .status();
+                if status.is_ok_and(|s| s.success()) && thumb_file.is_file() {
+                    thumbnail_path = Some(thumb_file.to_string_lossy().into_owned());
+                }
             }
         }
     } else if let Some(ffmpeg) = resolve_binary("ffmpeg") {
         // Store a bounded waveform thumbnail, never decode whole tracks in the webview.
         let _ = fs::create_dir_all(thumb_cache_dir);
-        let wave = thumb_cache_dir.join(format!("{asset_id}.png"));
-        let status = Command::new(ffmpeg)
-            .args(["-nostdin", "-v", "error", "-i"]).arg(source_path)
-            .args(["-filter_complex", "[0:a:0]aresample=8000,showwavespic=s=1600x64:colors=white:scale=sqrt:split_channels=0[wave]",
-                "-map", "[wave]", "-frames:v", "1", "-update", "1"])
-            .arg(&wave).status();
-        if status.is_ok_and(|s| s.success()) && wave.is_file() {
+        let wave = thumb_cache_dir.join(format!("{cache_key}.png"));
+        if wave.is_file() {
             thumbnail_path = Some(wave.to_string_lossy().into_owned());
+        } else {
+            let status = Command::new(ffmpeg)
+                .args(["-nostdin", "-v", "error", "-i"]).arg(source_path)
+                .args(["-filter_complex", "[0:a:0]aresample=8000,showwavespic=s=1600x64:colors=white:scale=sqrt:split_channels=0[wave]",
+                    "-map", "[wave]", "-frames:v", "1", "-update", "1"])
+                .arg(&wave).status();
+            if status.is_ok_and(|s| s.success()) && wave.is_file() {
+                thumbnail_path = Some(wave.to_string_lossy().into_owned());
+            }
         }
     }
 
@@ -260,7 +277,92 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
         height,
         has_audio,
         thumbnail_path,
+        fps,
     })
+}
+
+pub fn thumb_cache_key(path: &Path) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    path.to_string_lossy().hash(&mut hasher);
+    format!("{:x}", hasher.finish())
+}
+
+const MEDIA_EXTS: &[&str] = &[
+    "mp4", "mov", "mkv", "webm", "m4v", "avi", "png", "jpg", "jpeg", "webp", "bmp", "mp3", "wav",
+    "m4a", "aac", "flac", "ogg", "opus",
+];
+
+pub fn list_media_in_dir(dir: &Path) -> Result<Vec<String>, VediaError> {
+    if !dir.is_dir() {
+        return Err(VediaError::new(
+            "not_a_directory",
+            format!("找不到文件夹：{}", dir.display()),
+        ));
+    }
+    let mut out = Vec::new();
+    collect_media(dir, 0, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+fn collect_media(dir: &Path, depth: u8, out: &mut Vec<String>) -> Result<(), VediaError> {
+    if depth > 6 || out.len() > 2000 {
+        return Ok(());
+    }
+    let entries = fs::read_dir(dir).map_err(|e| VediaError::io("读取素材文件夹", e))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            collect_media(&path, depth + 1, out)?;
+        } else if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| MEDIA_EXTS.iter().any(|item| ext.eq_ignore_ascii_case(item)))
+        {
+            out.push(path.to_string_lossy().into_owned());
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MediaCacheStats {
+    pub files: u64,
+    pub bytes: u64,
+}
+
+pub fn media_cache_stats(dir: &Path) -> MediaCacheStats {
+    let mut files = 0;
+    let mut bytes = 0;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    files += 1;
+                    bytes += meta.len();
+                }
+            }
+        }
+    }
+    MediaCacheStats { files, bytes }
+}
+
+pub fn clear_media_cache(dir: &Path) -> Result<MediaCacheStats, VediaError> {
+    if dir.is_dir() {
+        for entry in fs::read_dir(dir).map_err(|e| VediaError::io("读取缓存目录", e))? {
+            let path = entry.map_err(|e| VediaError::io("读取缓存文件", e))?.path();
+            if path.is_file() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    Ok(media_cache_stats(dir))
 }
 
 fn require_audio(project: &Project, id: &str, label: &str) -> Result<(), VediaError> {

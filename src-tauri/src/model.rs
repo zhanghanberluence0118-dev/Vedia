@@ -57,6 +57,9 @@ pub struct Asset {
     pub height: Option<u32>,
     pub has_audio: bool,
     pub thumbnail_path: Option<String>,
+    /// Source frame rate such as `25/1`. Older v2 projects omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

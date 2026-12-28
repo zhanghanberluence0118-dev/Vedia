@@ -6,7 +6,9 @@ pub mod export_fcpxml;
 pub mod export_jianying;
 pub mod media;
 pub mod model;
+pub mod pairing;
 pub mod project_io;
+pub mod relink;
 pub mod timeutil;
 
 #[cfg(feature = "desktop")]
@@ -23,6 +25,9 @@ pub fn run() {
             commands::save_project,
             commands::export_document_cmd,
             commands::probe_local_files,
+            commands::list_media_in_dir,
+            commands::media_cache_stats,
+            commands::clear_media_cache,
             commands::missing_assets,
             commands::parse_storyboard_script,
             commands::export_mp4_cmd,

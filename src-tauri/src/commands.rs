@@ -1,7 +1,11 @@
 use crate::error::VediaError;
 use crate::export_fcpxml::{export_fcpxml, FcpxmlExportResult};
 use crate::export_jianying::{export_jianying_draft, JianyingExportResult};
-use crate::media::{detect_toolchain, probe_asset, render_mp4, Mp4ExportResult, ToolchainStatus};
+use crate::media::{
+    clear_media_cache as clear_cache_dir, detect_toolchain, list_media_in_dir as list_dir_media,
+    media_cache_stats as cache_stats, probe_asset, render_mp4, MediaCacheStats, Mp4ExportResult,
+    ToolchainStatus,
+};
 use crate::model::{Asset, Project, Scene};
 use crate::project_io::{load_project_file, parse_script_into_scenes, save_project_file};
 use std::path::PathBuf;
@@ -28,6 +32,7 @@ pub fn open_project(path: String) -> Result<Project, VediaError> {
 
 #[tauri::command]
 pub fn save_project(path: String, mut project: Project) -> Result<Project, VediaError> {
+    crate::relink::sanitize_project_for_save(&mut project);
     save_project_file(&PathBuf::from(path), &mut project)?;
     Ok(project)
 }
@@ -52,6 +57,28 @@ pub async fn probe_local_files(
     })
     .await
     .map_err(|e| VediaError::new("probe_failed", e.to_string()))?
+}
+
+fn thumb_dir(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_cache_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("vedia-cache"))
+        .join("thumbs")
+}
+
+#[tauri::command]
+pub fn list_media_in_dir(dir: String) -> Result<Vec<String>, VediaError> {
+    list_dir_media(&PathBuf::from(dir))
+}
+
+#[tauri::command]
+pub fn media_cache_stats(app: AppHandle) -> MediaCacheStats {
+    cache_stats(&thumb_dir(&app))
+}
+
+#[tauri::command]
+pub fn clear_media_cache(app: AppHandle) -> Result<MediaCacheStats, VediaError> {
+    clear_cache_dir(&thumb_dir(&app))
 }
 
 #[tauri::command]

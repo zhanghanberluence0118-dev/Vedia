@@ -256,6 +256,7 @@ mod tests {
             height: Some(1080),
             has_audio: true,
             thumbnail_path: None,
+            fps: None,
         });
         let shot = &mut proj.episodes[0].scenes[0].shots[0];
         shot.picture_takes.push(Take {

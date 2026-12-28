@@ -10,6 +10,7 @@ import {
   FileSpreadsheet,
   Film,
   FolderOpen,
+  Library,
   Redo2,
   Save,
   Scissors,
@@ -33,9 +34,18 @@ import { blankProject, useWorkbenchStore } from "../store/useWorkbenchStore";
 interface TopBarProps {
   inspect: (item: ReviewItem) => void;
   onOpenImportModal: () => void;
+  binOpen: boolean;
+  onToggleBin: () => void;
+  onOpenBatchImport: () => void;
 }
 
-export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
+export function TopBar({
+  onOpenImportModal,
+  inspect,
+  binOpen,
+  onToggleBin,
+  onOpenBatchImport,
+}: TopBarProps) {
   const [job, setJob] = useState<{ id: string; percent: number } | null>(null);
   const [review, setReview] = useState<"mp4" | "jianying" | "fcpxml" | null>(null);
   const project = useWorkbenchStore((s) => s.project);
@@ -378,6 +388,28 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
         >
           <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-400" />
           批量导分镜
+        </button>
+
+        <button
+          onClick={onToggleBin}
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium border transition ${
+            binOpen
+              ? "bg-indigo-600/20 text-indigo-200 border-indigo-500/40"
+              : "bg-surface-800 hover:bg-surface-700 text-slate-200 border-surface-700"
+          }`}
+        >
+          <Library className="w-3.5 h-3.5" />
+          素材库
+        </button>
+
+        <button
+          onClick={() => {
+            useWorkbenchStore.getState().setIsPlaying(false);
+            onOpenBatchImport();
+          }}
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-surface-800 hover:bg-surface-700 text-slate-200 border border-surface-700 transition"
+        >
+          批量导入素材
         </button>
 
         <button
