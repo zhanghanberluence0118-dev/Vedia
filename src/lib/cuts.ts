@@ -11,11 +11,23 @@ export function snapshot(content: CutContent, name: string): EpisodeCut {
   };
 }
 
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a == null || b == null || typeof a !== typeof b) return false;
+  if (typeof a !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, i) => sameValue(item, b[i]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  return keys.every((key) => sameValue(left[key], right[key]));
+}
+
 export function sameCut(a: CutContent, b: CutContent) {
-  return (
-    JSON.stringify(a.scenes) === JSON.stringify(b.scenes) &&
-    JSON.stringify(a.bgm_clips) === JSON.stringify(b.bgm_clips)
-  );
+  return sameValue(a.scenes, b.scenes) && sameValue(a.bgm_clips, b.bgm_clips);
 }
 
 export function shotLength(shot: Shot, picture?: Take | null, voice?: Take | null) {
@@ -72,7 +84,7 @@ export function compareCuts(a: Index, b: Index): Change[] {
   const next = new Map(b.shots.map((row) => [row.shot.id, row]));
   const order = a.shots.filter((row) => next.has(row.shot.id)).map((row) => row.shot.id);
   let position = 0;
-  const different = (x: unknown, y: unknown) => JSON.stringify(x) !== JSON.stringify(y);
+  const different = (x: unknown, y: unknown) => !sameValue(x, y);
   const title = (row: Entry) => row.scene.number + " · " + row.shot.title;
   for (const to of b.shots) {
     const y = to.shot;

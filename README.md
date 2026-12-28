@@ -86,8 +86,14 @@ npm test
 
 `npm run desktop` 启动桌面开发版，使用 PATH 中的媒体工具。`npm run dev` 只启动 1420 端口的前端，文件选择、分镜解析、工程读写和导出需要桌面进程。
 
+仓库还包含损坏/空文件、超长与中文路径、无音轨视频、方案恢复与草稿回滚，以及 100–120 镜长剧集的加载/组装/保存基准。这些用例随 `cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features` 和 `npm test` 一起运行。
+
 ## macOS 打包
 
 GitHub Actions 的 **Build Vedia macOS App (.dmg)** 工作流用固定的 FFmpeg 7.1.6 源码构建独立的 ffmpeg 和 ffprobe，禁用网络、GPL 和 nonfree 选项。构建流程会检查 VideoToolbox 编码、运行 Rust 测试并验证应用包中的两个工具。成功后可在对应运行的 Artifacts 下载 `Vedia-macOS-DMG`，其中包含安装包、FFmpeg 对应源码、构建脚本和 LGPL 许可文件。只生成运行器原生架构的包，工作流未配置 Apple 开发者签名与公证。
 
 工作流为 npm、Rust 和已编译的 FFmpeg 工具启用了缓存，并把作业超时设为 90 分钟，以便源码构建、测试和打包能在同一次运行里完成。若任务在约 15 分钟后被取消、且没有任何步骤开始执行，通常是 GitHub 托管的 macOS 运行器尚未分配成功，需要重新运行该作业。
+
+## Windows 打包
+
+GitHub Actions 的 **Build Vedia Windows App** 工作流在 `windows-latest` 上用同一份 FFmpeg 7.1.6 源码构建 LGPL 的 ffmpeg 和 ffprobe，禁用网络、GPL 和 nonfree 选项，并启用 Media Foundation 的 `h264_mf` 编码器。流程会缓存 npm 与 Cargo，运行前端构建和核心 Rust 测试，再生成 NSIS 与 MSI 安装包。成功后可在对应运行的 Artifacts 下载 `Vedia-Windows-Installer`，其中包含安装包、FFmpeg 对应源码、构建脚本和 LGPL 许可文件。工作流未配置 Windows 代码签名。

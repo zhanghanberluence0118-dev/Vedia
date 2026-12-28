@@ -22,6 +22,35 @@ pub fn protect_sources(project: &Project, path: &Path) -> Result<(), VediaError>
     Ok(())
 }
 
+/// Replace `dest` with `tmp`. Unix rename already overwrites; Windows does not.
+pub fn replace_destination(tmp: &Path, dest: &Path) -> Result<(), VediaError> {
+    match fs::rename(tmp, dest) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            if !dest.exists() {
+                let _ = fs::remove_file(tmp);
+                return Err(VediaError::io("保存文件", first));
+            }
+            let backup = dest.with_file_name(format!(".vedia-bak-{}", new_id()));
+            fs::rename(dest, &backup).map_err(|e| {
+                let _ = fs::remove_file(tmp);
+                VediaError::io("替换已有文件", e)
+            })?;
+            match fs::rename(tmp, dest) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&backup);
+                    Ok(())
+                }
+                Err(err) => {
+                    let _ = fs::rename(&backup, dest);
+                    let _ = fs::remove_file(tmp);
+                    Err(VediaError::io("保存文件", err))
+                }
+            }
+        }
+    }
+}
+
 pub fn write_document(path: &Path, data: &[u8]) -> Result<(), VediaError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| VediaError::io("创建目录", e))?;
@@ -30,11 +59,11 @@ pub fn write_document(path: &Path, data: &[u8]) -> Result<(), VediaError> {
     let mut file = fs::File::create_new(&tmp).map_err(|e| VediaError::io("创建临时文件", e))?;
     let result = file.write_all(data).and_then(|_| file.sync_all());
     drop(file);
-    if let Err(err) = result.and_then(|_| fs::rename(&tmp, path)) {
+    if let Err(err) = result {
         let _ = fs::remove_file(&tmp);
         return Err(VediaError::io("保存文件", err));
     }
-    Ok(())
+    replace_destination(&tmp, path)
 }
 
 fn subtitles(shots: &[AssembledShot]) -> String {

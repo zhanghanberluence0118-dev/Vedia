@@ -10,4 +10,4 @@ start = next((i for i, line in enumerate(lines) if re.search(
 )), max(0, len(lines) - 12))
 summary = "\n".join(lines[start:start + 16])[:2500]
 escaped = summary.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-print(f"::error title=Vedia macOS build::{escaped}")
+print(f"::error title=Vedia desktop build::{escaped}")
