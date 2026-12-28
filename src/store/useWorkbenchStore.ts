@@ -1,4 +1,6 @@
 import { snapshot, sameCut, shotLength } from "../lib/cuts";
+import { classifyMediaRole } from "../lib/pairing";
+import { relinkAssetInProject, replaceTakeAsset, sanitizeProjectForSave } from "../lib/relink";
 import { create } from "zustand";
 import { uid } from "../lib/time";
 import type {
@@ -213,7 +215,15 @@ interface WorkbenchState {
   ) => void;
   deleteTake: (shotId: string, slot: "picture" | "voice", takeId: string) => void;
 
-  relinkAsset: (id: string, replacement: Asset) => void;
+  relinkAsset: (id: string, replacement: Asset) => string[];
+  importAssets: (assets: Asset[]) => void;
+  insertAssetToTimeline: (assetId: string) => void;
+  replaceSelectedShotAsset: (assetId: string) => string[];
+  applyPairedShots: (
+    rows: { pictureId?: string | null; voiceId?: string | null; title?: string }[],
+  ) => void;
+  missingAssetIds: string[];
+  setMissingAssetIds: (ids: string[]) => void;
   addBgmAssets: (assets: Asset[]) => void;
   updateBgm: (
     bgmId: string,
@@ -286,6 +296,8 @@ function restoreSelection(project: Project, selected: string | null) {
   };
 }
 
+export { sanitizeProjectForSave };
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   project: initialProject,
   editGroup: null,
@@ -301,6 +313,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   busyLabel: null,
   undoStack: [],
   redoStack: [],
+  missingAssetIds: [],
 
   setToolchain: (toolchain) => set({ toolchain }),
   showToast: (type, text) => set({ toast: { type, text } }),
@@ -785,13 +798,226 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }),
     ),
 
-  relinkAsset: (id, replacement) =>
+  setMissingAssetIds: (missingAssetIds) => set({ missingAssetIds }),
+
+  importAssets: (assets) =>
     set((state) =>
       mutateProject(state, (p) => {
-        const index = p.assets.findIndex((a) => a.id === id);
-        if (index >= 0) p.assets[index] = { ...replacement, id };
+        for (const asset of assets) {
+          const existing = p.assets.find(
+            (item) => item.source_path === asset.source_path || item.id === asset.id,
+          );
+          if (!existing) p.assets.push(asset);
+        }
       }),
     ),
+
+  insertAssetToTimeline: (assetId) =>
+    set((state) => {
+      const asset = state.project.assets.find((item) => item.id === assetId);
+      if (!asset) return state;
+      const role = classifyMediaRole(asset.file_name, asset.kind);
+      if (role === "music") {
+        return mutateProject(state, (p) => {
+          const ep = getActiveEp(p);
+          if (!ep) return;
+          ep.bgm_clips.push({
+            id: uid(),
+            asset_id: asset.id,
+            label: asset.file_name,
+            timeline_start_us: 0,
+            trim_in_us: 0,
+            trim_out_us: asset.duration_us,
+            volume: 0.25,
+            muted: false,
+          });
+        });
+      }
+      if (asset.kind === "audio" && state.selectedShotId) {
+        const selected = state.selectedShotId;
+        return mutateProject(state, (p) => {
+          const shot = findShot(p, selected);
+          if (!shot) return;
+          if (!p.assets.some((item) => item.id === asset.id)) p.assets.push(asset);
+          const take: Take = {
+            id: uid(),
+            asset_id: asset.id,
+            label: `v${1 + shot.voice_takes.reduce((max, t) => Math.max(max, Number(t.label.slice(1)) || 0), 0)}`,
+            trim_in_us: 0,
+            trim_out_us: asset.duration_us,
+            volume: 1,
+            rating: "normal",
+            note: "",
+            created_at: new Date().toISOString(),
+          };
+          shot.voice_takes.push(take);
+          shot.active_voice_id = take.id;
+        });
+      }
+      const shotId = uid();
+      const next = mutateProject(state, (p) => {
+        const ep = getActiveEp(p);
+        if (!ep) return;
+        const selected = state.selectedShotId;
+        let scene = ep.scenes.find((item) => item.shots.some((shot) => shot.id === selected));
+        if (!scene) scene = ep.scenes[ep.scenes.length - 1];
+        if (!scene) return;
+        const index = selected ? scene.shots.findIndex((shot) => shot.id === selected) : -1;
+        const number = (index >= 0 ? index + 1 : scene.shots.length) + 1;
+        const take: Take = {
+          id: uid(),
+          asset_id: asset.id,
+          label: "v1",
+          trim_in_us: 0,
+          trim_out_us: asset.duration_us,
+          volume: 1,
+          rating: "normal",
+          note: "",
+          created_at: new Date().toISOString(),
+        };
+        const picture = asset.kind !== "audio";
+        scene.shots.splice(index >= 0 ? index + 1 : scene.shots.length, 0, {
+          id: shotId,
+          number,
+          title: `镜头 ${number}`,
+          picture_description: "",
+          dialogue_text: "",
+          picture_takes: picture ? [take] : [],
+          active_picture_id: picture ? take.id : null,
+          voice_takes: picture ? [] : [take],
+          active_voice_id: picture ? null : take.id,
+          subtitle_enabled: true,
+          fallback_duration_us: 3_000_000,
+        });
+        scene.shots.forEach((shot, i) => {
+          const next = i + 1;
+          if (shot.title === `镜头 ${shot.number}`) shot.title = `镜头 ${next}`;
+          shot.number = next;
+        });
+      });
+      return { ...next, ...restoreSelection(next.project!, shotId) };
+    }),
+
+  replaceSelectedShotAsset: (assetId) => {
+    const state = get();
+    const asset = state.project.assets.find((item) => item.id === assetId);
+    const shot = state.selectedShotId ? findShot(state.project, state.selectedShotId) : null;
+    if (!asset || !shot) return ["请先选择镜头和素材。"];
+    const messages: string[] = [];
+    set((current) =>
+      mutateProject(current, (p) => {
+        const target = findShot(p, shot.id);
+        if (!target) return;
+        if (asset.kind === "audio") {
+          const active = target.voice_takes.find((take) => take.id === target.active_voice_id);
+          if (active) {
+            const replaced = replaceTakeAsset(active, asset);
+            Object.assign(active, replaced.take);
+            if (replaced.clamped) messages.push("新配音较短，已夹紧原裁剪区间。");
+          } else {
+            const take: Take = {
+              id: uid(),
+              asset_id: asset.id,
+              label: "v1",
+              trim_in_us: 0,
+              trim_out_us: asset.duration_us,
+              volume: 1,
+              rating: "normal",
+              note: "",
+              created_at: new Date().toISOString(),
+            };
+            target.voice_takes.push(take);
+            target.active_voice_id = take.id;
+          }
+        } else {
+          const active = target.picture_takes.find((take) => take.id === target.active_picture_id);
+          if (active) {
+            const replaced = replaceTakeAsset(active, asset);
+            Object.assign(active, replaced.take);
+            if (replaced.clamped) messages.push("新画面较短，已夹紧原裁剪区间。");
+          } else {
+            const take: Take = {
+              id: uid(),
+              asset_id: asset.id,
+              label: "v1",
+              trim_in_us: 0,
+              trim_out_us: asset.duration_us,
+              volume: 1,
+              rating: "normal",
+              note: "",
+              created_at: new Date().toISOString(),
+            };
+            target.picture_takes.push(take);
+            target.active_picture_id = take.id;
+          }
+        }
+      }),
+    );
+    return messages;
+  },
+
+  applyPairedShots: (rows) =>
+    set((state) => {
+      const firstId = uid();
+      const next = mutateProject(state, (p) => {
+        const ep = getActiveEp(p);
+        if (!ep) return;
+        let scene = ep.scenes[ep.scenes.length - 1];
+        if (!scene) {
+          scene = { id: uid(), number: 1, title: "第 1 场", shots: [] };
+          ep.scenes.push(scene);
+        }
+        rows.forEach((row, index) => {
+          const picture = row.pictureId ? p.assets.find((asset) => asset.id === row.pictureId) : null;
+          const voice = row.voiceId ? p.assets.find((asset) => asset.id === row.voiceId) : null;
+          if (!picture && !voice) return;
+          const shotId = index === 0 ? firstId : uid();
+          const makeTake = (asset: Asset): Take => ({
+            id: uid(),
+            asset_id: asset.id,
+            label: "v1",
+            trim_in_us: 0,
+            trim_out_us: asset.duration_us,
+            volume: 1,
+            rating: "normal",
+            note: "",
+            created_at: new Date().toISOString(),
+          });
+          const pictureTake = picture ? makeTake(picture) : null;
+          const voiceTake = voice ? makeTake(voice) : null;
+          scene.shots.push({
+            id: shotId,
+            number: scene.shots.length + 1,
+            title: row.title?.trim() || `镜头 ${scene.shots.length + 1}`,
+            picture_description: "",
+            dialogue_text: "",
+            picture_takes: pictureTake ? [pictureTake] : [],
+            active_picture_id: pictureTake?.id ?? null,
+            voice_takes: voiceTake ? [voiceTake] : [],
+            active_voice_id: voiceTake?.id ?? null,
+            subtitle_enabled: true,
+            fallback_duration_us: 3_000_000,
+          });
+        });
+        scene.shots.forEach((shot, i) => {
+          shot.number = i + 1;
+        });
+      });
+      return { ...next, ...restoreSelection(next.project!, firstId) };
+    }),
+
+  relinkAsset: (id, replacement) => {
+    const state = get();
+    const { project, report } = relinkAssetInProject(state.project, id, replacement);
+    set((current) => {
+      const next = mutateProject(current, (p) => {
+        p.assets = project.assets;
+        p.episodes = project.episodes;
+      });
+      return next;
+    });
+    return report.messages;
+  },
 
   addBgmAssets: (assets) =>
     set((state) =>

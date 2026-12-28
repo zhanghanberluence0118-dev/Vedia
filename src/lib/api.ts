@@ -1,3 +1,5 @@
+import { pickBrowserMedia, probeBrowserFiles } from "./browserMedia";
+import { sanitizeProjectForSave } from "./relink";
 import { uid } from "./time";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -10,6 +12,11 @@ import type {
   Scene,
   ToolchainStatus,
 } from "../types/vedia";
+
+export interface MediaCacheStats {
+  files: number;
+  bytes: number;
+}
 
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -70,7 +77,10 @@ export async function saveProjectDialog(
       filters: [{ name: "Vedia 工程", extensions: ["json", "vedia"] }],
     }));
   if (!path) return null;
-  const saved = await invoke<Project>("save_project", { path, project });
+  const saved = await invoke<Project>("save_project", {
+    path,
+    project: sanitizeProjectForSave(project),
+  });
   return { path, project: saved };
 }
 
@@ -88,6 +98,10 @@ export async function pickAndProbeMedia(
         ]
       : [{ name: "音频文件", extensions: ["mp3", "wav", "m4a", "aac", "flac", "ogg"] }];
 
+  if (!isTauriEnv()) {
+    const files = await pickBrowserMedia({ mode });
+    return probeBrowserFiles(multiple ? files : files.slice(0, 1));
+  }
   const selected = await open({
     title: mode === "video" ? "选择 AI 抽卡视频/图片（零拷贝直读）" : "选择配音或 BGM 音频",
     multiple,
@@ -99,11 +113,82 @@ export async function pickAndProbeMedia(
   return probePaths(paths);
 }
 
+const MIXED_FILTERS = [
+  {
+    name: "短剧素材",
+    extensions: [
+      "mp4",
+      "mov",
+      "mkv",
+      "webm",
+      "m4v",
+      "avi",
+      "png",
+      "jpg",
+      "jpeg",
+      "webp",
+      "mp3",
+      "wav",
+      "m4a",
+      "aac",
+      "flac",
+      "ogg",
+    ],
+  },
+];
+
+export async function pickAndProbeMixed(directory = false): Promise<Asset[]> {
+  if (!isTauriEnv()) {
+    const files = await pickBrowserMedia({ directory, mode: "mixed" });
+    return probeBrowserFiles(files);
+  }
+  if (directory) {
+    const selected = await open({
+      title: "选择素材文件夹",
+      directory: true,
+      multiple: false,
+    });
+    if (!selected || typeof selected !== "string") return [];
+    const paths = await invoke<string[]>("list_media_in_dir", { dir: selected });
+    if (!paths.length) return [];
+    return probePaths(paths);
+  }
+  const selected = await open({
+    title: "批量导入画面、配音或配乐",
+    multiple: true,
+    filters: MIXED_FILTERS,
+  });
+  if (!selected) return [];
+  const paths = Array.isArray(selected) ? selected : [selected];
+  if (!paths.length) return [];
+  return probePaths(paths);
+}
+
+export async function checkMissingAssets(project: Project): Promise<string[]> {
+  if (!isTauriEnv()) {
+    return project.assets
+      .filter((asset) => !asset.source_path || asset.source_path.startsWith("missing:"))
+      .map((asset) => asset.id);
+  }
+  return invoke<string[]>("missing_assets", { project });
+}
+
+export async function mediaCacheStats(): Promise<MediaCacheStats> {
+  if (!isTauriEnv()) return { files: 0, bytes: 0 };
+  return invoke<MediaCacheStats>("media_cache_stats");
+}
+
+export async function clearMediaCache(): Promise<MediaCacheStats> {
+  if (!isTauriEnv()) return { files: 0, bytes: 0 };
+  return invoke<MediaCacheStats>("clear_media_cache");
+}
+
 export function errorMessage(err: unknown): string {
   return err && typeof err === "object" && "message" in err ? String(err.message) : String(err);
 }
 
 export async function probePaths(paths: string[]): Promise<Asset[]> {
+  if (!isTauriEnv()) return [];
   return invoke<Asset[]>("probe_local_files", { paths });
 }
 

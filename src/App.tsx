@@ -3,23 +3,32 @@ import { useShotDrop } from "./lib/drop";
 import { frameUs } from "./lib/time";
 import { Loader2, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { BatchImportModal } from "./components/BatchImportModal";
 import { ImportScriptModal } from "./components/ImportScriptModal";
+import { MediaBin } from "./components/MediaBin";
 import { PreviewStage } from "./components/PreviewStage";
+import { RelinkDialog } from "./components/RelinkDialog";
 import { RoughTimeline } from "./components/RoughTimeline";
 import { ScriptSidebar } from "./components/ScriptSidebar";
 import { TopBar } from "./components/TopBar";
 import { VersionPool } from "./components/VersionPool";
-import { getToolchainStatus } from "./lib/api";
+import { checkMissingAssets, getToolchainStatus } from "./lib/api";
 import { assembleEpisode, useWorkbenchStore } from "./store/useWorkbenchStore";
 
 export default function App() {
   const review = useDirectorReview();
   const addReview = review.add;
   const [importOpen, setImportOpen] = useState(false);
+  const [binOpen, setBinOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [relinkOpen, setRelinkOpen] = useState(false);
+  const [relinkAssetId, setRelinkAssetId] = useState<string | null>(null);
 
   const toast = useWorkbenchStore((s) => s.toast);
   const busyLabel = useWorkbenchStore((s) => s.busyLabel);
-  useShotDrop(!importOpen && !busyLabel);
+  const project = useWorkbenchStore((s) => s.project);
+  const setMissingAssetIds = useWorkbenchStore((s) => s.setMissingAssetIds);
+  useShotDrop(!importOpen && !batchOpen && !relinkOpen && !busyLabel);
   const clearToast = useWorkbenchStore((s) => s.clearToast);
   const setToolchain = useWorkbenchStore((s) => s.setToolchain);
 
@@ -28,6 +37,20 @@ export default function App() {
       .then(setToolchain)
       .catch(() => {});
   }, [setToolchain]);
+
+  useEffect(() => {
+    let active = true;
+    checkMissingAssets(project)
+      .then((ids) => {
+        if (active) setMissingAssetIds(ids);
+      })
+      .catch(() => {
+        if (active) setMissingAssetIds([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [project, setMissingAssetIds]);
 
   // Auto-dismiss toast after 4.5s
   useEffect(() => {
@@ -39,7 +62,8 @@ export default function App() {
   // Global keyboard shortcuts (Space, ArrowLeft/Right, 1-9 take switch, Cmd+Z)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (importOpen || e.isComposing || document.querySelector("dialog[open]")) return;
+      if (importOpen || batchOpen || relinkOpen || e.isComposing || document.querySelector("dialog[open]"))
+        return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -149,7 +173,7 @@ export default function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [importOpen, addReview]);
+  }, [importOpen, batchOpen, relinkOpen, addReview]);
 
   return (
     <div
@@ -160,11 +184,23 @@ export default function App() {
       <TopBar
         inspect={(item) => review.jump(item, true)}
         onOpenImportModal={() => setImportOpen(true)}
+        binOpen={binOpen}
+        onToggleBin={() => setBinOpen((open) => !open)}
+        onOpenBatchImport={() => setBatchOpen(true)}
       />
 
       {/* Main 3-column director workbench + bottom rough timeline */}
       <div className="flex-1 flex min-h-0">
         <ScriptSidebar />
+        {binOpen && (
+          <MediaBin
+            onBatchImport={() => setBatchOpen(true)}
+            onRelink={(assetId) => {
+              setRelinkAssetId(assetId ?? null);
+              setRelinkOpen(true);
+            }}
+          />
+        )}
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
           <PreviewStage />
         </div>
@@ -174,6 +210,15 @@ export default function App() {
       <RoughTimeline review={review} />
       {review.editing && <ReviewEditor item={review.editing} review={review} />}
       <ImportScriptModal open={importOpen} onClose={() => setImportOpen(false)} />
+      <BatchImportModal open={batchOpen} onClose={() => setBatchOpen(false)} />
+      <RelinkDialog
+        open={relinkOpen}
+        assetId={relinkAssetId}
+        onClose={() => {
+          setRelinkOpen(false);
+          setRelinkAssetId(null);
+        }}
+      />
 
       {/* Busy overlay */}
       {busyLabel && (

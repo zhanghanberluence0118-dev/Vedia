@@ -56,9 +56,10 @@ export function ExportReview({
       const replacement = files[0];
       if (replacement.kind !== asset.kind) throw new Error("请选择与原素材相同类型的文件。");
       const end = requiredSourceLength(project, id);
-      if (replacement.duration_us < end)
-        throw new Error(`新素材太短，至少需要 ${(end / 1e6).toFixed(3)} 秒才能保留裁剪。`);
-      relinkAsset(id, replacement);
+      const messages = relinkAsset(id, replacement);
+      if (replacement.duration_us < end || messages.length) {
+        setError(messages[0] ?? "新素材较短，已保留原参数并夹紧裁剪区间。");
+      }
     } catch (err) {
       setError(errorMessage(err));
     } finally {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { FilePlus2, History, Save, Trash2, X } from "lucide-react";
+import { clearMediaCache, errorMessage, mediaCacheStats, type MediaCacheStats } from "../lib/api";
 import type { Draft } from "../lib/recovery";
 
 interface Props {
@@ -18,9 +19,12 @@ interface Props {
 export function ProjectMenu({drafts,last,failed,path,close,create,saveAs,restore,remove,deliver}:Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [deleting,setDeleting] = useState("");
+  const [cache,setCache] = useState<MediaCacheStats | null>(null);
+  const [cacheNote,setCacheNote] = useState("");
   useEffect(()=>{
     const el=dialog.current!;
     el.showModal();
+    mediaCacheStats().then(setCache).catch(()=>setCache({files:0,bytes:0}));
     return ()=>el.close();
   },[]);
   return <dialog ref={dialog} onCancel={close} aria-label="工程管理" className="bg-surface-900 text-slate-100 rounded-xl border border-surface-700 w-[510px] p-5 backdrop:bg-black/70 text-xs whitespace-normal">
@@ -39,6 +43,27 @@ export function ProjectMenu({drafts,last,failed,path,close,create,saveAs,restore
       <button className="p-3 rounded bg-surface-800 hover:bg-surface-700" onClick={()=>deliver("srt")}>导出字幕 SRT</button>
       <button className="p-3 rounded bg-surface-800 hover:bg-surface-700" onClick={()=>deliver("csv")}>导出分镜清单 CSV</button>
     </div>
+    <h3 className="font-semibold text-sm border-t pt-4">本地媒体缓存</h3>
+    <p className="text-slate-400 mt-2">缩略图和波形只保存在本机缓存目录，不会写入 .vedia.json。可随时清理后按需重新生成。</p>
+    <div className="flex items-center gap-3 my-3">
+      <span className="text-slate-300">
+        {cache ? `${cache.files} 个文件 · ${(cache.bytes / 1024).toFixed(1)} KB` : "正在统计缓存…"}
+      </span>
+      <button
+        className="p-2 rounded bg-surface-800 hover:bg-surface-700"
+        onClick={() => {
+          clearMediaCache()
+            .then((next) => {
+              setCache(next);
+              setCacheNote("已清理缩略图与探测缓存");
+            })
+            .catch((err) => setCacheNote(errorMessage(err)));
+        }}
+      >
+        清理缓存
+      </button>
+    </div>
+    {cacheNote && <p className="text-emerald-300 mb-3">{cacheNote}</p>}
     <h3 className="flex items-center gap-2 font-semibold text-sm border-t pt-4"><History size={15}/>本机恢复草稿</h3>
     <p className="text-slate-400 mt-2 mb-3 leading-relaxed">桌面版在停笔约 2 秒后记录未保存的修改，连续编辑时约每 10 秒记录一次。草稿只含工程数据和素材路径。恢复后需要另行保存。</p>
     {failed && <p className="text-amber-300">本机恢复存储异常，请手动保存工程。</p>}

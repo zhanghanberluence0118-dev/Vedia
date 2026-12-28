@@ -19,6 +19,8 @@ export interface Asset {
   height: number | null;
   has_audio: boolean;
   thumbnail_path: string | null;
+  /** Optional source frame rate such as `25/1`. Absent in older v2 projects. */
+  fps?: string | null;
 }
 
 export interface Take {

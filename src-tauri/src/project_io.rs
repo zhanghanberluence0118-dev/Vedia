@@ -227,6 +227,85 @@ mod tests {
     }
 
     #[test]
+    fn loads_legacy_v2_without_optional_asset_fields() {
+        let file = std::env::temp_dir().join(format!("vedia-legacy-{}.json", new_id()));
+        let json = r#"{
+          "schema_version": 2,
+          "id": "p1",
+          "name": "旧工程",
+          "created_at": "2024-01-01T00:00:00Z",
+          "updated_at": "2024-01-01T00:00:00Z",
+          "settings": {"width":1080,"height":1920,"aspect":"9:16","fps":"25/1","audio_sample_rate":48000},
+          "assets": [{
+            "id": "a1",
+            "source_path": "/tmp/S01_01.mp4",
+            "file_name": "S01_01.mp4",
+            "kind": "video",
+            "duration_us": 3000000,
+            "width": 1080,
+            "height": 1920,
+            "has_audio": true,
+            "thumbnail_path": "/tmp/cache/a1.jpg"
+          }],
+          "episodes": [{
+            "id": "e1",
+            "number": 1,
+            "title": "第 1 集",
+            "scenes": [{
+              "id": "s1",
+              "number": 1,
+              "title": "第 1 场",
+              "shots": [{
+                "id": "sh1",
+                "number": 1,
+                "title": "镜头 1",
+                "picture_description": "",
+                "dialogue_text": "旧字幕",
+                "picture_takes": [],
+                "active_picture_id": null,
+                "voice_takes": [],
+                "active_voice_id": null
+              }]
+            }],
+            "bgm_clips": []
+          }],
+          "active_episode_id": "e1"
+        }"#;
+        fs::write(&file, json).unwrap();
+        let project = load_project_file(&file).unwrap();
+        assert_eq!(project.schema_version, 2);
+        assert_eq!(project.assets[0].file_name, "S01_01.mp4");
+        assert!(project.assets[0].fps.is_none());
+        assert_eq!(project.episodes[0].scenes[0].shots[0].dialogue_text, "旧字幕");
+        fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn saved_project_does_not_embed_thumbnail_blobs() {
+        let file = std::env::temp_dir().join(format!("vedia-save-{}.json", new_id()));
+        let mut project = Project::new("缓存", "9:16", "25/1");
+        project.assets.push(crate::model::Asset {
+            id: "a1".into(),
+            source_path: "/tmp/clip.mp4".into(),
+            file_name: "clip.mp4".into(),
+            kind: crate::model::AssetKind::Video,
+            duration_us: 1_000_000,
+            width: Some(320),
+            height: Some(180),
+            has_audio: false,
+            thumbnail_path: Some("data:image/jpeg;base64,aaaa".into()),
+            fps: Some("25/1".into()),
+        });
+        crate::relink::sanitize_project_for_save(&mut project);
+        save_project_file(&file, &mut project).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("data:image"));
+        assert!(!text.contains("thumbnail_data"));
+        assert!(!text.contains("probe_cache"));
+        fs::remove_file(file).unwrap();
+    }
+
+    #[test]
     fn parse_markdown_storyboard() {
         let input = "\
 | 场次 | 镜头 | 画面描述 | 台词 |
