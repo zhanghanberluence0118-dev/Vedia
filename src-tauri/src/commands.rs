@@ -1,7 +1,10 @@
 use crate::error::VediaError;
 use crate::export_fcpxml::{export_fcpxml, FcpxmlExportResult};
 use crate::export_jianying::{export_jianying_draft, JianyingExportResult};
-use crate::media::{detect_toolchain, probe_assets, render_mp4, Mp4ExportResult, ToolchainStatus};
+use crate::media::{
+    cache_loudness, clear_media_cache, detect_toolchain, measure_integrated_lufs, probe_assets,
+    render_mp4, Mp4ExportResult, ToolchainStatus,
+};
 use crate::model::{Asset, Project, Scene};
 use crate::preview::{
     clear_preview_cache, inspect_preview, prepare_preview_proxy, preview_cache_status,
@@ -153,6 +156,13 @@ fn preview_dir(app: &AppHandle) -> PathBuf {
         .join("preview")
 }
 
+fn media_cache_dir(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_cache_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("vedia-cache"))
+        .join("thumbs")
+}
+
 #[tauri::command]
 pub fn inspect_preview_cmd(path: String) -> Result<PreviewInspect, VediaError> {
     inspect_preview(&PathBuf::from(path))
@@ -184,4 +194,25 @@ pub fn import_srt_cmd(mut project: Project, path: String) -> Result<Project, Ved
     let text = std::fs::read_to_string(&path).map_err(|e| VediaError::io("读取字幕文件", e))?;
     crate::subtitles::apply_srt_to_project(&mut project, &text)?;
     Ok(project)
+}
+
+#[tauri::command]
+pub async fn measure_loudness_cmd(
+    app: AppHandle,
+    path: String,
+    asset_id: String,
+) -> Result<f32, VediaError> {
+    let cache_dir = media_cache_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let lufs = measure_integrated_lufs(&PathBuf::from(&path))?;
+        let _ = cache_loudness(&cache_dir, &asset_id, lufs);
+        Ok(lufs)
+    })
+    .await
+    .map_err(|e| VediaError::new("loudness_failed", e.to_string()))?
+}
+
+#[tauri::command]
+pub fn clear_media_cache_cmd(app: AppHandle) -> Result<u64, VediaError> {
+    clear_media_cache(&media_cache_dir(&app))
 }

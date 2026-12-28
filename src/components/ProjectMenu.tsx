@@ -21,9 +21,10 @@ interface Props {
   remove:(id:string)=>void;
   recent?:RecentProject[];
   openRecent?:(path:string)=>void;
+  clearMedia?:()=>void;
 }
 
-export function ProjectMenu({drafts,last,failed,path,close,create,saveAs,restore,remove,deliver,cacheLabel,clearCache,recent,openRecent}:Props) {
+export function ProjectMenu({drafts,last,failed,path,close,create,saveAs,restore,remove,deliver,cacheLabel,clearCache,recent,openRecent,clearMedia}:Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [deleting,setDeleting] = useState("");
@@ -115,6 +116,13 @@ export function ProjectMenu({drafts,last,failed,path,close,create,saveAs,restore
           <button className="p-2 rounded bg-surface-800 hover:bg-surface-700" onClick={clearCache}>清空预览缓存</button>
         </div>
       </>
+    )}
+    {clearMedia && (
+      <div className="border-t pt-4 mb-4">
+        <h3 className="text-sm font-semibold">本机缓存</h3>
+        <p className="text-slate-400 mt-2">缩略图、波形峰值和响度测量只保存在本机缓存，可随时清理，不会改动工程文件或原素材。</p>
+        <button className="mt-3 p-3 rounded bg-surface-800 hover:bg-surface-700" onClick={clearMedia}>清理波形与响度缓存</button>
+      </div>
     )}
     <h3 className="flex items-center gap-2 font-semibold text-sm border-t pt-4"><History size={15}/>本机恢复草稿</h3>
     <p className="text-slate-400 mt-2 mb-3 leading-relaxed">桌面版在停笔约 2 秒后记录未保存的修改，连续编辑时约每 10 秒记录一次。草稿只含工程数据和素材路径。恢复后需要另行保存。</p>

@@ -180,6 +180,7 @@ fn project_round_trip_keeps_v2_schema_unicode_paths_and_cuts() {
         height: Some(1920),
         has_audio: false,
         thumbnail_path: None,
+        peaks_path: None,
     });
     let episode = &mut project.episodes[0];
     episode.scenes[0].shots[0].dialogue_text = "第一稿".into();
@@ -189,6 +190,7 @@ fn project_round_trip_keeps_v2_schema_unicode_paths_and_cuts() {
         created_at: now_iso(),
         scenes: episode.scenes.clone(),
         bgm_clips: Vec::new(),
+        audio_mix: Default::default(),
     });
     episode.scenes[0].shots[0].dialogue_text = "第二稿".into();
     save_project_file(&file, &mut project).unwrap();
@@ -253,6 +255,7 @@ fn restoring_a_cut_does_not_mutate_saved_alternates() {
         created_at: now_iso(),
         scenes: cut_scenes,
         bgm_clips: Vec::new(),
+        audio_mix: Default::default(),
     });
     episode.scenes[0].shots.push(Shot::new(2, "加镜"));
     episode.scenes[0].shots[0].dialogue_text = "改词".into();

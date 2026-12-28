@@ -7,6 +7,7 @@ interface Props {
   clip: BgmClip | Take;
   startUs: number;
   path: string;
+  volume?: number;
 }
 
 // Re-seek precisely while paused. During playback only correct significant drift.
@@ -31,19 +32,20 @@ export function syncMedia(
   if (el.paused && !el.ended) void el.play().catch(() => {});
 }
 
-export function AudioClip({ clip, startUs, path }: Props) {
+export function AudioClip({ clip, startUs, path, volume }: Props) {
   const ref = useRef<HTMLAudioElement>(null);
   const time = useWorkbenchStore((s) => s.playheadUs) - startUs + clip.trim_in_us;
   const playing = useWorkbenchStore((s) => s.isPlaying);
   const rate = useWorkbenchStore((s) => s.shuttleRate);
   const active = time >= clip.trim_in_us && time < clip.trim_out_us;
+  const level = volume ?? clip.volume;
   const sync = () => {
     const el = ref.current;
     if (!el) return;
     if (!active) el.pause();
-    else syncMedia(el, time / 1e6, playing, clip.volume, rate);
+    else syncMedia(el, time / 1e6, playing, level, rate);
   };
-  useEffect(sync, [time, playing, clip, active, rate]);
+  useEffect(sync, [time, playing, clip, active, level, rate]);
   return (
     <audio ref={ref} src={toPlayableUrl(path) ?? undefined} preload="metadata" onLoadedMetadata={sync} />
   );

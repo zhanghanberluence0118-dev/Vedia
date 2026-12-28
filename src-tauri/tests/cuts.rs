@@ -47,6 +47,7 @@ fn cuts_round_trip_without_altering_the_live_timeline() {
             volume: 0.25,
             muted: true,
         }],
+        audio_mix: Default::default(),
     });
     let mut live = Shot::new(1, "新镜头");
     live.dialogue_text = "交付对白".into();

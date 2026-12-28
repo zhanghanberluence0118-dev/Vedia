@@ -12,6 +12,15 @@ import {
 } from "../lib/api";
 import { normalizeSubtitleStyle, subtitlePreviewStyle } from "../lib/subtitles";
 import { coveringShots, timelineDuration } from "../lib/transitions";
+import {
+  duckGainAt,
+  episodeMix,
+  loudnessGain,
+  previewClipVolume,
+  trackAudible,
+  voiceIntervals,
+} from "../lib/audioMix";
+import { measureAssetLoudness } from "../lib/loudness";
 import { formatTimecode } from "../lib/time";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { AssembledShot } from "../types/vedia";
@@ -35,6 +44,9 @@ export function PreviewStage() {
   const assembled = useMemo(() => assembleEpisode(project), [project]);
   const totalDurationUs = useMemo(() => timelineDuration(assembled), [assembled]);
   const covering = useMemo(() => coveringShots(assembled, playheadUs), [assembled, playheadUs]);
+  const mix = episodeMix(episode);
+  const intervals = useMemo(() => voiceIntervals(project, assembled), [project, assembled]);
+  const [loudness, setLoudness] = useState<Record<string, number>>({});
 
   // During a crossfade the later shot is the incoming picture.
   const currentShot = useMemo(() => {
@@ -136,6 +148,7 @@ export function PreviewStage() {
   const isImage = currentShot?.picture_asset?.kind === "image";
   const outgoingIsImage = outgoingShot?.picture_asset?.kind === "image";
 
+  const pictureAudible = trackAudible(mix, mix.picture);
   const syncShotVideo = (
     el: HTMLVideoElement | null,
     shot: AssembledShot | null | undefined,
@@ -143,7 +156,8 @@ export function PreviewStage() {
   ) => {
     if (!el || !shot?.picture_take || image) return;
     const offset = playheadUs - shot.timeline_start_us + shot.picture_take.trim_in_us;
-    syncMedia(el, offset / 1e6, isPlaying, shot.picture_take.volume, shuttleRate || 1);
+    const volume = pictureAudible ? shot.picture_take.volume : 0;
+    syncMedia(el, offset / 1e6, isPlaying, volume, shuttleRate || 1);
   };
   const syncVideo = () => {
     syncShotVideo(videoRef.current, currentShot, isImage);
@@ -158,6 +172,7 @@ export function PreviewStage() {
     outgoingIsImage,
     shuttleRate,
     previewPath,
+    pictureAudible,
   ]);
 
   const overlapUs =
@@ -183,7 +198,33 @@ export function PreviewStage() {
     return 0;
   })();
   const subtitleStyle = normalizeSubtitleStyle(project.settings.subtitle_style);
->>>>>>> origin/cursor/packaging-transitions-safe-frames-d53e
+
+  useEffect(() => {
+    if (!mix.voice_loudness_enabled) return;
+    let cancelled = false;
+    const jobs = assembled
+      .filter((shot) => shot.voice_asset && shot.voice_take)
+      .map(async (shot) => {
+        const asset = shot.voice_asset!;
+        const value = await measureAssetLoudness(asset.id, asset.source_path);
+        return value == null ? null : ([asset.id, value] as const);
+      });
+    void Promise.all(jobs).then((rows) => {
+      if (cancelled) return;
+      setLoudness((prev) => {
+        const next = { ...prev };
+        for (const row of rows) if (row) next[row[0]] = row[1];
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [assembled, mix.voice_loudness_enabled]);
+
+  const voiceAudible = trackAudible(mix, mix.voice);
+  const bgmAudible = trackAudible(mix, mix.bgm);
+  const bgmDuck = duckGainAt(mix, intervals, playheadUs);
 
   const stepShot = (dir: -1 | 1) => {
     if (!currentShot) return;
@@ -283,32 +324,41 @@ export function PreviewStage() {
             />
           )}
 
-          {covering.map(
-            (shot) =>
-              shot.voice_asset &&
-              shot.voice_take && (
-                <AudioClip
-                  key={shot.voice_take.id}
-                  clip={shot.voice_take}
-                  path={shot.voice_asset.source_path}
-                  startUs={shot.timeline_start_us}
-                />
-              ),
-          )}
-          {episode?.bgm_clips.map((clip) => {
-            const asset = project.assets.find((a) => a.id === clip.asset_id);
-            return (
-              asset &&
-              !clip.muted && (
-                <AudioClip
-                  key={clip.id}
-                  clip={clip}
-                  path={asset.source_path}
-                  startUs={clip.timeline_start_us}
-                />
-              )
-            );
-          })}
+          {voiceAudible &&
+            covering.map(
+              (shot) =>
+                shot.voice_asset &&
+                shot.voice_take && (
+                  <AudioClip
+                    key={shot.voice_take.id}
+                    clip={shot.voice_take}
+                    path={shot.voice_asset.source_path}
+                    startUs={shot.timeline_start_us}
+                    volume={previewClipVolume(
+                      shot.voice_take.volume,
+                      mix.voice_loudness_enabled && shot.voice_asset
+                        ? loudnessGain(loudness[shot.voice_asset.id], mix.voice_loudness_target_lufs)
+                        : 1,
+                    )}
+                  />
+                ),
+            )}
+          {bgmAudible &&
+            episode?.bgm_clips.map((clip) => {
+              const asset = project.assets.find((a) => a.id === clip.asset_id);
+              return (
+                asset &&
+                !clip.muted && (
+                  <AudioClip
+                    key={clip.id}
+                    clip={clip}
+                    path={asset.source_path}
+                    startUs={clip.timeline_start_us}
+                    volume={previewClipVolume(clip.volume, bgmDuck)}
+                  />
+                )
+              );
+            })}
 
           {currentShot && (
             <div className="absolute top-2.5 left-2.5 max-w-[90%] truncate px-2 py-0.5 rounded bg-black/65 backdrop-blur text-[11px] text-slate-200 border border-white/10">

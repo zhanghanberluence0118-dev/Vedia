@@ -27,6 +27,10 @@ pub fn export_fcpxml(
             "当前集没有镜头，无法导出 FCPXML。",
         ));
     }
+    let mix = project
+        .active_episode()
+        .map(|ep| ep.audio_mix.clone())
+        .unwrap_or_default();
 
     let (fps_n, fps_d) = parse_fps(&project.settings.fps);
     let fps = project.settings.fps.as_str();
@@ -76,7 +80,7 @@ pub fn export_fcpxml(
     }
     if let Some(ep) = project.active_episode() {
         for bgm in &ep.bgm_clips {
-            if !bgm.muted {
+            if !bgm.muted && mix.track_audible(&mix.bgm) {
                 register_asset(&bgm.asset_id);
             }
         }
@@ -99,7 +103,10 @@ pub fn export_fcpxml(
         if let Some(ep) = project.active_episode() {
             for (index, bgm) in ep.bgm_clips.iter().enumerate() {
                 let local = bgm.timeline_start_us - shot.timeline_start_us;
-                if bgm.muted || !(0..shot.duration_us).contains(&local) {
+                if bgm.muted
+                    || !mix.track_audible(&mix.bgm)
+                    || !(0..shot.duration_us).contains(&local)
+                {
                     continue;
                 }
                 let bgm_frames = (frame_at(bgm.trim_out_us, fps) - frame_at(bgm.trim_in_us, fps))
@@ -120,22 +127,24 @@ pub fn export_fcpxml(
                 }
             }
         }
-        if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
-            if let Some(vref) = asset_ref_map.get(&vasset.id) {
-                let vdur_us = (vtake.trim_out_us - vtake.trim_in_us)
-                    .max(100_000)
-                    .min(shot.duration_us);
-                let vframes = (frame_at(vtake.trim_in_us + vdur_us, fps)
-                    - frame_at(vtake.trim_in_us, fps))
-                .max(1);
-                let db = linear_to_db(vtake.volume);
-                attached.push_str(&format!(
+        if mix.track_audible(&mix.voice) {
+            if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
+                if let Some(vref) = asset_ref_map.get(&vasset.id) {
+                    let vdur_us = (vtake.trim_out_us - vtake.trim_in_us)
+                        .max(100_000)
+                        .min(shot.duration_us);
+                    let vframes = (frame_at(vtake.trim_in_us + vdur_us, fps)
+                        - frame_at(vtake.trim_in_us, fps))
+                    .max(1);
+                    let db = linear_to_db(vtake.volume);
+                    attached.push_str(&format!(
                     "          <asset-clip ref=\"{vref}\" lane=\"-1\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\">\n            <adjust-volume amount=\"{db:.2}dB\"/>\n          </asset-clip>\n",
                     xml_escape(&vasset.file_name),
                     parent_offset,
                     frames_to_fcpxml(frame_at(vtake.trim_in_us, fps), fps),
                     frames_to_fcpxml(vframes, fps),
                 ));
+                }
             }
         }
         if shot.subtitle_enabled && !shot.dialogue_text.trim().is_empty() {
@@ -148,7 +157,11 @@ pub fn export_fcpxml(
 
         if let (Some(take), Some(asset)) = (&shot.picture_take, &shot.picture_asset) {
             if let Some(pref) = asset_ref_map.get(&asset.id) {
-                let db = linear_to_db(take.volume);
+                let db = if mix.track_audible(&mix.picture) {
+                    linear_to_db(take.volume)
+                } else {
+                    -96.0
+                };
                 spine_xml.push_str(&format!(
                     "        <asset-clip ref=\"{pref}\" name=\"{}\" offset=\"{offset}\" start=\"{}\" duration=\"{dur}\">\n          <adjust-volume amount=\"{db:.2}dB\"/>\n{attached}        </asset-clip>\n",
                     xml_escape(&shot.title),
@@ -265,6 +278,7 @@ mod tests {
             height: Some(1080),
             has_audio: true,
             thumbnail_path: None,
+            peaks_path: None,
         });
         let shot = &mut proj.episodes[0].scenes[0].shots[0];
         shot.picture_takes.push(Take {

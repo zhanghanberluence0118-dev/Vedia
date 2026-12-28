@@ -1,4 +1,5 @@
 import { locateMark, type ReviewItem } from "./director";
+import { episodeMix, trackAudible } from "./audioMix";
 import { assembleEpisode } from "../store/useWorkbenchStore";
 import type { Project } from "../types/vedia";
 
@@ -64,8 +65,9 @@ export function reviewEpisode(project: Project, missing: Set<string>): Issue[] {
   const end = shots.length
     ? shots[shots.length - 1].timeline_start_us + shots[shots.length - 1].duration_us
     : 0;
+  const mix = episodeMix(ep);
   for (const b of ep?.bgm_clips ?? []) {
-    if (b.muted) continue;
+    if (b.muted || !trackAudible(mix, mix.bgm)) continue;
     if (b.timeline_start_us >= end)
       issues.push({ label: "配乐", detail: b.label + " 起点已超出片尾，无法听到" });
     if (!assets.has(b.asset_id) || missing.has(b.asset_id))

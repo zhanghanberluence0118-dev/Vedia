@@ -42,6 +42,7 @@ fn asset(id: &str, path: &str, kind: AssetKind, duration: i64, w: u32, h: u32, a
         height: Some(h),
         has_audio: audio,
         thumbnail_path: None,
+        peaks_path: None,
     }
 }
 

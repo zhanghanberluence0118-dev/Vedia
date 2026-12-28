@@ -27,6 +27,7 @@ import {
   saveProjectDialog,
   previewCacheStatus,
   clearPreviewCache,
+  clearMediaCache,
 } from "../lib/api";
 import { ProjectMenu } from "./ProjectMenu";
 import { useRecovery, type Draft } from "../lib/recovery";
@@ -325,6 +326,16 @@ export function TopBar({ onOpenImportModal, inspect, onOpenAlign, onOpenScript, 
               setCacheLabel("预览缓存已清空");
               showToast("success", "已清空轻量预览缓存");
             });
+          }}
+          clearMedia={() => {
+            void clearMediaCache()
+              .then((bytes) =>
+                showToast(
+                  "success",
+                  bytes ? `已清理本机缓存 ${Math.max(1, Math.round(bytes / 1024))} KB` : "已清理本机缓存",
+                ),
+              )
+              .catch((err) => showToast("error", errorMessage(err)));
           }}
         />
       )}

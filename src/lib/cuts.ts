@@ -8,6 +8,7 @@ export function snapshot(content: CutContent, name: string): EpisodeCut {
     created_at: new Date().toISOString(),
     scenes: content.scenes,
     bgm_clips: content.bgm_clips,
+    audio_mix: content.audio_mix,
   };
 }
 
@@ -27,7 +28,11 @@ function sameValue(a: unknown, b: unknown): boolean {
 }
 
 export function sameCut(a: CutContent, b: CutContent) {
-  return sameValue(a.scenes, b.scenes) && sameValue(a.bgm_clips, b.bgm_clips);
+  return (
+    sameValue(a.scenes, b.scenes) &&
+    sameValue(a.bgm_clips, b.bgm_clips) &&
+    sameValue(a.audio_mix ?? null, b.audio_mix ?? null)
+  );
 }
 
 export function shotLength(shot: Shot, picture?: Take | null, voice?: Take | null) {
