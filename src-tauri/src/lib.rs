@@ -1,6 +1,7 @@
 #[cfg(feature = "desktop")]
 pub mod commands;
 pub mod documents;
+pub mod edit;
 pub mod error;
 pub mod export_fcpxml;
 pub mod export_jianying;

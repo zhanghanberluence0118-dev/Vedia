@@ -1,4 +1,11 @@
-import { snapshot, sameCut, shotLength } from "../lib/cuts";
+import { clampSpeed, snapshot, sameCut, shotLength } from "../lib/cuts";
+import {
+  applyShotSpeed,
+  moveSelectedShots,
+  normalizeProject,
+  rippleDeleteShots,
+  splitShotAt,
+} from "../lib/edit";
 import { create } from "zustand";
 import { uid } from "../lib/time";
 import type {
@@ -59,6 +66,7 @@ function createInitialProject(): Project {
                 active_voice_id: null,
                 subtitle_enabled: true,
                 fallback_duration_us: 3_000_000,
+                speed: 1,
               },
               {
                 id: shot2Id,
@@ -72,6 +80,7 @@ function createInitialProject(): Project {
                 active_voice_id: null,
                 subtitle_enabled: true,
                 fallback_duration_us: 3_000_000,
+                speed: 1,
               },
               {
                 id: shot3Id,
@@ -85,6 +94,7 @@ function createInitialProject(): Project {
                 active_voice_id: null,
                 subtitle_enabled: true,
                 fallback_duration_us: 3_000_000,
+                speed: 1,
               },
             ],
           },
@@ -131,6 +141,7 @@ export function assembleEpisode(project: Project): AssembledShot[] {
         subtitle_enabled: shot.subtitle_enabled,
         timeline_start_us: cursor,
         duration_us,
+        speed: clampSpeed(shot.speed),
         picture_take: picTake,
         picture_asset: picAsset,
         voice_take: voiceTake,
@@ -146,6 +157,7 @@ interface WorkbenchState {
   project: Project;
   projectPath: string | null;
   selectedShotId: string | null;
+  selectedShotIds: string[];
   playheadUs: number;
   isPlaying: boolean;
   /** Killer feature: when switching takes, auto-play prev 1s -> current -> next 1s */
@@ -158,6 +170,8 @@ interface WorkbenchState {
   finishEditing: () => void;
   undoStack: Project[];
   redoStack: Project[];
+  undoLabels: string[];
+  redoLabels: string[];
 
   setToolchain: (status: ToolchainStatus) => void;
   showToast: (type: "info" | "success" | "error", text: string) => void;
@@ -167,7 +181,11 @@ interface WorkbenchState {
   setIsPlaying: (playing: boolean) => void;
   toggleContextLoop: () => void;
   loopReview: (id: string, time: number) => void;
-  selectShot: (shotId: string, jumpPlayhead?: boolean) => void;
+  selectShot: (
+    shotId: string,
+    jumpPlayhead?: boolean,
+    modifiers?: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean },
+  ) => void;
 
   loadProject: (project: Project, path: string | null) => void;
   setProjectPath: (path: string | null) => void;
@@ -187,7 +205,11 @@ interface WorkbenchState {
   addScene: () => void;
   addShot: (sceneId: string) => void;
   deleteShot: (shotId: string) => void;
+  rippleDelete: (shotIds?: string[]) => void;
+  splitAtPlayhead: () => void;
+  setShotSpeed: (shotIds: string[], speed: number) => void;
   moveShot: (shotId: string, direction: -1 | 1) => void;
+  moveSelected: (direction: -1 | 1) => void;
   putReview: (shotId: string, mark: ReviewMark) => void;
   deleteReview: (shotId: string, id: string) => void;
   updateShotText: (
@@ -231,6 +253,7 @@ function mutateProject(
   state: WorkbenchState,
   mutator: (draft: Project) => void,
   editKey?: string,
+  label = "编辑",
 ): Partial<WorkbenchState> {
   // Saved cuts are immutable. Avoid multiplying their memory cost by 40 undo steps.
   const clone: Project = structuredClone({
@@ -247,13 +270,16 @@ function mutateProject(
   const continued =
     editKey && state.editGroup?.key === editKey && time - state.editGroup.time < 1500;
   const undoStack = continued ? state.undoStack : [...state.undoStack.slice(-39), state.project];
+  const undoLabels = continued ? state.undoLabels : [...state.undoLabels.slice(-39), label];
   return {
     project: clone,
     ...(state.loopRange?.reviewId ? { isPlaying: false } : {}),
     editGroup: editKey ? { key: editKey, time } : null,
     loopRange: null,
     undoStack,
+    undoLabels,
     redoStack: [],
+    redoLabels: [],
   };
 }
 
@@ -273,16 +299,38 @@ function getActiveEp(project: Project): Episode | null {
   );
 }
 
-function restoreSelection(project: Project, selected: string | null) {
+function restoreSelection(project: Project, selected: string | null, selectedIds?: string[]) {
   const shots = assembleEpisode(project);
   const shot = shots.find((s) => s.shot_id === selected) ?? shots[0];
+  const remaining = new Set(shots.map((s) => s.shot_id));
+  const ids = (selectedIds ?? (shot ? [shot.shot_id] : [])).filter((id) => remaining.has(id));
   return {
     project,
     editGroup: null,
     selectedShotId: shot?.shot_id ?? null,
+    selectedShotIds: ids.length ? ids : shot ? [shot.shot_id] : [],
     playheadUs: shot?.timeline_start_us ?? 0,
     isPlaying: false,
     loopRange: null,
+  };
+}
+
+function selectionAfterDelete(project: Project, previous: AssembledShot[], removed: Set<string>) {
+  const remaining = assembleEpisode(project);
+  if (!remaining.length) {
+    return { selectedShotId: null, selectedShotIds: [] as string[], playheadUs: 0 };
+  }
+  const firstRemoved = previous.findIndex((shot) => removed.has(shot.shot_id));
+  const fallback =
+    remaining[Math.min(Math.max(firstRemoved, 0), remaining.length - 1)] ?? remaining[0];
+  const playheadUs = Math.min(
+    fallback.timeline_start_us,
+    remaining.reduce((sum, shot) => sum + shot.duration_us, 0),
+  );
+  return {
+    selectedShotId: fallback.shot_id,
+    selectedShotIds: [fallback.shot_id],
+    playheadUs,
   };
 }
 
@@ -292,6 +340,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   finishEditing: () => set((s) => (s.editGroup ? { editGroup: null } : s)),
   projectPath: null,
   selectedShotId: initialShotId,
+  selectedShotIds: initialShotId ? [initialShotId] : [],
   playheadUs: 0,
   isPlaying: false,
   contextLoopEnabled: true,
@@ -301,6 +350,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   busyLabel: null,
   undoStack: [],
   redoStack: [],
+  undoLabels: [],
+  redoLabels: [],
 
   setToolchain: (toolchain) => set({ toolchain }),
   showToast: (type, text) => set({ toast: { type, text } }),
@@ -321,22 +372,45 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       loopRange: s.loopRange?.reviewId ? s.loopRange : null,
     })),
 
-  selectShot: (shotId, jumpPlayhead = true) => {
+  selectShot: (shotId, jumpPlayhead = true, modifiers) => {
     const assembled = assembleEpisode(get().project);
     const target = assembled.find((s) => s.shot_id === shotId);
-    set({
-      loopRange: null,
-      selectedShotId: shotId,
-      ...(jumpPlayhead && target ? { playheadUs: target.timeline_start_us } : {}),
+    const ids = assembled.map((s) => s.shot_id);
+    set((state) => {
+      let selectedShotIds = [shotId];
+      if (modifiers?.shiftKey && state.selectedShotId) {
+        const from = ids.indexOf(state.selectedShotId);
+        const to = ids.indexOf(shotId);
+        if (from >= 0 && to >= 0) {
+          const [start, end] = from < to ? [from, to] : [to, from];
+          selectedShotIds = ids.slice(start, end + 1);
+        }
+      } else if (modifiers?.metaKey || modifiers?.ctrlKey) {
+        const current = new Set(state.selectedShotIds);
+        if (current.has(shotId) && current.size > 1) current.delete(shotId);
+        else current.add(shotId);
+        selectedShotIds = ids.filter((id) => current.has(id));
+      }
+      return {
+        loopRange: null,
+        selectedShotId: shotId,
+        selectedShotIds,
+        ...(jumpPlayhead && target && !modifiers?.shiftKey && !modifiers?.metaKey && !modifiers?.ctrlKey
+          ? { playheadUs: target.timeline_start_us }
+          : {}),
+      };
     });
   },
 
   loadProject: (project, path) => {
+    const next = normalizeProject(project);
     set({
-      ...restoreSelection(project, null),
+      ...restoreSelection(next, null),
       projectPath: path,
       undoStack: [],
       redoStack: [],
+      undoLabels: [],
+      redoLabels: [],
     });
   },
 
@@ -364,6 +438,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           }
         },
         patch.name !== undefined ? "name" : undefined,
+        "修改工程",
       ),
     ),
 
@@ -371,10 +446,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set((state) => {
       if (state.undoStack.length === 0) return state;
       const previous = state.undoStack[state.undoStack.length - 1];
+      const label = state.undoLabels[state.undoLabels.length - 1] ?? "编辑";
       return {
-        ...restoreSelection(previous, state.selectedShotId),
+        ...restoreSelection(previous, state.selectedShotId, state.selectedShotIds),
         undoStack: state.undoStack.slice(0, -1),
+        undoLabels: state.undoLabels.slice(0, -1),
         redoStack: [...state.redoStack.slice(-39), state.project],
+        redoLabels: [...state.redoLabels.slice(-39), label],
       };
     }),
 
@@ -382,10 +460,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set((state) => {
       if (state.redoStack.length === 0) return state;
       const next = state.redoStack[state.redoStack.length - 1];
+      const label = state.redoLabels[state.redoLabels.length - 1] ?? "编辑";
       return {
-        ...restoreSelection(next, state.selectedShotId),
+        ...restoreSelection(next, state.selectedShotId, state.selectedShotIds),
         redoStack: state.redoStack.slice(0, -1),
+        redoLabels: state.redoLabels.slice(0, -1),
         undoStack: [...state.undoStack.slice(-39), state.project],
+        undoLabels: [...state.undoLabels.slice(-39), label],
       };
     }),
 
@@ -397,7 +478,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       mutateProject(s, (p) => {
         const ep = getActiveEp(p)!;
         ep.cuts = [cut, ...(ep.cuts ?? [])];
-      }),
+      }, undefined, "保存方案"),
     );
     return cut.id;
   },
@@ -407,7 +488,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       mutateProject(s, (p) => {
         const ep = getActiveEp(p)!;
         ep.cuts = ep.cuts?.map((c) => (c.id === id ? { ...c, name: name.trim() || c.name } : c));
-      }),
+      }, undefined, "重命名方案"),
     ),
 
   deleteCut: (id) =>
@@ -415,7 +496,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       mutateProject(s, (p) => {
         const ep = getActiveEp(p)!;
         ep.cuts = ep.cuts?.filter((c) => c.id !== id);
-      }),
+      }, undefined, "删除方案"),
     ),
 
   restoreCut: (id) =>
@@ -432,7 +513,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }
         ep.scenes = structuredClone(cut.scenes);
         ep.bgm_clips = structuredClone(cut.bgm_clips);
-      });
+      }, undefined, "恢复方案");
       return { ...next, ...restoreSelection(next.project!, state.selectedShotId) };
     }),
 
@@ -465,13 +546,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   active_voice_id: null,
                   subtitle_enabled: true,
                   fallback_duration_us: 3_000_000,
+                  speed: 1,
                 },
               ],
             },
           ],
         });
         p.active_episode_id = epId;
-      });
+      }, undefined, "新建一集");
       return { ...next, ...restoreSelection(next.project!, shotId) };
     }),
 
@@ -485,6 +567,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         editGroup: null,
         project: { ...state.project, active_episode_id: episodeId },
         selectedShotId: firstShot,
+        selectedShotIds: firstShot ? [firstShot] : [],
         playheadUs: 0,
         isPlaying: false,
         loopRange: null,
@@ -501,7 +584,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const active = getActiveEp(p)!;
         const target = active.id === id ? active : active.scenes.find((sc) => sc.id === id)!;
         target.title = name;
-      });
+      }, undefined, "重命名");
     }),
 
   duplicateShot: (id) =>
@@ -528,7 +611,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         sc.shots.forEach((shot, i) => {
           shot.number = i + 1;
         });
-      });
+      }, undefined, "复制镜头");
       return { ...next, ...restoreSelection(next.project!, copyId) };
     }),
 
@@ -556,10 +639,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               active_voice_id: null,
               subtitle_enabled: true,
               fallback_duration_us: 3_000_000,
+              speed: 1,
             },
           ],
         });
-      });
+      }, undefined, "新建场次");
       return { ...next, ...restoreSelection(next.project!, shotId) };
     }),
 
@@ -583,38 +667,152 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           active_voice_id: null,
           subtitle_enabled: true,
           fallback_duration_us: 3_000_000,
+          speed: 1,
         });
-      });
+      }, undefined, "新建镜头");
       return { ...next, ...restoreSelection(next.project!, shotId) };
     }),
 
-  deleteShot: (shotId) =>
+  deleteShot: (shotId) => get().rippleDelete([shotId]),
+
+  rippleDelete: (shotIds) =>
     set((state) => {
-      const next = mutateProject(state, (p) => {
-        const ep = getActiveEp(p);
-        if (!ep) return;
-        for (const sc of ep.scenes) {
-          sc.shots = sc.shots.filter((s) => s.id !== shotId);
-          sc.shots.forEach((s, i) => {
-            s.number = i + 1;
-          });
-        }
-      });
+      const ids = shotIds?.length
+        ? shotIds
+        : state.selectedShotIds.length
+          ? state.selectedShotIds
+          : state.selectedShotId
+            ? [state.selectedShotId]
+            : [];
+      if (!ids.length) {
+        get().showToast("info", "请先选择要删除的镜头");
+        return state;
+      }
+      const previous = assembleEpisode(state.project);
+      const next = mutateProject(
+        state,
+        (p) => {
+          rippleDeleteShots(p, ids);
+        },
+        undefined,
+        ids.length > 1 ? "批量删除" : "波纹删除",
+      );
       const proj = next.project ?? state.project;
-      const idx = assembleEpisode(state.project).findIndex((s) => s.shot_id === shotId);
-      const remaining = assembleEpisode(proj);
-      const fallback = remaining[Math.min(idx, remaining.length - 1)]?.shot_id ?? null;
+      const keep =
+        state.selectedShotId && !ids.includes(state.selectedShotId)
+          ? restoreSelection(proj, state.selectedShotId, state.selectedShotIds)
+          : { ...restoreSelection(proj, null), ...selectionAfterDelete(proj, previous, new Set(ids)) };
+      return { ...next, ...keep, isPlaying: false };
+    }),
+
+  splitAtPlayhead: () =>
+    set((state) => {
+      const shots = assembleEpisode(state.project);
+      const playhead = state.playheadUs;
+      const target = shots.find(
+        (shot) =>
+          playhead > shot.timeline_start_us && playhead < shot.timeline_start_us + shot.duration_us,
+      );
+      if (!target) {
+        get().showToast("info", "播放头不在镜头内部，无法切分");
+        return state;
+      }
+      const preview = structuredClone(state.project);
+      const check = splitShotAt(
+        preview,
+        target.shot_id,
+        playhead - target.timeline_start_us,
+        target.duration_us,
+      );
+      if ("error" in check) {
+        get().showToast("info", check.error);
+        return state;
+      }
+      let rightId = "";
+      const next = mutateProject(
+        state,
+        (p) => {
+          const result = splitShotAt(
+            p,
+            target.shot_id,
+            playhead - target.timeline_start_us,
+            target.duration_us,
+          );
+          if (!("error" in result)) rightId = result.rightId;
+        },
+        undefined,
+        "切分镜头",
+      );
       return {
         ...next,
-        ...restoreSelection(
-          proj,
-          state.selectedShotId === shotId ? fallback : state.selectedShotId,
-        ),
+        selectedShotId: rightId,
+        selectedShotIds: [rightId],
+        playheadUs: playhead,
+        isPlaying: false,
       };
+    }),
+
+  setShotSpeed: (shotIds, speed) =>
+    set((state) => {
+      const ids = shotIds.length
+        ? shotIds
+        : state.selectedShotIds.length
+          ? state.selectedShotIds
+          : state.selectedShotId
+            ? [state.selectedShotId]
+            : [];
+      if (!ids.length) return state;
+      const nextSpeed = clampSpeed(speed);
+      if (!Number.isFinite(speed) || speed < 0.5 || speed > 2) {
+        get().showToast("info", "变速范围是 0.5x–2.0x");
+      }
+      const unchanged = ids.every((id) => {
+        const shot = findShot(state.project, id);
+        return !shot || clampSpeed(shot.speed) === nextSpeed;
+      });
+      if (unchanged) return state;
+      const next = mutateProject(
+        state,
+        (p) => {
+          for (const id of ids) {
+            const shot = findShot(p, id);
+            if (shot) applyShotSpeed(shot, nextSpeed);
+          }
+        },
+        ids.join() + "speed",
+        ids.length > 1 ? "批量变速" : "调整变速",
+      );
+      const assembled = assembleEpisode(next.project ?? state.project);
+      const current =
+        assembled.find((shot) => shot.shot_id === state.selectedShotId) ?? assembled[0];
+      const playheadUs = current
+        ? Math.min(
+            current.timeline_start_us + current.duration_us - 1,
+            Math.max(current.timeline_start_us, state.playheadUs),
+          )
+        : 0;
+      return { ...next, playheadUs, isPlaying: false };
     }),
 
   moveShot: (shotId, direction) =>
     set((state) => {
+      const selected =
+        state.selectedShotIds.includes(shotId) && state.selectedShotIds.length > 1
+          ? state.selectedShotIds
+          : [shotId];
+      if (selected.length > 1) {
+        let moved = false;
+        const next = mutateProject(
+          state,
+          (p) => {
+            moved = moveSelectedShots(p, selected, direction);
+          },
+          undefined,
+          "批量重排",
+        );
+        if (!moved) return state;
+        return { ...next, ...restoreSelection(next.project!, shotId, selected) };
+      }
       const next = mutateProject(state, (p) => {
         const ep = getActiveEp(p);
         if (!ep) return;
@@ -630,9 +828,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           });
           return;
         }
-      });
+      }, undefined, "重排镜头");
       return { ...next, ...restoreSelection(next.project!, shotId) };
     }),
+
+  moveSelected: (direction) => {
+    const state = get();
+    const id = state.selectedShotId;
+    if (id) get().moveShot(id, direction);
+  },
 
   putReview: (shotId, mark) =>
     set((state) =>
@@ -643,7 +847,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const index = marks.findIndex((m) => m.id === mark.id);
         if (index < 0) marks.push(mark);
         else marks[index] = mark;
-      }),
+      }, undefined, "修改批注"),
     ),
 
   deleteReview: (shotId, id) =>
@@ -651,7 +855,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       mutateProject(state, (p) => {
         const shot = findShot(p, shotId);
         if (shot) shot.review_marks = shot.review_marks?.filter((m) => m.id !== id);
-      }),
+      }, undefined, "删除批注"),
     ),
 
   updateShotText: (shotId, patch) =>
@@ -668,6 +872,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           if (patch.subtitle_enabled !== undefined) shot.subtitle_enabled = patch.subtitle_enabled;
         },
         patch.subtitle_enabled === undefined ? shotId + Object.keys(patch).join() : undefined,
+        patch.dialogue_text !== undefined || patch.subtitle_enabled !== undefined
+          ? "修改字幕"
+          : "修改镜头",
       ),
     ),
 
@@ -677,7 +884,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const ep = getActiveEp(p);
         if (!ep) return;
         ep.scenes = scenes;
-      });
+      }, undefined, "导入分镜");
       const firstShot = scenes[0]?.shots[0]?.id ?? null;
       return { ...next, ...restoreSelection(next.project!, firstShot) };
     }),
@@ -710,7 +917,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             shot.active_voice_id = take.id;
           }
         }
-      }),
+      }, undefined, "导入素材"),
     ),
 
   activateTake: (shotId, slot, takeId) =>
@@ -729,7 +936,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             } else {
               shot.active_voice_id = takeId;
             }
-          });
+          }, undefined, "切换版本");
       const shots = assembleEpisode(next.project!);
       const index = shots.findIndex((s) => s.shot_id === shotId);
       const shot = shots[index];
@@ -763,6 +970,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         patch.volume !== undefined || patch.note !== undefined || patch.label !== undefined
           ? takeId + Object.keys(patch).join()
           : undefined,
+        patch.trim_in_us !== undefined || patch.trim_out_us !== undefined ? "裁剪镜头" : "调整版本",
       ),
     ),
 
@@ -782,7 +990,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             shot.active_voice_id = shot.voice_takes[0]?.id ?? null;
           }
         }
-      }),
+      }, undefined, "删除版本"),
     ),
 
   relinkAsset: (id, replacement) =>
@@ -790,7 +998,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       mutateProject(state, (p) => {
         const index = p.assets.findIndex((a) => a.id === id);
         if (index >= 0) p.assets[index] = { ...replacement, id };
-      }),
+      }, undefined, "重新指定素材"),
     ),
 
   addBgmAssets: (assets) =>
@@ -813,7 +1021,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             muted: false,
           });
         }
-      }),
+      }, undefined, "添加配乐"),
     ),
 
   updateBgm: (bgmId, patch) =>
@@ -827,6 +1035,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           Object.assign(bgm, patch);
         },
         patch.volume !== undefined ? bgmId + "volume" : undefined,
+        "调整配乐",
       ),
     ),
 
@@ -836,6 +1045,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const ep = getActiveEp(p);
         if (!ep) return;
         ep.bgm_clips = ep.bgm_clips.filter((b) => b.id !== bgmId);
-      }),
+      }, undefined, "删除配乐"),
     ),
 }));

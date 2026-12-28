@@ -118,16 +118,18 @@ pub fn export_fcpxml(
         }
         if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
             if let Some(vref) = asset_ref_map.get(&vasset.id) {
+                let source_limit = ((shot.duration_us as f64) * shot.speed).round() as i64;
                 let vdur = (vtake.trim_out_us - vtake.trim_in_us)
                     .max(100_000)
-                    .min(shot.duration_us);
+                    .min(source_limit);
+                let voice_timeline = ((vdur as f64) / shot.speed).round() as i64;
                 let db = linear_to_db(vtake.volume);
                 attached.push_str(&format!(
                     "          <asset-clip ref=\"{vref}\" lane=\"-1\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\">\n            <adjust-volume amount=\"{db:.2}dB\"/>\n          </asset-clip>\n",
                     xml_escape(&vasset.file_name),
                     parent_offset,
                     us_to_rational(vtake.trim_in_us),
-                    us_to_rational(vdur),
+                    us_to_rational(voice_timeline),
                 ));
             }
         }
@@ -142,8 +144,18 @@ pub fn export_fcpxml(
         if let (Some(take), Some(asset)) = (&shot.picture_take, &shot.picture_asset) {
             if let Some(pref) = asset_ref_map.get(&asset.id) {
                 let db = linear_to_db(take.volume);
+                let source_duration = (take.trim_out_us - take.trim_in_us).max(100_000);
+                let time_map = if (shot.speed - 1.0).abs() > 0.001 {
+                    format!(
+                        "          <timeMap>\n            <timept time=\"0s\" value=\"{}\" interp=\"linear\"/>\n            <timept time=\"{dur}\" value=\"{}\" interp=\"linear\"/>\n          </timeMap>\n",
+                        us_to_rational(take.trim_in_us),
+                        us_to_rational(take.trim_in_us + source_duration),
+                    )
+                } else {
+                    String::new()
+                };
                 spine_xml.push_str(&format!(
-                    "        <asset-clip ref=\"{pref}\" name=\"{}\" offset=\"{offset}\" start=\"{}\" duration=\"{dur}\">\n          <adjust-volume amount=\"{db:.2}dB\"/>\n{attached}        </asset-clip>\n",
+                    "        <asset-clip ref=\"{pref}\" name=\"{}\" offset=\"{offset}\" start=\"{}\" duration=\"{dur}\">\n          <adjust-volume amount=\"{db:.2}dB\"/>\n{time_map}{attached}        </asset-clip>\n",
                     xml_escape(&shot.title),
                     us_to_rational(take.trim_in_us),
                 ));

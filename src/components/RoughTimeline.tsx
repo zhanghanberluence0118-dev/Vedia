@@ -1,8 +1,17 @@
 import { MusicTiming } from "./MusicTiming";
 import type { ReviewControls } from "./DirectorReview";
-import { Flag, BookmarkPlus, Plus, Trash2, Volume2, VolumeX } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from "react";
+import {
+  Flag,
+  BookmarkPlus,
+  Plus,
+  Scissors,
+  Trash2,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type RefObject } from "react";
 import { pickAndProbeMedia, toPlayableUrl } from "../lib/api";
+import { clampSpeed, sourceOffsetUs } from "../lib/cuts";
 import { formatSec, frameUs } from "../lib/time";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Asset, AssembledShot } from "../types/vedia";
@@ -67,6 +76,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
   const pending = review.items.filter((item) => !item.mark.resolved);
   const project = useWorkbenchStore((s) => s.project);
   const selected = useWorkbenchStore((s) => s.selectedShotId);
+  const selectedIds = useWorkbenchStore((s) => s.selectedShotIds);
   const {
     selectShot,
     setPlayheadUs,
@@ -76,7 +86,14 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
     deleteBgm,
     addBgmAssets,
     showToast,
+    splitAtPlayhead,
+    rippleDelete,
+    setShotSpeed,
+    moveSelected,
   } = useWorkbenchStore.getState();
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const pick = (shotId: string, event?: MouseEvent, jump = true) =>
+    selectShot(shotId, jump, event);
   const ep = project.episodes.find((e) => e.id === project.active_episode_id);
   const shots = useMemo(() => assembleEpisode(project), [project]);
   const total = shots.reduce((t, s) => t + s.duration_us, 0);
@@ -131,7 +148,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
         onPointerMove={(e) => {
           if (!active) return;
           const delta = Math.round(((e.clientX - drag.origin) * 1e6) / zoom / frame);
-          const next = take[edge] + Math.round(delta * frame);
+          const next = take[edge] + sourceOffsetUs(Math.round(delta * frame), shot.speed);
           const value = left
             ? Math.max(0, Math.min(take.trim_out_us - 100000, next))
             : Math.min(asset.duration_us, Math.max(take.trim_in_us + 100000, next));
@@ -144,7 +161,13 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
             updateTake(shot.shot_id, "picture", take.id, { [edge]: drag.value });
             setPlayheadUs(
               shot.timeline_start_us +
-                (left ? 0 : Math.max(0, drag.value - take.trim_in_us - Math.round(frame))),
+                (left
+                  ? 0
+                  : Math.max(
+                      0,
+                      Math.round((drag.value - take.trim_in_us) / clampSpeed(shot.speed)) -
+                        Math.round(frame),
+                    )),
             );
           }
           setDrag(null);
@@ -174,7 +197,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
 
   return (
     <section className="shrink-0 bg-surface-900 border-t border-surface-700 select-none text-xs text-slate-400">
-      <div className="h-10 flex items-center gap-4 px-4 border-b border-surface-800">
+      <div className="min-h-10 flex flex-wrap items-center gap-2 px-4 py-1 border-b border-surface-800">
         <strong className="text-slate-200">粗剪时间线</strong>
         <span>
           {shots.length} 镜 · {formatSec(total)}
@@ -182,8 +205,62 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
         <span className="flex-1 truncate">
           {drag
             ? "源片位置 " + (drag.value / 1e6).toFixed(3) + " s"
-            : "空格 播放　← → 切镜　, . 逐帧　Q W 剪头尾　1–9 切版本"}
+            : "空格 播放　B 切分　Shift+Delete 波纹删除　Shift/⌘ 多选　, . 逐帧"}
         </span>
+        <div className="flex items-center gap-1">
+          <button
+            title="在播放头切分镜头 (B)"
+            className="flex items-center gap-1 px-2 py-1 rounded hover:bg-surface-800 text-slate-200"
+            onClick={() => splitAtPlayhead()}
+          >
+            <Scissors size={13} />
+            切分 B
+          </button>
+          <button
+            title="波纹删除选中镜头 (Shift+Delete)"
+            className="flex items-center gap-1 px-2 py-1 rounded hover:bg-surface-800 text-rose-200"
+            onClick={() => rippleDelete()}
+          >
+            <Trash2 size={13} />
+            波纹删除
+          </button>
+          <button
+            title="将选中镜头左移"
+            className="px-2 py-1 rounded hover:bg-surface-800"
+            onClick={() => moveSelected(-1)}
+          >
+            左移
+          </button>
+          <button
+            title="将选中镜头右移"
+            className="px-2 py-1 rounded hover:bg-surface-800"
+            onClick={() => moveSelected(1)}
+          >
+            右移
+          </button>
+          <label className="flex items-center gap-1 text-slate-300">
+            变速
+            <input
+              aria-label="镜头变速"
+              type="range"
+              min="0.5"
+              max="2"
+              step="0.1"
+              value={clampSpeed(shots.find((s) => s.shot_id === selected)?.speed)}
+              onChange={(e) => {
+                const state = useWorkbenchStore.getState();
+                setShotSpeed(
+                  state.selectedShotIds.length ? state.selectedShotIds : selectedIds,
+                  Number(e.target.value),
+                );
+              }}
+              className="w-20 accent-indigo-400"
+            />
+            <span className="font-mono w-8">
+              {clampSpeed(shots.find((s) => s.shot_id === selected)?.speed).toFixed(1)}x
+            </span>
+          </label>
+        </div>
         <div className="flex items-center gap-1">
           <button
             aria-pressed={review.open}
@@ -265,19 +342,21 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
             <div className="h-14 relative">
               {shots.map((s) => {
                 const diff =
-                  drag?.shot === s ? px(drag.value - drag.shot.picture_take![drag.edge]) : 0;
+                  drag?.shot === s
+                    ? px((drag.value - drag.shot.picture_take![drag.edge]) / clampSpeed(s.speed))
+                    : 0;
                 const shift = drag?.edge === "trim_in_us" ? diff : 0;
                 const thumb = toPlayableUrl(s.picture_asset?.thumbnail_path);
                 return (
                   <div
                     key={s.shot_id}
                     data-shot-drop={s.shot_id}
-                    className={`group absolute top-1 bottom-1 cursor-pointer rounded border overflow-hidden ${drag?.shot === s ? "z-20" : ""} ${selected === s.shot_id ? "border-indigo-400 bg-indigo-950" : "bg-surface-800 border-surface-700"}`}
+                    className={`group absolute top-1 bottom-1 cursor-pointer rounded border overflow-hidden ${drag?.shot === s ? "z-20" : ""} ${selectedSet.has(s.shot_id) ? "border-indigo-400 bg-indigo-950" : "bg-surface-800 border-surface-700"}`}
                     style={{
                       left: px(s.timeline_start_us) + shift,
                       width: Math.max(2, px(s.duration_us) + diff - 2 * shift - 1),
                     }}
-                    onClick={() => selectShot(s.shot_id)}
+                    onClick={(event) => pick(s.shot_id, event)}
                     title={s.title}
                   >
                     {thumb && (
@@ -292,6 +371,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
                     <div className="relative truncate px-3 pt-1 text-white">{s.title}</div>
                     <div className="relative truncate px-3 text-[10px]">
                       {s.picture_take?.label ?? "待选片"} · {formatSec(s.duration_us)}
+                      {s.speed !== 1 ? ` · ${s.speed.toFixed(1)}x` : ""}
                     </div>
                     {handle(s, "trim_in_us")}
                     {handle(s, "trim_out_us")}
@@ -303,15 +383,22 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
               {shots.map((s) => {
                 const t = s.voice_take;
                 if (!t) return null;
-                const dur = Math.min(s.duration_us, t.trim_out_us - t.trim_in_us);
+                const dur = Math.min(
+                  s.duration_us,
+                  Math.round((t.trim_out_us - t.trim_in_us) / clampSpeed(s.speed)),
+                );
                 return (
                   <button
                     key={s.shot_id}
-                    onClick={() => selectShot(s.shot_id)}
+                    onClick={(event) => pick(s.shot_id, event)}
                     style={{ left: px(s.timeline_start_us), width: Math.max(1, px(dur) - 1) }}
                     className="absolute top-1 bottom-1 rounded overflow-hidden bg-emerald-600/25 text-emerald-100"
                   >
-                    <Wave asset={s.voice_asset} start={t.trim_in_us} duration={dur} />
+                    <Wave
+                      asset={s.voice_asset}
+                      start={t.trim_in_us}
+                      duration={t.trim_out_us - t.trim_in_us}
+                    />
                     <span className="relative bg-emerald-950/75 px-1">
                       {Math.round(t.volume * 100)}%
                     </span>
@@ -400,7 +487,7 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
                   s.dialogue_text && (
                     <button
                       key={s.shot_id}
-                      onClick={() => selectShot(s.shot_id)}
+                      onClick={(event) => pick(s.shot_id, event)}
                       style={{
                         left: px(s.timeline_start_us),
                         width: Math.max(1, px(s.duration_us) - 1),

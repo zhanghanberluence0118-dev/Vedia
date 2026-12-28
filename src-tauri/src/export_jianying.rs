@@ -88,19 +88,20 @@ pub fn export_jianying_draft(
                 "has_audio": asset.has_audio,
             }));
 
+            let source_duration = (take.trim_out_us - take.trim_in_us).max(100_000);
             video_segments.push(json!({
                 "id": seg_id,
                 "material_id": mat_id,
                 "source_timerange": {
                     "start": take.trim_in_us,
-                    "duration": shot.duration_us
+                    "duration": source_duration
                 },
                 "target_timerange": {
                     "start": shot.timeline_start_us,
                     "duration": shot.duration_us
                 },
                 "volume": take.volume,
-                "speed": 1.0,
+                "speed": shot.speed,
                 "visible": true,
                 "clip": {
                     "alpha": 1.0,
@@ -115,9 +116,11 @@ pub fn export_jianying_draft(
         if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
             let mat_id = new_id().to_uppercase();
             let seg_id = new_id().to_uppercase();
+            let source_limit = ((shot.duration_us as f64) * shot.speed).round() as i64;
             let vdur = (vtake.trim_out_us - vtake.trim_in_us)
                 .max(100_000)
-                .min(shot.duration_us);
+                .min(source_limit);
+            let voice_timeline = ((vdur as f64) / shot.speed).round() as i64;
             audios_mat.push(json!({
                 "id": mat_id,
                 "type": "extract_music",
@@ -134,10 +137,10 @@ pub fn export_jianying_draft(
                 },
                 "target_timerange": {
                     "start": shot.timeline_start_us,
-                    "duration": vdur
+                    "duration": voice_timeline
                 },
                 "volume": vtake.volume,
-                "speed": 1.0,
+                "speed": shot.speed,
                 "visible": true
             }));
         }

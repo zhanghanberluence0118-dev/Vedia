@@ -51,8 +51,9 @@ export function reviewEpisode(project: Project, missing: Set<string>): Issue[] {
       });
     }
     const voice = s.voice_take;
-    if (voice && voice.trim_out_us - voice.trim_in_us > s.duration_us) {
-      const cut = (voice.trim_out_us - voice.trim_in_us - s.duration_us) / 1e6;
+    if (voice && voice.trim_out_us - voice.trim_in_us > Math.round(s.duration_us * s.speed)) {
+      const cut =
+        (voice.trim_out_us - voice.trim_in_us - Math.round(s.duration_us * s.speed)) / 1e6;
       issues.push({ ...base, detail: `配音尾部有 ${cut.toFixed(2)} 秒超出画面，将被截断` });
     }
     if (s.dialogue_text.trim() && !voice && !s.subtitle_enabled) {

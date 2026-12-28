@@ -76,8 +76,16 @@ export function PreviewStage() {
 
   const syncVideo = () => {
     if (!videoRef.current || !currentShot?.picture_take || isImage) return;
-    const offset = playheadUs - currentShot.timeline_start_us + currentShot.picture_take.trim_in_us;
-    syncMedia(videoRef.current, offset / 1e6, isPlaying, currentShot.picture_take.volume);
+    const offset =
+      currentShot.picture_take.trim_in_us +
+      (playheadUs - currentShot.timeline_start_us) * currentShot.speed;
+    syncMedia(
+      videoRef.current,
+      offset / 1e6,
+      isPlaying,
+      currentShot.picture_take.volume,
+      currentShot.speed,
+    );
   };
   useEffect(syncVideo, [playheadUs, isPlaying, currentShot, isImage]);
 
@@ -132,6 +140,8 @@ export function PreviewStage() {
               clip={currentShot.voice_take}
               path={currentShot.voice_asset.source_path}
               startUs={currentShot.timeline_start_us}
+              speed={currentShot.speed}
+              timelineDurationUs={currentShot.duration_us}
             />
           )}
           {episode?.bgm_clips.map((clip) => {
