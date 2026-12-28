@@ -220,7 +220,8 @@ fn jianying_and_fcpxml_keep_canvas_timing_audio_and_paths() {
         assert_eq!(jy.video_segments, 1);
         assert_eq!(jy.subtitle_segments, 3);
 
-        let xml_path = tmp.0.join(format!("{aspect}-{fps}.fcpxml").replace('/', "-"));
+        let xml_name = format!("{aspect}-{fps}.fcpxml").replace(['/', ':'], "-");
+        let xml_path = tmp.0.join(xml_name);
         export_fcpxml(&project, &xml_path).unwrap();
         let xml = fs::read_to_string(&xml_path).unwrap();
         assert!(xml.contains("<fcpxml version=\"1.10\">"));
