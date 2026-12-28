@@ -8,7 +8,9 @@ pub mod media;
 pub mod model;
 pub mod preview;
 pub mod project_io;
+pub mod subtitles;
 pub mod timeutil;
+pub mod transitions;
 
 #[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -34,6 +36,7 @@ pub fn run() {
             commands::prepare_preview_proxy_cmd,
             commands::preview_cache_status_cmd,
             commands::clear_preview_cache_cmd,
+            commands::import_srt_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vedia application");

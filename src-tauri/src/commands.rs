@@ -178,3 +178,10 @@ pub fn preview_cache_status_cmd(app: AppHandle) -> PreviewCacheStatus {
 pub fn clear_preview_cache_cmd(app: AppHandle) -> Result<PreviewCacheStatus, VediaError> {
     clear_preview_cache(&preview_dir(&app))
 }
+
+#[tauri::command]
+pub fn import_srt_cmd(mut project: Project, path: String) -> Result<Project, VediaError> {
+    let text = std::fs::read_to_string(&path).map_err(|e| VediaError::io("读取字幕文件", e))?;
+    crate::subtitles::apply_srt_to_project(&mut project, &text)?;
+    Ok(project)
+}
