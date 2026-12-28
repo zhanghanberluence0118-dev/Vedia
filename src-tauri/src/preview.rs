@@ -182,6 +182,8 @@ pub fn prepare_preview_proxy(
             "-bf".into(),
             "0".into(),
         ]);
+    } else if encoder == "h264_mf" {
+        args.extend(["-b:v".into(), "1200k".into()]);
     } else if encoder == "libx264" {
         args.extend([
             "-preset".into(),

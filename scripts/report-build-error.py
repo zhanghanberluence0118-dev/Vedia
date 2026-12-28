@@ -3,7 +3,9 @@ from pathlib import Path
 import re
 import sys
 
-lines = Path(sys.argv[1]).read_text(errors="replace").splitlines()
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+lines = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace").splitlines()
 # Prefer actual errors over the trailing cargo failure summary.
 start = next((i for i, line in enumerate(lines) if re.search(
     r"panicked at|^error[:\[]|^fatal error|failed to bundle|Error failed", line, re.I
