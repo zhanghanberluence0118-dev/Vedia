@@ -55,6 +55,25 @@ export function TakeComparison({ current, candidate, fps, initialOffset, close, 
     el.showModal();
     return () => el.close();
   }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        choose();
+        return;
+      }
+      if (e.code === "Comma") {
+        e.preventDefault();
+        setFrame((f) => Math.max(0, f - (e.shiftKey ? 10 : 1)));
+      }
+      if (e.code === "Period") {
+        e.preventDefault();
+        setFrame((f) => Math.min(last, f + (e.shiftKey ? 10 : 1)));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [choose, last]);
 
   return (
     <dialog

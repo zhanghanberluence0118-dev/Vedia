@@ -12,6 +12,7 @@ import {
 import { anchor, locateMark, newMark, reviewItems, type ReviewItem } from "../lib/director";
 import { errorMessage, exportDocumentDialog, isTauriEnv } from "../lib/api";
 import { formatTimecode } from "../lib/time";
+import { readUiMemory, writeUiMemory } from "../lib/workspace";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 
 const categories = ["接戏", "人物", "口型", "穿帮", "声音", "其他"];
@@ -20,10 +21,11 @@ const filters = ["未解决", "待复核", "待补镜", "已解决", "全部"] a
 export function useDirectorReview() {
   const project = useWorkbenchStore((s) => s.project);
   const items = useMemo(() => reviewItems(assembleEpisode(project)), [project]);
-  const [open, show] = useState(false);
+  const [open, show] = useState(() => readUiMemory().reviewOpen);
   const setOpen = (value: boolean) => {
     const s = useWorkbenchStore.getState();
     if (!value && s.loopRange?.reviewId) s.setIsPlaying(false);
+    writeUiMemory({ reviewOpen: value });
     show(value);
   };
   const [editing, setEditing] = useState<ReviewItem | null>(null);

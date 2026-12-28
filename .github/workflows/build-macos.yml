@@ -8,9 +8,14 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: build-macos-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-macos:
     runs-on: macos-latest
+    timeout-minutes: 90
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -19,6 +24,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -27,6 +33,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          cache-on-failure: true
 
       - name: Install frontend dependencies
         run: npm ci
@@ -52,13 +59,19 @@ jobs:
       - name: Build local-only FFmpeg tools with VideoToolbox
         run: |
           git -C media-source archive --prefix=ffmpeg-7.1.6/ --format=tar.gz HEAD > ffmpeg-7.1.6.tar.gz
-          if [[ "${{ steps.media.outputs.cache-hit }}" != "true" ]]; then
+          target="$(rustc -vV | awk '/^host:/ {print $2}')"
+          need_build=1
+          if [[ "${{ steps.media.outputs.cache-hit }}" == "true" \
+            && -x "src-tauri/binaries/ffmpeg-$target" \
+            && -x "src-tauri/binaries/ffprobe-$target" ]]; then
+            need_build=0
+          fi
+          if [[ "$need_build" == "1" ]]; then
             scripts/build-media-macos.sh media-source src-tauri/binaries
           fi
-          target="$(rustc -vV | awk '/^host:/ {print $2}')"
           mkdir -p "$RUNNER_TEMP/vedia-media"
           for tool in ffmpeg ffprobe; do
-            ln -s "$GITHUB_WORKSPACE/src-tauri/binaries/$tool-$target" "$RUNNER_TEMP/vedia-media/$tool"
+            ln -sfn "$GITHUB_WORKSPACE/src-tauri/binaries/$tool-$target" "$RUNNER_TEMP/vedia-media/$tool"
             "$RUNNER_TEMP/vedia-media/$tool" -version
           done
           echo "$RUNNER_TEMP/vedia-media" >> "$GITHUB_PATH"
@@ -99,6 +112,7 @@ jobs:
           test -f "$(find src-tauri/target/release/bundle/dmg -name '*.dmg' -print -quit)"
           for tool in ffmpeg ffprobe; do
             "src-tauri/target/release/bundle/macos/Vedia.app/Contents/MacOS/$tool" -version
+            "src-tauri/target/release/bundle/macos/Vedia.app/Contents/MacOS/$tool" -hide_banner -encoders | grep -q videotoolbox
           done
 
       - name: Upload macOS DMG artifact

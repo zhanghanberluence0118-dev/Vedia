@@ -47,6 +47,7 @@ fn cuts_round_trip_without_altering_the_live_timeline() {
             volume: 0.25,
             muted: true,
         }],
+        audio_mix: Default::default(),
     });
     let mut live = Shot::new(1, "新镜头");
     live.dialogue_text = "交付对白".into();
@@ -64,5 +65,14 @@ fn cuts_round_trip_without_altering_the_live_timeline() {
     export_document(&loaded, &subtitles, "srt").unwrap();
     let srt = fs::read_to_string(&subtitles).unwrap();
     assert!(srt.contains("交付对白") && !srt.contains("初剪对白"));
+    let mut legacy = serde_json::to_value(&loaded).unwrap();
+    legacy["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("audio_fade_ms");
+    let path = folder.join("旧工程.vedia.json");
+    fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+    let restored = load_project_file(&path).unwrap();
+    assert_eq!(restored.settings.audio_fade_ms, 20);
     fs::remove_dir_all(folder).unwrap();
 }

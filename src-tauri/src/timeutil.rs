@@ -40,6 +40,38 @@ pub fn us_to_ffmpeg(us: i64) -> String {
     format!("{}.{:06}", us / 1_000_000, us % 1_000_000)
 }
 
+/// Round an absolute timestamp onto the project frame grid.
+pub fn frame_at(us: i64, fps: &str) -> i64 {
+    let (n, d) = parse_fps(fps);
+    let denominator = i128::from(d) * 1_000_000;
+    ((i128::from(us.max(0)) * i128::from(n) + denominator / 2) / denominator) as i64
+}
+
+pub fn frames_to_us(frames: i64, fps: &str) -> i64 {
+    let (n, d) = parse_fps(fps);
+    let frames = frames.max(0);
+    ((i128::from(frames) * i128::from(d) * 1_000_000 + i128::from(n) / 2) / i128::from(n)) as i64
+}
+
+/// FCPXML rational time on the frame grid, e.g. `1001/30000s`.
+pub fn frames_to_fcpxml(frames: i64, fps: &str) -> String {
+    let (n, d) = parse_fps(fps);
+    let frames = frames.max(0);
+    if frames == 0 {
+        return "0s".into();
+    }
+    let numerator = frames * d;
+    if numerator % n == 0 {
+        format!("{}s", numerator / n)
+    } else {
+        format!("{numerator}/{n}s")
+    }
+}
+
+pub fn snap_us(us: i64, fps: &str) -> i64 {
+    frames_to_us(frame_at(us, fps), fps)
+}
+
 pub fn us_to_millis(us: i64) -> i64 {
     (us.max(0) + 500) / 1000
 }

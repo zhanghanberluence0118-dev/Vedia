@@ -3,19 +3,26 @@ import { useShotDrop } from "./lib/drop";
 import { frameUs } from "./lib/time";
 import { Loader2, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { DurationAlign } from "./components/DurationAlign";
+import { EpisodeScript } from "./components/EpisodeScript";
 import { ImportScriptModal } from "./components/ImportScriptModal";
+import { ShortcutHelp } from "./components/ShortcutHelp";
 import { PreviewStage } from "./components/PreviewStage";
 import { RoughTimeline } from "./components/RoughTimeline";
 import { ScriptSidebar } from "./components/ScriptSidebar";
 import { TopBar } from "./components/TopBar";
 import { VersionPool } from "./components/VersionPool";
 import { getToolchainStatus } from "./lib/api";
+import { timelineDuration } from "./lib/transitions";
 import { assembleEpisode, useWorkbenchStore } from "./store/useWorkbenchStore";
 
 export default function App() {
   const review = useDirectorReview();
   const addReview = review.add;
   const [importOpen, setImportOpen] = useState(false);
+  const [alignOpen, setAlignOpen] = useState(false);
+  const [scriptOpen, setScriptOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
 
   const toast = useWorkbenchStore((s) => s.toast);
   const busyLabel = useWorkbenchStore((s) => s.busyLabel);
@@ -60,7 +67,53 @@ export default function App() {
         return;
       }
 
+      if ((e.metaKey || e.ctrlKey) && (e.key === "=" || e.key === "+" || e.key === "-" || e.key === "_")) {
+        e.preventDefault();
+        const zoom = state.timelineZoom;
+        state.setTimelineZoom(e.key === "-" || e.key === "_" ? zoom / 1.2 : zoom * 1.2);
+        return;
+      }
+      if (e.key === "?" || (e.shiftKey && e.code === "Slash")) {
+        e.preventDefault();
+        setHelpOpen((open) => !open);
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.code === "Equal" || e.code === "Minus") {
+        e.preventDefault();
+        const zoom = state.timelineZoom;
+        state.setTimelineZoom(e.code === "Minus" ? zoom / 1.2 : zoom * 1.2);
+        return;
+      }
+      if (e.code === "KeyJ" || e.code === "KeyK" || e.code === "KeyL") {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (e.code === "KeyK") {
+          state.setIsPlaying(false);
+          return;
+        }
+        const current = state.shuttleRate;
+        if (e.code === "KeyL") {
+          const next = current >= 4 ? 4 : current >= 2 ? 4 : current >= 1 ? 2 : 1;
+          if (!state.isPlaying && state.playheadUs >= assembleEpisode(state.project).reduce((n, s) => n + s.duration_us, 0))
+            state.setPlayheadUs(0);
+          state.setShuttleRate(next);
+        } else {
+          const next = current <= -4 ? -4 : current <= -2 ? -4 : current <= -1 ? -2 : -1;
+          state.setShuttleRate(next);
+        }
+        return;
+      }
+      if (e.code === "BracketLeft" || e.code === "BracketRight" || e.code === "KeyC") {
+        e.preventDefault();
+        if (e.repeat) return;
+        window.dispatchEvent(
+          new CustomEvent("vedia-review", {
+            detail: e.code === "KeyC" ? "compare" : e.code === "BracketLeft" ? "prev" : "next",
+          }),
+        );
+        return;
+      }
       if (e.code === "KeyN") {
         e.preventDefault();
         if (!e.repeat) addReview();
@@ -68,7 +121,7 @@ export default function App() {
       }
       if (e.code === "Space") {
         if (e.repeat) return;
-        const total = assembleEpisode(state.project).reduce((n, s) => n + s.duration_us, 0);
+        const total = timelineDuration(assembleEpisode(state.project));
         if (!state.isPlaying && state.playheadUs >= total) state.setPlayheadUs(0);
         e.preventDefault();
         state.setIsPlaying(!state.isPlaying);
@@ -78,7 +131,7 @@ export default function App() {
       if (["Comma", "Period", "KeyQ", "KeyW", "Home", "End"].includes(e.code)) {
         e.preventDefault();
         const shots = assembleEpisode(state.project);
-        const total = shots.reduce((n, s) => n + s.duration_us, 0);
+        const total = timelineDuration(shots);
         const frame = frameUs(state.project.settings.fps);
         const t = state.playheadUs;
         const shot = shots.find((s) => t < s.timeline_start_us + s.duration_us);
@@ -160,6 +213,9 @@ export default function App() {
       <TopBar
         inspect={(item) => review.jump(item, true)}
         onOpenImportModal={() => setImportOpen(true)}
+        onOpenAlign={() => setAlignOpen(true)}
+        onOpenScript={() => setScriptOpen(true)}
+        onOpenHelp={() => setHelpOpen(true)}
       />
 
       {/* Main 3-column director workbench + bottom rough timeline */}
@@ -174,6 +230,9 @@ export default function App() {
       <RoughTimeline review={review} />
       {review.editing && <ReviewEditor item={review.editing} review={review} />}
       <ImportScriptModal open={importOpen} onClose={() => setImportOpen(false)} />
+      {alignOpen && <DurationAlign close={() => setAlignOpen(false)} />}
+      {scriptOpen && <EpisodeScript close={() => setScriptOpen(false)} />}
+      {helpOpen && <ShortcutHelp close={() => setHelpOpen(false)} />}
 
       {/* Busy overlay */}
       {busyLabel && (

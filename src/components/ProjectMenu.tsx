@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { FilePlus2, History, Save, Trash2, X } from "lucide-react";
+import { importSrtDialog, isTauriEnv } from "../lib/api";
+import { applySrtToShots, parseSrt } from "../lib/subtitles";
+import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Draft } from "../lib/recovery";
+import type { RecentProject } from "../lib/workspace";
 
 interface Props {
   drafts: Draft[];
@@ -9,15 +13,49 @@ interface Props {
   path:string | null;
   close:()=>void;
   deliver:(kind:"srt"|"csv")=>void;
+  cacheLabel?:string;
+  clearCache?:()=>void;
   create:()=>void;
   saveAs:()=>void;
   restore:(draft:Draft)=>void;
   remove:(id:string)=>void;
+  recent?:RecentProject[];
+  openRecent?:(path:string)=>void;
+  clearMedia?:()=>void;
 }
 
-export function ProjectMenu({drafts,last,failed,path,close,create,saveAs,restore,remove,deliver}:Props) {
+export function ProjectMenu({drafts,last,failed,path,close,create,saveAs,restore,remove,deliver,cacheLabel,clearCache,recent,openRecent,clearMedia}:Props) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [deleting,setDeleting] = useState("");
+  const importSrt = async (file?: File) => {
+    const store = useWorkbenchStore.getState();
+    try {
+      if (file) {
+        const assigned = applySrtToShots(assembleEpisode(store.project), parseSrt(await file.text()));
+        if (!assigned.size) throw new Error("字幕时间轴与当前镜头对不上。");
+        store.applyImportedSubtitles(Object.fromEntries(assigned));
+        store.showToast("success", `已导入 ${assigned.size} 镜字幕`);
+        return;
+      }
+      if (!isTauriEnv()) {
+        fileInput.current?.click();
+        return;
+      }
+      const next = await importSrtDialog(store.project);
+      if (next) {
+        const assigned: Record<string, string> = {};
+        for (const episode of next.episodes)
+          for (const scene of episode.scenes)
+            for (const shot of scene.shots)
+              if (shot.dialogue_text.trim()) assigned[shot.id] = shot.dialogue_text;
+        store.applyImportedSubtitles(assigned);
+        store.showToast("success", "已按当前时间线导入 SRT 字幕");
+      }
+    } catch (err) {
+      store.showToast("error", err instanceof Error ? err.message : String(err));
+    }
+  };
   useEffect(()=>{
     const el=dialog.current!;
     el.showModal();
@@ -33,12 +71,59 @@ export function ProjectMenu({drafts,last,failed,path,close,create,saveAs,restore
       <button className="flex items-center gap-2 p-3 rounded bg-surface-800 hover:bg-surface-700" onClick={create}><FilePlus2 size={15}/>新建空白工程</button>
       <button className="flex items-center gap-2 p-3 rounded bg-indigo-600 hover:bg-indigo-500" onClick={saveAs}><Save size={15}/>另存为…</button>
     </div>
+    {!!recent?.length && openRecent && (
+      <>
+        <h3 className="text-sm font-semibold border-t pt-4">最近工程</h3>
+        <div className="mt-2 mb-4 space-y-1">
+          {recent.map((item) => (
+            <button
+              key={item.path}
+              className="w-full text-left p-2 rounded bg-surface-950 hover:bg-surface-800"
+              onClick={() => openRecent(item.path)}
+            >
+              <div className="truncate text-slate-100">{item.name}</div>
+              <div className="truncate text-slate-500">{item.path}</div>
+            </button>
+          ))}
+        </div>
+      </>
+    )}
     <h3 className="text-sm font-semibold border-t pt-4">本集交付</h3>
     <p className="text-slate-400 mt-2">无需编码视频。清单包含镜头时间、台词、选用文件名和备注。</p>
     <div className="flex gap-3 my-4">
       <button className="p-3 rounded bg-surface-800 hover:bg-surface-700" onClick={()=>deliver("srt")}>导出字幕 SRT</button>
+      <button className="p-3 rounded bg-surface-800 hover:bg-surface-700" onClick={()=>void importSrt()}>导入字幕 SRT</button>
+      <input
+        ref={fileInput}
+        type="file"
+        accept=".srt,text/plain"
+        aria-label="选择 SRT 字幕"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void importSrt(file);
+        }}
+      />
       <button className="p-3 rounded bg-surface-800 hover:bg-surface-700" onClick={()=>deliver("csv")}>导出分镜清单 CSV</button>
     </div>
+    {clearCache && (
+      <>
+        <h3 className="text-sm font-semibold border-t pt-4">预览缓存</h3>
+        <p className="text-slate-400 mt-2">轻量预览只在系统无法直接播放时生成，占用有上限，可随时清空。原片不会被改写。</p>
+        <div className="flex items-center gap-3 my-3">
+          <span className="text-slate-300">{cacheLabel ?? "尚未生成预览缓存"}</span>
+          <button className="p-2 rounded bg-surface-800 hover:bg-surface-700" onClick={clearCache}>清空预览缓存</button>
+        </div>
+      </>
+    )}
+    {clearMedia && (
+      <div className="border-t pt-4 mb-4">
+        <h3 className="text-sm font-semibold">本机缓存</h3>
+        <p className="text-slate-400 mt-2">缩略图、波形峰值和响度测量只保存在本机缓存，可随时清理，不会改动工程文件或原素材。</p>
+        <button className="mt-3 p-3 rounded bg-surface-800 hover:bg-surface-700" onClick={clearMedia}>清理波形与响度缓存</button>
+      </div>
+    )}
     <h3 className="flex items-center gap-2 font-semibold text-sm border-t pt-4"><History size={15}/>本机恢复草稿</h3>
     <p className="text-slate-400 mt-2 mb-3 leading-relaxed">桌面版在停笔约 2 秒后记录未保存的修改，连续编辑时约每 10 秒记录一次。草稿只含工程数据和素材路径。恢复后需要另行保存。</p>
     {failed && <p className="text-amber-300">本机恢复存储异常，请手动保存工程。</p>}

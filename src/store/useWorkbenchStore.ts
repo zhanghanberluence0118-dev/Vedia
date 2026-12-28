@@ -1,15 +1,22 @@
 import { snapshot, sameCut, shotLength } from "../lib/cuts";
+import { readUiMemory, writeUiMemory } from "../lib/workspace";
+import { normalizeSubtitleStyle } from "../lib/subtitles";
+import { clampTransition, CUT_TRANSITION, placeOnTimeline } from "../lib/transitions";
+import { defaultAudioMix, normalizeAudioMix, normalizeProjectMix } from "../lib/audioMix";
 import { create } from "zustand";
 import { uid } from "../lib/time";
 import type {
   AssembledShot,
   Asset,
+  AudioMix,
   BgmClip,
   Episode,
   Project,
   ReviewMark,
   Scene,
   Shot,
+  ShotTransition,
+  SubtitleStyle,
   Take,
   TakeRating,
   ToolchainStatus,
@@ -33,6 +40,11 @@ function createInitialProject(): Project {
       aspect: "9:16",
       fps: "25/1",
       audio_sample_rate: 48000,
+      audio_fade_ms: 20,
+      subtitle_style: normalizeSubtitleStyle(),
+      burn_subtitles: false,
+      safe_frame_enabled: false,
+      safe_frame_mode: "auto",
     },
     assets: [],
     episodes: [
@@ -41,6 +53,7 @@ function createInitialProject(): Project {
         number: 1,
         title: "第 1 集",
         bgm_clips: [],
+        audio_mix: defaultAudioMix(),
         scenes: [
           {
             id: uid(),
@@ -103,13 +116,37 @@ export function blankProject(): Project {
   return project;
 }
 
+const assembledCache = new WeakMap<Project, AssembledShot[]>();
+
+export function normalizeProject(project: Project): Project {
+  const next = structuredClone(project);
+  next.settings.subtitle_style = normalizeSubtitleStyle(next.settings.subtitle_style);
+  next.settings.burn_subtitles = !!next.settings.burn_subtitles;
+  next.settings.safe_frame_enabled = !!next.settings.safe_frame_enabled;
+  next.settings.audio_fade_ms = Math.min(80, Math.max(0, next.settings.audio_fade_ms ?? 20));
+  if (!["auto", "9:16", "16:9"].includes(next.settings.safe_frame_mode ?? "")) {
+    next.settings.safe_frame_mode = "auto";
+  }
+  for (const episode of next.episodes) {
+    const shots = episode.scenes.flatMap((scene) => scene.shots);
+    shots.forEach((shot, index) => {
+      const right = shots[index + 1];
+      shot.transition_out = right
+        ? clampTransition(shot.transition_out, shotLength(shot, shot.picture_takes.find((t) => t.id === shot.active_picture_id), shot.voice_takes.find((t) => t.id === shot.active_voice_id)), shotLength(right, right.picture_takes.find((t) => t.id === right.active_picture_id), right.voice_takes.find((t) => t.id === right.active_voice_id)))
+        : { ...CUT_TRANSITION };
+    });
+  }
+  return next;
+}
+
 export function assembleEpisode(project: Project): AssembledShot[] {
+  const cached = assembledCache.get(project);
+  if (cached) return cached;
   const ep =
     project.episodes.find((e) => e.id === project.active_episode_id) ?? project.episodes[0];
   if (!ep) return [];
   const assetMap = new Map(project.assets.map((a) => [a.id, a]));
   const out: AssembledShot[] = [];
-  let cursor = 0;
 
   for (const scene of ep.scenes) {
     for (const shot of scene.shots) {
@@ -129,17 +166,25 @@ export function assembleEpisode(project: Project): AssembledShot[] {
         title: shot.title,
         dialogue_text: shot.dialogue_text,
         subtitle_enabled: shot.subtitle_enabled,
-        timeline_start_us: cursor,
+        timeline_start_us: 0,
         duration_us,
         picture_take: picTake,
         picture_asset: picAsset,
         voice_take: voiceTake,
         voice_asset: voiceAsset,
+        transition_out: shot.transition_out ?? { ...CUT_TRANSITION },
       });
-      cursor += duration_us;
     }
   }
-  return out;
+  for (let i = 0; i < out.length; i++) {
+    const next = out[i + 1];
+    out[i].transition_out = next
+      ? clampTransition(out[i].transition_out, out[i].duration_us, next.duration_us)
+      : { ...CUT_TRANSITION };
+  }
+  const placed = placeOnTimeline(out);
+  assembledCache.set(project, placed);
+  return placed;
 }
 
 interface WorkbenchState {
@@ -148,6 +193,8 @@ interface WorkbenchState {
   selectedShotId: string | null;
   playheadUs: number;
   isPlaying: boolean;
+  shuttleRate: number;
+  timelineZoom: number;
   /** Killer feature: when switching takes, auto-play prev 1s -> current -> next 1s */
   contextLoopEnabled: boolean;
   loopRange: { startUs: number; endUs: number; reviewId?: string } | null;
@@ -165,13 +212,32 @@ interface WorkbenchState {
   setBusy: (label: string | null) => void;
   setPlayheadUs: (us: number) => void;
   setIsPlaying: (playing: boolean) => void;
+  setShuttleRate: (rate: number) => void;
+  setTimelineZoom: (zoom: number) => void;
   toggleContextLoop: () => void;
   loopReview: (id: string, time: number) => void;
   selectShot: (shotId: string, jumpPlayhead?: boolean) => void;
 
   loadProject: (project: Project, path: string | null) => void;
   setProjectPath: (path: string | null) => void;
-  updateProjectMeta: (patch: { name?: string; aspect?: string; fps?: string }) => void;
+  updateProjectMeta: (patch: {
+    name?: string;
+    aspect?: string;
+    fps?: string;
+    audio_fade_ms?: number;
+  }) => void;
+  applyAlignments: (
+    rows: { shotId: string; pictureOut?: number; voiceOut?: number }[],
+  ) => void;
+  applyDialogueBatch: (rows: { shotId: string; text: string; subtitle?: boolean }[]) => void;
+  updatePackaging: (patch: {
+    burn_subtitles?: boolean;
+    safe_frame_enabled?: boolean;
+    safe_frame_mode?: string;
+    subtitle_style?: Partial<SubtitleStyle>;
+  }) => void;
+  updateShotTransition: (shotId: string, transition: ShotTransition) => void;
+  applyImportedSubtitles: (dialogueByShot: Record<string, string>) => void;
 
   undo: () => void;
   redo: () => void;
@@ -222,6 +288,8 @@ interface WorkbenchState {
     >,
   ) => void;
   deleteBgm: (bgmId: string) => void;
+  updateAudioMix: (patch: Partial<AudioMix>) => void;
+  toggleTrackMix: (track: "picture" | "voice" | "bgm", key: "muted" | "solo") => void;
 }
 
 const initialProject = createInitialProject();
@@ -241,6 +309,7 @@ function mutateProject(
     ep.cuts = state.project.episodes[i].cuts;
   });
   mutator(clone);
+  assembledCache.delete(clone);
   clone.updated_at = new Date().toISOString();
   // One slider gesture or a burst of typing occupies one history slot.
   const time = performance.now();
@@ -249,7 +318,7 @@ function mutateProject(
   const undoStack = continued ? state.undoStack : [...state.undoStack.slice(-39), state.project];
   return {
     project: clone,
-    ...(state.loopRange?.reviewId ? { isPlaying: false } : {}),
+    ...(state.loopRange?.reviewId ? { isPlaying: false, shuttleRate: 0 } : {}),
     editGroup: editKey ? { key: editKey, time } : null,
     loopRange: null,
     undoStack,
@@ -282,6 +351,7 @@ function restoreSelection(project: Project, selected: string | null) {
     selectedShotId: shot?.shot_id ?? null,
     playheadUs: shot?.timeline_start_us ?? 0,
     isPlaying: false,
+    shuttleRate: 0,
     loopRange: null,
   };
 }
@@ -294,6 +364,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   selectedShotId: initialShotId,
   playheadUs: 0,
   isPlaying: false,
+  shuttleRate: 0,
+  timelineZoom: readUiMemory().timelineZoom,
   contextLoopEnabled: true,
   loopRange: null,
   toolchain: null,
@@ -307,13 +379,32 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   clearToast: () => set({ toast: null }),
   setBusy: (busyLabel) => set({ busyLabel }),
   setPlayheadUs: (playheadUs) => set({ playheadUs: Math.max(0, playheadUs) }),
-  setIsPlaying: (isPlaying) => set({ isPlaying, loopRange: null }),
+  setIsPlaying: (isPlaying) =>
+    set({ isPlaying, shuttleRate: isPlaying ? 1 : 0, loopRange: null }),
+  setShuttleRate: (rate) =>
+    set({
+      shuttleRate: rate,
+      isPlaying: rate !== 0,
+      loopRange: null,
+    }),
+  setTimelineZoom: (zoom) => {
+    const timelineZoom = Math.min(240, Math.max(24, Math.round(zoom)));
+    writeUiMemory({ timelineZoom });
+    set({ timelineZoom });
+  },
   loopReview: (reviewId, time) =>
     set((state) => {
-      const total = assembleEpisode(state.project).reduce((sum, s) => sum + s.duration_us, 0);
+      const shots = assembleEpisode(state.project);
+      const last = shots[shots.length - 1];
+      const total = last ? last.timeline_start_us + last.duration_us : 0;
       const startUs = Math.max(0, time - 1e6);
       const endUs = Math.min(total, time + 1e6);
-      return { isPlaying: true, playheadUs: startUs, loopRange: { startUs, endUs, reviewId } };
+      return {
+        isPlaying: true,
+        shuttleRate: 1,
+        playheadUs: startUs,
+        loopRange: { startUs, endUs, reviewId },
+      };
     }),
   toggleContextLoop: () =>
     set((s) => ({
@@ -332,8 +423,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   loadProject: (project, path) => {
+    const normalized = normalizeProjectMix(normalizeProject(project));
     set({
-      ...restoreSelection(project, null),
+      ...restoreSelection(normalized, null),
       projectPath: path,
       undoStack: [],
       redoStack: [],
@@ -349,6 +441,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         (p) => {
           if (patch.name !== undefined) p.name = patch.name;
           if (patch.fps !== undefined) p.settings.fps = patch.fps;
+          if (patch.audio_fade_ms !== undefined)
+            p.settings.audio_fade_ms = Math.min(80, Math.max(0, Math.round(patch.audio_fade_ms)));
           if (patch.aspect !== undefined) {
             p.settings.aspect = patch.aspect;
             if (patch.aspect === "16:9") {
@@ -365,6 +459,52 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         },
         patch.name !== undefined ? "name" : undefined,
       ),
+    ),
+
+  updatePackaging: (patch) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        if (patch.burn_subtitles !== undefined) p.settings.burn_subtitles = patch.burn_subtitles;
+        if (patch.safe_frame_enabled !== undefined)
+          p.settings.safe_frame_enabled = patch.safe_frame_enabled;
+        if (patch.safe_frame_mode !== undefined) p.settings.safe_frame_mode = patch.safe_frame_mode;
+        if (patch.subtitle_style)
+          p.settings.subtitle_style = normalizeSubtitleStyle({
+            ...p.settings.subtitle_style,
+            ...patch.subtitle_style,
+          });
+      }),
+    ),
+
+  updateShotTransition: (shotId, transition) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        const assembled = assembleEpisode(p);
+        const index = assembled.findIndex((shot) => shot.shot_id === shotId);
+        const shot = findShot(p, shotId);
+        if (!shot || index < 0) return;
+        const next = assembled[index + 1];
+        shot.transition_out = next
+          ? clampTransition(transition, assembled[index].duration_us, next.duration_us)
+          : { ...CUT_TRANSITION };
+      }),
+    ),
+
+  applyImportedSubtitles: (dialogueByShot) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        for (const episode of p.episodes) {
+          for (const scene of episode.scenes) {
+            for (const shot of scene.shots) {
+              const text = dialogueByShot[shot.id];
+              if (text) {
+                shot.dialogue_text = text;
+                shot.subtitle_enabled = true;
+              }
+            }
+          }
+        }
+      }),
     ),
 
   undo: () =>
@@ -432,6 +572,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }
         ep.scenes = structuredClone(cut.scenes);
         ep.bgm_clips = structuredClone(cut.bgm_clips);
+        ep.audio_mix = structuredClone(normalizeAudioMix(cut.audio_mix));
       });
       return { ...next, ...restoreSelection(next.project!, state.selectedShotId) };
     }),
@@ -447,6 +588,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           number: num,
           title: `第 ${num} 集`,
           bgm_clips: [],
+          audio_mix: defaultAudioMix(),
           scenes: [
             {
               id: uid(),
@@ -487,6 +629,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         selectedShotId: firstShot,
         playheadUs: 0,
         isPlaying: false,
+        shuttleRate: 0,
         loopRange: null,
       };
     }),
@@ -654,6 +797,36 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }),
     ),
 
+  applyAlignments: (rows) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        for (const row of rows) {
+          const shot = findShot(p, row.shotId);
+          if (!shot) continue;
+          if (row.pictureOut !== undefined) {
+            const take = shot.picture_takes.find((t) => t.id === shot.active_picture_id);
+            if (take) take.trim_out_us = Math.max(take.trim_in_us + 100_000, row.pictureOut);
+          }
+          if (row.voiceOut !== undefined) {
+            const take = shot.voice_takes.find((t) => t.id === shot.active_voice_id);
+            if (take) take.trim_out_us = Math.max(take.trim_in_us + 100_000, row.voiceOut);
+          }
+        }
+      }),
+    ),
+
+  applyDialogueBatch: (rows) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        for (const row of rows) {
+          const shot = findShot(p, row.shotId);
+          if (!shot) continue;
+          shot.dialogue_text = row.text;
+          if (row.subtitle !== undefined) shot.subtitle_enabled = row.subtitle;
+        }
+      }),
+    ),
+
   updateShotText: (shotId, patch) =>
     set((state) =>
       mutateProject(
@@ -744,6 +917,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         selectedShotId: shotId,
         playheadUs: state.contextLoopEnabled ? startUs : shot.timeline_start_us,
         isPlaying: state.contextLoopEnabled,
+        shuttleRate: state.contextLoopEnabled ? 1 : 0,
         loopRange: state.contextLoopEnabled ? { startUs, endUs } : null,
       };
     }),
@@ -836,6 +1010,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const ep = getActiveEp(p);
         if (!ep) return;
         ep.bgm_clips = ep.bgm_clips.filter((b) => b.id !== bgmId);
+      }),
+    ),
+
+  updateAudioMix: (patch) =>
+    set((state) =>
+      mutateProject(
+        state,
+        (p) => {
+          const ep = getActiveEp(p);
+          if (!ep) return;
+          ep.audio_mix = normalizeAudioMix({ ...normalizeAudioMix(ep.audio_mix), ...patch });
+        },
+        "audio-mix",
+      ),
+    ),
+
+  toggleTrackMix: (track, key) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        const ep = getActiveEp(p);
+        if (!ep) return;
+        const mix = normalizeAudioMix(ep.audio_mix);
+        mix[track] = { ...mix[track], [key]: !mix[track][key] };
+        ep.audio_mix = mix;
       }),
     ),
 }));

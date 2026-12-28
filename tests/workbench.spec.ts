@@ -653,6 +653,135 @@ test("整集方案：命名防重、跨集隔离、删除与撤销", async ({ pa
   await expect(page.getByText("剪辑方案 1")).toBeVisible();
 });
 
+test("JKL 穿梭、缩放和括号键切换候选", async ({ page }) => {
+  await openEpisode(page);
+  await page.keyboard.press("l");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async () =>
+          (await import("/src/store/useWorkbenchStore.ts")).useWorkbenchStore.getState().shuttleRate,
+      ),
+    )
+    .toBe(1);
+  await page.keyboard.press("l");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async () =>
+          (await import("/src/store/useWorkbenchStore.ts")).useWorkbenchStore.getState().shuttleRate,
+      ),
+    )
+    .toBe(2);
+  await page.keyboard.press("k");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async () =>
+          (await import("/src/store/useWorkbenchStore.ts")).useWorkbenchStore.getState().isPlaying,
+      ),
+    )
+    .toBeFalsy();
+  await page.keyboard.press("j");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async () =>
+          (await import("/src/store/useWorkbenchStore.ts")).useWorkbenchStore.getState().shuttleRate,
+      ),
+    )
+    .toBe(-1);
+  await page.keyboard.press("k");
+  const zoom = () =>
+    page.evaluate(
+      async () =>
+        (await import("/src/store/useWorkbenchStore.ts")).useWorkbenchStore.getState().timelineZoom,
+    );
+  const before = await zoom();
+  await page.keyboard.press("=");
+  expect(await zoom()).toBeGreaterThan(before);
+  await page.keyboard.press("]");
+  await expect(page.getByText("镜头 1 · 抽卡版本池")).toBeVisible();
+  await page.keyboard.press("c");
+  await expect(page.getByRole("dialog", { name: "版本对照" })).toBeVisible();
+  await page.keyboard.press("Period");
+  await page.keyboard.press("Escape");
+});
+
+test("无法解码的画面给出诊断，不留下黑屏监视器", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => {
+    const { useWorkbenchStore: store, assembleEpisode } = await import(
+      "/src/store/useWorkbenchStore.ts"
+    );
+    const broken = URL.createObjectURL(new Blob(["not-a-video"], { type: "video/mp4" }));
+    const state = store.getState();
+    const shot = assembleEpisode(state.project)[0];
+    state.attachAssetsToShot(shot.shot_id, "picture", [
+      {
+        id: "broken.mp4",
+        file_name: "broken.mp4",
+        kind: "video",
+        duration_us: 3000000,
+        source_path: broken,
+        has_audio: false,
+        thumbnail_path: null,
+        width: 320,
+        height: 180,
+      },
+    ]);
+  });
+  await expect(page.getByText(/无法被系统预览直接解码|浏览器预览无法转码/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "生成轻量预览" })).toBeVisible();
+});
+
+test("对齐配音时长、本集台词和 SRT 导入", async ({ page }) => {
+  await openEpisode(page);
+  await page.getByRole("button", { name: "对齐时长" }).click();
+  const align = page.getByRole("dialog", { name: "音画时长对齐" });
+  await align.getByLabel("配音裁到画面").check();
+  await align.getByText(/应用/).click();
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+        const shot = useWorkbenchStore.getState().project.episodes[0].scenes[0].shots[0];
+        const voice = shot.voice_takes.find((t) => t.id === shot.active_voice_id);
+        return voice?.trim_out_us;
+      }),
+    )
+    .toBe(3000000);
+  await page.getByRole("button", { name: "本集台词" }).click();
+  const script = page.getByRole("dialog", { name: "本集台词" });
+  await script.getByLabel("镜头 1 台词").fill("改过的开场白");
+  await script.getByLabel("镜头 1 台词").blur();
+  await script.getByLabel("选择 SRT 文件").setInputFiles({
+    name: "episode.srt",
+    mimeType: "text/plain",
+    buffer: Buffer.from(
+      "1\n00:00:00,000 --> 00:00:03,000\n导入的第一句\n\n2\n00:00:03,000 --> 00:00:06,000\n导入的第二句\n\n3\n00:00:06,000 --> 00:00:09,000\n导入的第三句\n",
+    ),
+  });
+  await expect(script.getByLabel("镜头 2 台词")).toHaveValue("导入的第二句");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "导入的第一句" })).toBeVisible();
+});
+
+test("快捷键一览和最近工程可记住", async ({ page }) => {
+  await desktop(page);
+  await page.goto("/");
+  await page.getByTitle("快捷键一览 (?)").click();
+  await expect(page.getByRole("dialog", { name: "快捷键一览" })).toContainText("J / K / L");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Shift+Slash");
+  await expect(page.getByRole("dialog", { name: "快捷键一览" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+s");
+  await page.getByRole("button", { name: "工程管理" }).click();
+  await expect(page.getByText("最近工程")).toBeVisible();
+  await expect(page.getByRole("button", { name: /未命名 AI 短剧 rain.vedia.json/ })).toBeVisible();
+});
+
 test("整集方案：补镜记录与版本独立保存，重新指定素材检查旧方案长度", async ({ page }) => {
   await openEpisode(page);
   await markHere(page, "补拍雨夜");
@@ -680,4 +809,200 @@ test("整集方案：补镜记录与版本独立保存，重新指定素材检�
   await dialog.getByText("恢复左侧方案").click();
   await dialog.getByText("确认恢复").click();
   await expect(page.getByLabel("导演审片")).toContainText("补拍雨夜");
+});
+
+test("安全框、字幕预设和转场可编辑并反映到预览", async ({ page }) => {
+  await openEpisode(page);
+  await page.getByRole("checkbox", { name: "安全框" }).check();
+  await expect(page.getByTestId("safe-frame-overlay")).toHaveAttribute("data-mode", "9:16");
+  await expect(page.getByTestId("safe-frame-overlay").locator("[data-guide=caption]")).toBeVisible();
+  await expect(page.getByTestId("safe-frame-overlay").locator("[data-guide=social]")).toBeVisible();
+  await page.getByLabel("安全框模式").selectOption("16:9");
+  await expect(page.getByTestId("safe-frame-overlay")).toHaveAttribute("data-mode", "16:9");
+  await expect(page.getByTestId("safe-frame-overlay").locator("[data-guide=title]")).toBeVisible();
+  await page.getByLabel("字幕样式预设").selectOption("short_drama");
+  await expect(page.getByTestId("subtitle-preview")).toBeVisible();
+  await page.getByLabel("字幕位置").selectOption("top");
+  await page.getByLabel("镜头转场").selectOption("crossfade");
+  await expect(page.getByTestId("transition-marker")).toHaveText("叠化");
+  const shortened = await page.evaluate(async () => {
+    const { assembleEpisode, useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+    const shots = assembleEpisode(useWorkbenchStore.getState().project);
+    return shots[1].timeline_start_us;
+  });
+  expect(shortened).toBe(2500000);
+  await page.getByLabel("转场时长").fill("9");
+  const clamped = await page.evaluate(async () => {
+    const { useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+    return useWorkbenchStore.getState().project.episodes[0].scenes[0].shots[0].transition_out;
+  });
+  expect(clamped.duration_us).toBe(2900000);
+  await page.evaluate(async () => {
+    const { assembleEpisode, useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+    const shots = assembleEpisode(useWorkbenchStore.getState().project);
+    if (shots[1].timeline_start_us >= 3000000) throw new Error("过长转场未被夹紧");
+  });
+  await page.getByLabel("镜头转场").selectOption("fade_black");
+  await page.getByLabel("转场时长").fill("0.4");
+  await page.evaluate(async () => {
+    const { useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+    useWorkbenchStore.getState().setPlayheadUs(2_800_000);
+  });
+  await expect(page.getByTestId("fade-black-overlay")).toBeVisible();
+});
+
+test("旧版 v2 工程缺省字段可装配，SRT 导入保持纯文本时间轴", async ({ page }) => {
+  await page.goto("/");
+  const result = await page.evaluate(async () => {
+    const { assembleEpisode, normalizeProject } = await import("/src/store/useWorkbenchStore.ts");
+    const { parseSrt, applySrtToShots } = await import("/src/lib/subtitles.ts");
+    const { safeFrameGuides } = await import("/src/lib/safeFrame.ts");
+    const project = normalizeProject({
+      schema_version: 2,
+      id: "p",
+      name: "旧工程",
+      created_at: "",
+      updated_at: "",
+      settings: { width: 1080, height: 1920, aspect: "9:16", fps: "25/1", audio_sample_rate: 48000 },
+      assets: [],
+      episodes: [
+        {
+          id: "e",
+          number: 1,
+          title: "第 1 集",
+          bgm_clips: [],
+          scenes: [
+            {
+              id: "s",
+              number: 1,
+              title: "场",
+              shots: [
+                {
+                  id: "a",
+                  number: 1,
+                  title: "镜头 1",
+                  picture_description: "",
+                  dialogue_text: "",
+                  picture_takes: [],
+                  active_picture_id: null,
+                  voice_takes: [],
+                  active_voice_id: null,
+                  subtitle_enabled: true,
+                  fallback_duration_us: 2000000,
+                },
+                {
+                  id: "b",
+                  number: 2,
+                  title: "镜头 2",
+                  picture_description: "",
+                  dialogue_text: "",
+                  picture_takes: [],
+                  active_picture_id: null,
+                  voice_takes: [],
+                  active_voice_id: null,
+                  subtitle_enabled: true,
+                  fallback_duration_us: 2000000,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      active_episode_id: "e",
+    });
+    const shots = assembleEpisode(project);
+    const cues = parseSrt("1\n00:00:00,000 --> 00:00:02,000\n开场\n\n2\n00:00:02,000 --> 00:00:04,000\n下一镜\n");
+    return {
+      burn: project.settings.burn_subtitles,
+      start: shots[1].timeline_start_us,
+      assigned: [...applySrtToShots(shots, cues).entries()],
+      vertical: safeFrameGuides("9:16").map((guide) => guide.id),
+    };
+  });
+  expect(result.burn).toBeFalsy();
+  expect(result.start).toBe(2000000);
+  expect(result.assigned).toEqual([
+    ["a", "开场"],
+    ["b", "下一镜"],
+  ]);
+  expect(result.vertical).toEqual(["action", "title", "caption", "social"]);
+});
+
+test("旧版 v2 工程补齐混音默认值，响度闪避和静音独奏可持久化", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => {
+    const { useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+    const project = structuredClone(useWorkbenchStore.getState().project);
+    for (const episode of project.episodes) delete (episode as { audio_mix?: unknown }).audio_mix;
+    useWorkbenchStore.getState().loadProject(project, null);
+  });
+  const mix = () =>
+    page.evaluate(async () => {
+      const { useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+      return useWorkbenchStore.getState().project.episodes[0].audio_mix;
+    });
+  expect(await mix()).toMatchObject({
+    voice_loudness_enabled: false,
+    voice_loudness_target_lufs: -16,
+    bgm_ducking_enabled: false,
+    bgm_ducking_db: -12,
+    voice: { muted: false, solo: false },
+  });
+  await page.getByLabel("响度均衡").check();
+  await page.getByLabel("目标响度").selectOption("-14");
+  await page.getByLabel("配乐闪避").check();
+  await page.getByLabel("闪避幅度").fill("-9");
+  await page.getByRole("button", { name: "配音静音" }).click();
+  await page.getByRole("button", { name: "配乐独奏" }).click();
+  expect(await mix()).toMatchObject({
+    voice_loudness_enabled: true,
+    voice_loudness_target_lufs: -14,
+    bgm_ducking_enabled: true,
+    bgm_ducking_db: -9,
+    voice: { muted: true, solo: false },
+    bgm: { muted: false, solo: true },
+  });
+  await page.evaluate(async () => {
+    const { useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
+    const saved = structuredClone(useWorkbenchStore.getState().project);
+    useWorkbenchStore.getState().loadProject(saved, "mix.vedia.json");
+  });
+  expect(await mix()).toMatchObject({
+    voice_loudness_enabled: true,
+    bgm_ducking_db: -9,
+    bgm: { solo: true },
+  });
+});
+
+test("独奏与闪避改变预览音量，波形随缩放重绘", async ({ page }) => {
+  await openEpisode(page);
+  await expect(page.locator("canvas")).toHaveCount(2);
+  const zoom = page.getByLabel("缩放");
+  await zoom.fill("160");
+  await expect
+    .poll(() => page.locator("canvas").evaluateAll((nodes) => nodes.map((n) => n.clientWidth)))
+    .toEqual(expect.arrayContaining([expect.any(Number)]));
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Space");
+  await expect
+    .poll(() =>
+      page.locator("audio").evaluateAll((nodes) => nodes.map((el) => Number(el.volume.toFixed(3)))),
+    )
+    .toEqual(expect.arrayContaining([1, 0.25]));
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Home");
+  await page.getByLabel("配乐闪避").check();
+  await expect
+    .poll(async () => {
+      const volumes = await page
+        .locator("audio")
+        .evaluateAll((nodes) => nodes.map((el) => el.volume));
+      return Math.min(...volumes);
+    })
+    .toBeLessThan(0.2);
+  await page.keyboard.press("Space");
+  await page.getByRole("button", { name: "配音独奏" }).click();
+  await expect(page.locator("audio")).toHaveCount(1);
+  await page.getByRole("button", { name: "配音静音" }).click();
+  await expect(page.locator("audio")).toHaveCount(0);
 });

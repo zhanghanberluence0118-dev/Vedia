@@ -1,6 +1,8 @@
 import { uid } from "./time";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { clearLoudnessCache } from "./loudness";
+import { clearWaveformCache } from "./waveform";
 import type {
   Asset,
   FcpxmlExportResult,
@@ -25,6 +27,52 @@ export function toPlayableUrl(localPath: string | null | undefined): string | nu
     return convertFileSrc(localPath);
   }
   return localPath;
+}
+
+export interface PreviewInspect {
+  source_path: string;
+  kind: string;
+  video_codec: string | null;
+  audio_codec: string | null;
+  pix_fmt: string | null;
+  width: number | null;
+  height: number | null;
+  likely_webview_playable: boolean;
+  diagnostic: string;
+}
+
+export interface PreviewProxyResult {
+  source_path: string;
+  preview_path: string;
+  reused: boolean;
+  encoder_used: string;
+  bytes: number;
+}
+
+export interface PreviewCacheStatus {
+  directory: string;
+  files: number;
+  bytes: number;
+  limit_bytes: number;
+}
+
+export async function inspectPreview(path: string): Promise<PreviewInspect | null> {
+  if (!isTauriEnv() || path.startsWith("blob:")) return null;
+  return invoke<PreviewInspect>("inspect_preview_cmd", { path });
+}
+
+export async function preparePreviewProxy(path: string): Promise<PreviewProxyResult> {
+  return invoke<PreviewProxyResult>("prepare_preview_proxy_cmd", { path });
+}
+
+export async function previewCacheStatus(): Promise<PreviewCacheStatus | null> {
+  if (!isTauriEnv()) return null;
+  return invoke<PreviewCacheStatus>("preview_cache_status_cmd");
+}
+
+export async function clearPreviewCache(): Promise<PreviewCacheStatus | null> {
+  if (!isTauriEnv()) return null;
+  return invoke<PreviewCacheStatus>("clear_preview_cache_cmd");
 }
 
 export async function getToolchainStatus(): Promise<ToolchainStatus> {
@@ -56,6 +104,11 @@ export async function openProjectDialog(): Promise<{ path: string; project: Proj
   if (!selected || typeof selected !== "string") return null;
   const project = await invoke<Project>("open_project", { path: selected });
   return { path: selected, project };
+}
+
+export async function openProjectPath(path: string): Promise<{ path: string; project: Project }> {
+  const project = await invoke<Project>("open_project", { path });
+  return { path, project };
 }
 
 export async function saveProjectDialog(
@@ -161,6 +214,24 @@ export async function exportFcpxmlDialog(project: Project): Promise<FcpxmlExport
   });
   if (!outputPath) return null;
   return invoke<FcpxmlExportResult>("export_fcpxml_cmd", { project, outputPath });
+}
+
+export async function importSrtDialog(project: Project): Promise<Project | null> {
+  if (!isTauriEnv()) return null;
+  const selected = await open({
+    title: "导入标准 SRT 字幕",
+    multiple: false,
+    filters: [{ name: "SRT 字幕", extensions: ["srt"] }],
+  });
+  if (!selected || typeof selected !== "string") return null;
+  return invoke<Project>("import_srt_cmd", { project, path: selected });
+}
+
+export async function clearMediaCache(): Promise<number> {
+  clearWaveformCache();
+  clearLoudnessCache();
+  if (!isTauriEnv()) return 0;
+  return invoke<number>("clear_media_cache_cmd");
 }
 
 export async function exportDocumentDialog(project: Project, kind: "csv" | "srt" | "retakes") {

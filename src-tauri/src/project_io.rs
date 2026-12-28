@@ -6,6 +6,7 @@ use std::path::Path;
 
 pub fn save_project_file(path: &Path, project: &mut Project) -> Result<(), VediaError> {
     crate::documents::protect_sources(project, path)?;
+    project.normalize();
     project.updated_at = now_iso();
     let json = serde_json::to_string_pretty(project)
         .map_err(|e| VediaError::new("serialize_error", format!("序列化项目失败：{e}")))?;
@@ -14,7 +15,7 @@ pub fn save_project_file(path: &Path, project: &mut Project) -> Result<(), Vedia
 
 pub fn load_project_file(path: &Path) -> Result<Project, VediaError> {
     let text = fs::read_to_string(path).map_err(|e| VediaError::io("读取项目文件", e))?;
-    let project: Project = serde_json::from_str(&text)
+    let mut project: Project = serde_json::from_str(&text)
         .map_err(|e| VediaError::new("invalid_project", format!("项目文件格式错误：{e}")))?;
     if project.schema_version != SCHEMA_VERSION {
         return Err(VediaError::new(
@@ -32,6 +33,7 @@ pub fn load_project_file(path: &Path) -> Result<Project, VediaError> {
     {
         return Err(VediaError::new("invalid_episode", "工程没有有效的当前集。"));
     }
+    project.normalize();
     Ok(project)
 }
 
@@ -82,6 +84,7 @@ pub fn parse_script_into_scenes(raw: &str) -> Vec<Scene> {
             subtitle_enabled: !dialogue.trim().is_empty(),
             fallback_duration_us: 3_000_000,
             review_marks: Vec::new(),
+            transition_out: crate::model::ShotTransition::default(),
         });
     };
 

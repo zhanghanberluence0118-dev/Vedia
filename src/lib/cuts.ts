@@ -8,13 +8,30 @@ export function snapshot(content: CutContent, name: string): EpisodeCut {
     created_at: new Date().toISOString(),
     scenes: content.scenes,
     bgm_clips: content.bgm_clips,
+    audio_mix: content.audio_mix,
   };
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a == null || b == null || typeof a !== typeof b) return false;
+  if (typeof a !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, i) => sameValue(item, b[i]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  return keys.every((key) => sameValue(left[key], right[key]));
 }
 
 export function sameCut(a: CutContent, b: CutContent) {
   return (
-    JSON.stringify(a.scenes) === JSON.stringify(b.scenes) &&
-    JSON.stringify(a.bgm_clips) === JSON.stringify(b.bgm_clips)
+    sameValue(a.scenes, b.scenes) &&
+    sameValue(a.bgm_clips, b.bgm_clips) &&
+    sameValue(a.audio_mix ?? null, b.audio_mix ?? null)
   );
 }
 
@@ -72,7 +89,7 @@ export function compareCuts(a: Index, b: Index): Change[] {
   const next = new Map(b.shots.map((row) => [row.shot.id, row]));
   const order = a.shots.filter((row) => next.has(row.shot.id)).map((row) => row.shot.id);
   let position = 0;
-  const different = (x: unknown, y: unknown) => JSON.stringify(x) !== JSON.stringify(y);
+  const different = (x: unknown, y: unknown) => !sameValue(x, y);
   const title = (row: Entry) => row.scene.number + " · " + row.shot.title;
   for (const to of b.shots) {
     const y = to.shot;
@@ -98,6 +115,8 @@ export function compareCuts(a: Index, b: Index): Change[] {
       details.push("台词 " + (x.dialogue_text || "无") + " → " + (y.dialogue_text || "无"));
     if (x.subtitle_enabled !== y.subtitle_enabled)
       details.push(y.subtitle_enabled ? "启用字幕" : "关闭字幕");
+    if (JSON.stringify(x.transition_out ?? null) !== JSON.stringify(y.transition_out ?? null))
+      details.push("转场变化");
     if (from.length !== to.length)
       details.push("时长 " + formatTimecode(from.length) + " → " + formatTimecode(to.length));
     const picture = takeChanges("画面", from.picture, to.picture);

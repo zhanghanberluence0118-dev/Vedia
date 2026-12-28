@@ -1,8 +1,15 @@
 use crate::error::VediaError;
 use crate::export_fcpxml::{export_fcpxml, FcpxmlExportResult};
 use crate::export_jianying::{export_jianying_draft, JianyingExportResult};
-use crate::media::{detect_toolchain, probe_asset, render_mp4, Mp4ExportResult, ToolchainStatus};
+use crate::media::{
+    cache_loudness, clear_media_cache, detect_toolchain, measure_integrated_lufs, probe_assets,
+    render_mp4, Mp4ExportResult, ToolchainStatus,
+};
 use crate::model::{Asset, Project, Scene};
+use crate::preview::{
+    clear_preview_cache, inspect_preview, prepare_preview_proxy, preview_cache_status,
+    PreviewCacheStatus, PreviewInspect, PreviewProxyResult,
+};
 use crate::project_io::{load_project_file, parse_script_into_scenes, save_project_file};
 use std::path::PathBuf;
 use std::sync::{
@@ -43,12 +50,8 @@ pub async fn probe_local_files(
         .unwrap_or_else(|_| std::env::temp_dir().join("vedia-cache"))
         .join("thumbs");
     tauri::async_runtime::spawn_blocking(move || {
-        let mut assets = Vec::with_capacity(paths.len());
-        for p in paths {
-            let asset = probe_asset(&PathBuf::from(&p), &thumb_dir)?;
-            assets.push(asset);
-        }
-        Ok(assets)
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        probe_assets(&paths, &thumb_dir)
     })
     .await
     .map_err(|e| VediaError::new("probe_failed", e.to_string()))?
@@ -144,4 +147,72 @@ pub fn export_document_cmd(
     kind: String,
 ) -> Result<PathBuf, VediaError> {
     crate::documents::export_document(&project, &PathBuf::from(output_path), &kind)
+}
+
+fn preview_dir(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_cache_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("vedia-cache"))
+        .join("preview")
+}
+
+fn media_cache_dir(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_cache_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("vedia-cache"))
+        .join("thumbs")
+}
+
+#[tauri::command]
+pub fn inspect_preview_cmd(path: String) -> Result<PreviewInspect, VediaError> {
+    inspect_preview(&PathBuf::from(path))
+}
+
+#[tauri::command]
+pub async fn prepare_preview_proxy_cmd(
+    app: AppHandle,
+    path: String,
+) -> Result<PreviewProxyResult, VediaError> {
+    let cache = preview_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || prepare_preview_proxy(&PathBuf::from(path), &cache))
+        .await
+        .map_err(|e| VediaError::new("preview_failed", e.to_string()))?
+}
+
+#[tauri::command]
+pub fn preview_cache_status_cmd(app: AppHandle) -> PreviewCacheStatus {
+    preview_cache_status(&preview_dir(&app))
+}
+
+#[tauri::command]
+pub fn clear_preview_cache_cmd(app: AppHandle) -> Result<PreviewCacheStatus, VediaError> {
+    clear_preview_cache(&preview_dir(&app))
+}
+
+#[tauri::command]
+pub fn import_srt_cmd(mut project: Project, path: String) -> Result<Project, VediaError> {
+    let text = std::fs::read_to_string(&path).map_err(|e| VediaError::io("读取字幕文件", e))?;
+    crate::subtitles::apply_srt_to_project(&mut project, &text)?;
+    Ok(project)
+}
+
+#[tauri::command]
+pub async fn measure_loudness_cmd(
+    app: AppHandle,
+    path: String,
+    asset_id: String,
+) -> Result<f32, VediaError> {
+    let cache_dir = media_cache_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let lufs = measure_integrated_lufs(&PathBuf::from(&path))?;
+        let _ = cache_loudness(&cache_dir, &asset_id, lufs);
+        Ok(lufs)
+    })
+    .await
+    .map_err(|e| VediaError::new("loudness_failed", e.to_string()))?
+}
+
+#[tauri::command]
+pub fn clear_media_cache_cmd(app: AppHandle) -> Result<u64, VediaError> {
+    clear_media_cache(&media_cache_dir(&app))
 }

@@ -1,6 +1,6 @@
 use crate::error::VediaError;
 use crate::model::{AssetKind, Project};
-use crate::timeutil::{new_id, parse_fps};
+use crate::timeutil::{frame_at, frames_to_us, new_id, parse_fps};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs;
@@ -22,7 +22,7 @@ pub fn export_jianying_draft(
     project: &Project,
     parent_dir: &Path,
 ) -> Result<JianyingExportResult, VediaError> {
-    let assembled = project.assemble_active_episode();
+    let assembled = project.assemble_hard_cuts();
     if assembled.is_empty() {
         return Err(VediaError::new(
             "empty_episode",
@@ -33,6 +33,7 @@ pub fn export_jianying_draft(
     let ep = project
         .active_episode()
         .ok_or_else(|| VediaError::new("no_episode", "找不到当前集"))?;
+    let mix = ep.audio_mix.clone();
     let draft_name = format!(
         "{}_{}",
         sanitize_name(&project.name),
@@ -56,8 +57,15 @@ pub fn export_jianying_draft(
     };
 
     let (fps_n, fps_d) = parse_fps(&project.settings.fps);
+    let fps = project.settings.fps.as_str();
     let fps_f = (fps_n as f64) / (fps_d as f64);
     let total_duration_us: i64 = assembled.iter().map(|s| s.duration_us).sum();
+    let snap = |us: i64| frames_to_us(frame_at(us, fps), fps);
+    let span = |start: i64, duration: i64| {
+        let start_f = frame_at(start, fps);
+        let end_f = frame_at(start + duration, fps).max(start_f + 1);
+        (frames_to_us(start_f, fps), frames_to_us(end_f - start_f, fps))
+    };
 
     let mut videos_mat: Vec<Value> = Vec::new();
     let mut audios_mat: Vec<Value> = Vec::new();
@@ -88,18 +96,23 @@ pub fn export_jianying_draft(
                 "has_audio": asset.has_audio,
             }));
 
+            let (target_start, target_dur) = span(shot.timeline_start_us, shot.duration_us);
             video_segments.push(json!({
                 "id": seg_id,
                 "material_id": mat_id,
                 "source_timerange": {
-                    "start": take.trim_in_us,
-                    "duration": shot.duration_us
+                    "start": snap(take.trim_in_us),
+                    "duration": target_dur
                 },
                 "target_timerange": {
-                    "start": shot.timeline_start_us,
-                    "duration": shot.duration_us
+                    "start": target_start,
+                    "duration": target_dur
                 },
-                "volume": take.volume,
+                "volume": if mix.track_audible(&mix.picture) {
+                    take.volume
+                } else {
+                    0.0
+                },
                 "speed": 1.0,
                 "visible": true,
                 "clip": {
@@ -112,34 +125,38 @@ pub fn export_jianying_draft(
             }));
         }
 
-        if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
-            let mat_id = new_id().to_uppercase();
-            let seg_id = new_id().to_uppercase();
-            let vdur = (vtake.trim_out_us - vtake.trim_in_us)
-                .max(100_000)
-                .min(shot.duration_us);
-            audios_mat.push(json!({
-                "id": mat_id,
-                "type": "extract_music",
-                "path": vasset.source_path,
-                "name": vasset.file_name,
-                "duration": vasset.duration_us,
-            }));
-            voice_segments.push(json!({
-                "id": seg_id,
-                "material_id": mat_id,
-                "source_timerange": {
-                    "start": vtake.trim_in_us,
-                    "duration": vdur
-                },
-                "target_timerange": {
-                    "start": shot.timeline_start_us,
-                    "duration": vdur
-                },
-                "volume": vtake.volume,
-                "speed": 1.0,
-                "visible": true
-            }));
+        if mix.track_audible(&mix.voice) {
+            if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
+                let mat_id = new_id().to_uppercase();
+                let seg_id = new_id().to_uppercase();
+                let vdur = (vtake.trim_out_us - vtake.trim_in_us)
+                    .max(100_000)
+                    .min(shot.duration_us);
+                let (voice_start, voice_dur) = span(shot.timeline_start_us, vdur);
+                let voice_src = snap(vtake.trim_in_us);
+                audios_mat.push(json!({
+                    "id": mat_id,
+                    "type": "extract_music",
+                    "path": vasset.source_path,
+                    "name": vasset.file_name,
+                    "duration": vasset.duration_us,
+                }));
+                voice_segments.push(json!({
+                    "id": seg_id,
+                    "material_id": mat_id,
+                    "source_timerange": {
+                        "start": voice_src,
+                        "duration": voice_dur
+                    },
+                    "target_timerange": {
+                        "start": voice_start,
+                        "duration": voice_dur
+                    },
+                    "volume": vtake.volume,
+                    "speed": 1.0,
+                    "visible": true
+                }));
+            }
         }
 
         if shot.subtitle_enabled && !shot.dialogue_text.trim().is_empty() {
@@ -169,12 +186,13 @@ pub fn export_jianying_draft(
                 "font_size": 8.0,
                 "alignment": 1
             }));
+            let (text_start, text_dur) = span(shot.timeline_start_us, shot.duration_us);
             text_segments.push(json!({
                 "id": seg_id,
                 "material_id": mat_id,
                 "target_timerange": {
-                    "start": shot.timeline_start_us,
-                    "duration": shot.duration_us
+                    "start": text_start,
+                    "duration": text_dur
                 },
                 "visible": true,
                 "clip": {
@@ -187,7 +205,7 @@ pub fn export_jianying_draft(
     }
 
     for bgm in &ep.bgm_clips {
-        if bgm.muted {
+        if bgm.muted || !mix.track_audible(&mix.bgm) {
             continue;
         }
         if let Some(asset) = project.asset(&bgm.asset_id) {
@@ -198,6 +216,8 @@ pub fn export_jianying_draft(
             if dur <= 0 {
                 continue;
             }
+            let (bgm_start, bgm_dur) = span(bgm.timeline_start_us, dur);
+            let bgm_src = snap(bgm.trim_in_us);
             audios_mat.push(json!({
                 "id": mat_id,
                 "type": "music",
@@ -209,12 +229,12 @@ pub fn export_jianying_draft(
                 "id": seg_id,
                 "material_id": mat_id,
                 "source_timerange": {
-                    "start": bgm.trim_in_us,
-                    "duration": dur
+                    "start": bgm_src,
+                    "duration": bgm_dur
                 },
                 "target_timerange": {
-                    "start": bgm.timeline_start_us,
-                    "duration": dur
+                    "start": bgm_start,
+                    "duration": bgm_dur
                 },
                 "volume": bgm.volume,
                 "speed": 1.0,
@@ -266,7 +286,7 @@ pub fn export_jianying_draft(
         "new_version": "110.0.0",
         "name": draft_name,
         "fps": fps_f,
-        "duration": total_duration_us,
+        "duration": snap(total_duration_us),
         "canvas_config": {
             "width": project.settings.width,
             "height": project.settings.height,
@@ -288,7 +308,7 @@ pub fn export_jianying_draft(
         "draft_root_path": parent_dir.to_string_lossy(),
         "tm_draft_create": now_us,
         "tm_draft_modified": now_us,
-        "tm_duration": total_duration_us,
+        "tm_duration": snap(total_duration_us),
         "draft_removable_storage_device": ""
     });
 
@@ -310,7 +330,7 @@ pub fn export_jianying_draft(
         video_segments: videos_mat.len(),
         audio_segments: audios_mat.len(),
         subtitle_segments: texts_mat.len(),
-        total_duration_us,
+        total_duration_us: snap(total_duration_us),
     })
 }
 
@@ -348,6 +368,7 @@ mod tests {
             height: Some(1920),
             has_audio: true,
             thumbnail_path: None,
+            peaks_path: None,
         };
         proj.assets.push(asset);
         let shot = &mut proj.episodes[0].scenes[0].shots[0];
