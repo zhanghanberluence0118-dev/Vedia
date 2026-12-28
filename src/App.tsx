@@ -54,6 +54,8 @@ export default function App() {
       if (typing) {
         return;
       }
+      const rangeFocused =
+        target?.tagName === "INPUT" && (target as HTMLInputElement).type === "range";
 
       const state = useWorkbenchStore.getState();
 
@@ -68,6 +70,7 @@ export default function App() {
         state.redo();
         return;
       }
+      if (rangeFocused) return;
       if ((e.key === "b" || e.key === "B" || e.code === "KeyB") && !e.altKey) {
         e.preventDefault();
         if (!e.repeat) state.splitAtPlayhead();

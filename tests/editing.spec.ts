@@ -102,7 +102,12 @@ test("波纹删除多选镜头后后续镜头前移，并可整步撤销", async
 
 test("变速改变时间线时长，多选批量变速可一步撤销", async ({ page }) => {
   await openEpisode(page);
+  await page.keyboard.press("Period");
+  const beforeEnd = (await snapshot(page)).playhead;
   await page.getByLabel("镜头变速").fill("2");
+  await page.getByLabel("镜头变速").focus();
+  await page.keyboard.press("End");
+  expect((await snapshot(page)).playhead).toBe(beforeEnd);
   let state = await snapshot(page);
   expect(state.shots[0].speed).toBe(2);
   expect(state.shots[0].duration).toBe(1500000);
