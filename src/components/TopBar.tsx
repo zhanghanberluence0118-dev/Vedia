@@ -27,6 +27,8 @@ import {
 } from "../lib/api";
 import { ProjectMenu } from "./ProjectMenu";
 import { useRecovery, type Draft } from "../lib/recovery";
+import { useProjectSnapshots } from "../lib/snapshots";
+import { normalizeProject } from "../lib/project";
 import type { Project } from "../types/vedia";
 import { blankProject, useWorkbenchStore } from "../store/useWorkbenchStore";
 
@@ -43,6 +45,7 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
   const [menu, setMenu] = useState(false);
   const dirty = saved !== project;
   const recovery = useRecovery(project, dirty);
+  const snapshots = useProjectSnapshots(project, dirty);
   const hasRecovery = recovery.drafts.length > 0;
   const showMenu = () => {
     useWorkbenchStore.getState().setIsPlaying(false);
@@ -195,10 +198,10 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
     }
   };
 
-  const handleExportMp4 = async () => {
+  const handleExportMp4 = async (presetId?: string) => {
     try {
       setBusy("正在导出 H.264 MP4...");
-      const res = await exportMp4Dialog(project, setJob);
+      const res = await exportMp4Dialog(project, setJob, presetId);
       if (res) {
         showToast(
           "success",
@@ -280,6 +283,20 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
             void handleSave(true);
           }}
           restore={(d) => void replace(d)}
+          snapshots={snapshots.snapshots}
+          lastSnapshot={snapshots.lastSnapshot}
+          snapshotFailed={snapshots.snapshotFailed}
+          restoreSnapshot={(snapshot) => {
+            void snapshots.restoreSnapshot(snapshot).then((next) => {
+              loadProject(normalizeProject(next), projectPath);
+              setSaved(null);
+              setMenu(false);
+              showToast("success", "已恢复工程快照，请确认后保存。");
+            }).catch((err) => showToast("error", errorMessage(err)));
+          }}
+          clearSnapshots={() => {
+            void snapshots.clearSnapshots().then(() => showToast("success", "已清理全部工程快照。"));
+          }}
         />
       )}
       {/* Brand + Project Meta */}
@@ -436,13 +453,12 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
         <ExportReview
           inspect={inspect}
           cancel={() => setReview(null)}
-          proceed={() => {
+          showPresets={review === "mp4"}
+          proceed={(presetId) => {
             setReview(null);
-            void {
-              mp4: handleExportMp4,
-              jianying: handleExportJianying,
-              fcpxml: handleExportFcpxml,
-            }[review]();
+            if (review === "mp4") void handleExportMp4(presetId);
+            else if (review === "jianying") void handleExportJianying();
+            else void handleExportFcpxml();
           }}
         />
       )}

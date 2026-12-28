@@ -1,9 +1,17 @@
 use crate::error::VediaError;
 use crate::export_fcpxml::{export_fcpxml, FcpxmlExportResult};
 use crate::export_jianying::{export_jianying_draft, JianyingExportResult};
-use crate::media::{detect_toolchain, probe_asset, render_mp4, Mp4ExportResult, ToolchainStatus};
+use crate::export_presets::{
+    builtin_presets, estimate_export, missing_export_media, ExportEstimate, ExportPreset, MissingMedia,
+};
+use crate::media::{
+    detect_toolchain, probe_asset, render_mp4_with_preset, Mp4ExportResult, ToolchainStatus,
+};
 use crate::model::{Asset, Project, Scene};
 use crate::project_io::{load_project_file, parse_script_into_scenes, save_project_file};
+use crate::snapshots::{
+    clear_snapshots, list_snapshots, restore_snapshot, write_snapshot, SnapshotInfo,
+};
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -82,6 +90,7 @@ pub async fn export_mp4_cmd(
     output_path: String,
     job_id: String,
     progress: tauri::ipc::Channel<u8>,
+    preset_id: Option<String>,
     job: tauri::State<'_, ExportJob>,
 ) -> Result<Mp4ExportResult, VediaError> {
     let flag = Arc::new(AtomicBool::new(false));
@@ -95,16 +104,82 @@ pub async fn export_mp4_cmd(
         }
         *active = Some((job_id, flag.clone()));
     }
+    let missing = missing_export_media(&project);
+    if !missing.is_empty() {
+        if let Ok(mut active) = job.0.lock() {
+            *active = None;
+        }
+        let detail = missing
+            .iter()
+            .map(|m| format!("{} · {}", m.reason, m.file_name))
+            .collect::<Vec<_>>()
+            .join("；");
+        return Err(VediaError::new(
+            "missing_file",
+            format!("导出前发现缺失素材：{detail}"),
+        ));
+    }
     let result = tauri::async_runtime::spawn_blocking(move || {
-        render_mp4(&project, &PathBuf::from(output_path), &flag, |percent| {
-            let _ = progress.send(percent);
-        })
+        render_mp4_with_preset(
+            &project,
+            &PathBuf::from(output_path),
+            preset_id.as_deref(),
+            &flag,
+            |percent| {
+                let _ = progress.send(percent);
+            },
+        )
     })
     .await;
     if let Ok(mut active) = job.0.lock() {
         *active = None;
     }
     result.map_err(|e| VediaError::new("export_failed", e.to_string()))?
+}
+
+#[tauri::command]
+pub fn list_export_presets() -> Vec<ExportPreset> {
+    builtin_presets()
+}
+
+#[tauri::command]
+pub fn estimate_export_cmd(
+    project: Project,
+    preset_id: Option<String>,
+) -> Result<ExportEstimate, VediaError> {
+    estimate_export(&project, preset_id.as_deref())
+}
+
+#[tauri::command]
+pub fn missing_export_media_cmd(project: Project) -> Vec<MissingMedia> {
+    missing_export_media(&project)
+}
+
+fn snapshot_root(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("vedia-data"))
+        .join("snapshots")
+}
+
+#[tauri::command]
+pub fn write_snapshot_cmd(app: AppHandle, project: Project) -> Result<SnapshotInfo, VediaError> {
+    write_snapshot(&snapshot_root(&app), &project)
+}
+
+#[tauri::command]
+pub fn list_snapshots_cmd(app: AppHandle, project_id: String) -> Result<Vec<SnapshotInfo>, VediaError> {
+    list_snapshots(&snapshot_root(&app), &project_id)
+}
+
+#[tauri::command]
+pub fn restore_snapshot_cmd(path: String) -> Result<Project, VediaError> {
+    restore_snapshot(&PathBuf::from(path))
+}
+
+#[tauri::command]
+pub fn clear_snapshots_cmd(app: AppHandle, project_id: String) -> Result<usize, VediaError> {
+    clear_snapshots(&snapshot_root(&app), &project_id)
 }
 
 #[tauri::command]

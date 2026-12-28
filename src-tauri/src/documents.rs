@@ -255,9 +255,93 @@ fn retake_list(project: &Project, shots: &[AssembledShot]) -> Result<Vec<u8>, Ve
         .map_err(|e| VediaError::new("csv_error", e.to_string()))
 }
 
+fn marker_status_label(status: &str) -> &'static str {
+    if status == "resolved" {
+        "已解决"
+    } else {
+        "待改"
+    }
+}
+
+fn review_items(project: &Project, shots: &[AssembledShot]) -> Vec<serde_json::Value> {
+    let mut items = Vec::new();
+    if let Some(ep) = project.active_episode() {
+        for marker in &ep.markers {
+            items.push(serde_json::json!({
+                "kind": "marker",
+                "id": marker.id,
+                "time_us": marker.time_us,
+                "timecode": crate::timeutil::srt_timestamp(marker.time_us).replace(',', "."),
+                "status": marker.status,
+                "status_label": marker_status_label(&marker.status),
+                "text": marker.text,
+            }));
+        }
+        for (item, shot) in shots.iter().zip(ep.scenes.iter().flat_map(|s| s.shots.iter())) {
+            for mark in &shot.review_marks {
+                let time = item.timeline_start_us + mark.offset_us.clamp(0, item.duration_us.saturating_sub(1));
+                items.push(serde_json::json!({
+                    "kind": "review",
+                    "id": mark.id,
+                    "time_us": time,
+                    "timecode": crate::timeutil::srt_timestamp(time).replace(',', "."),
+                    "status": if mark.resolved { "resolved" } else { "pending" },
+                    "status_label": if mark.resolved { "已解决" } else { "待改" },
+                    "category": mark.category,
+                    "text": mark.text,
+                    "shot": shot.title,
+                }));
+            }
+        }
+    }
+    items.sort_by_key(|item| item.get("time_us").and_then(|v| v.as_i64()).unwrap_or(0));
+    items
+}
+
+fn review_markdown(project: &Project, shots: &[AssembledShot]) -> Result<Vec<u8>, VediaError> {
+    let ep = project
+        .active_episode()
+        .ok_or_else(|| VediaError::new("invalid_episode", "未找到本集"))?;
+    let items = review_items(project, shots);
+    if items.is_empty() {
+        return Err(VediaError::new("empty_review", "本集没有审片意见。"));
+    }
+    let mut text = format!("# 审片意见 · {} · {}\n\n", project.name, ep.title);
+    for item in items {
+        let status = item["status_label"].as_str().unwrap_or("待改");
+        let time = item["timecode"].as_str().unwrap_or("00:00:00.000");
+        let body = item["text"].as_str().unwrap_or("").replace('\n', " ");
+        text.push_str(&format!("- [{status}] `{time}` {body}\n"));
+    }
+    Ok(text.into_bytes())
+}
+
+fn review_json(project: &Project, shots: &[AssembledShot]) -> Result<Vec<u8>, VediaError> {
+    let ep = project
+        .active_episode()
+        .ok_or_else(|| VediaError::new("invalid_episode", "未找到本集"))?;
+    let items = review_items(project, shots);
+    if items.is_empty() {
+        return Err(VediaError::new("empty_review", "本集没有审片意见。"));
+    }
+    let payload = serde_json::json!({
+        "schema_version": project.schema_version,
+        "project": project.name,
+        "episode": ep.title,
+        "items": items,
+    });
+    serde_json::to_vec_pretty(&payload)
+        .map_err(|e| VediaError::new("serialize_error", format!("序列化审片清单失败：{e}")))
+}
+
 pub fn export_document(project: &Project, path: &Path, kind: &str) -> Result<PathBuf, VediaError> {
-    let extension = if kind == "retakes" { "csv" } else { kind };
-    if !matches!(kind, "csv" | "srt" | "retakes")
+    let extension = match kind {
+        "retakes" => "csv",
+        "review_md" => "md",
+        "review_json" => "json",
+        other => other,
+    };
+    if !matches!(kind, "csv" | "srt" | "retakes" | "review_md" | "review_json")
         || !path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
@@ -276,6 +360,10 @@ pub fn export_document(project: &Project, path: &Path, kind: &str) -> Result<Pat
         retake_list(project, &shots)?
     } else if kind == "csv" {
         shot_list(project, &shots)?
+    } else if kind == "review_md" {
+        review_markdown(project, &shots)?
+    } else if kind == "review_json" {
+        review_json(project, &shots)?
     } else {
         subtitles(&shots).into_bytes()
     };

@@ -117,6 +117,7 @@ export async function parseStoryboardScript(text: string): Promise<Scene[]> {
 export async function exportMp4Dialog(
   project: Project,
   report: (job: { id: string; percent: number }) => void,
+  presetId?: string | null,
 ): Promise<Mp4ExportResult | null> {
   const outputPath = await save({
     title: "导出 H.264 MP4 成片",
@@ -137,6 +138,7 @@ export async function exportMp4Dialog(
       outputPath,
       jobId,
       progress,
+      presetId: presetId ?? null,
     });
   } finally {
     active = false;
@@ -163,11 +165,23 @@ export async function exportFcpxmlDialog(project: Project): Promise<FcpxmlExport
   return invoke<FcpxmlExportResult>("export_fcpxml_cmd", { project, outputPath });
 }
 
-export async function exportDocumentDialog(project: Project, kind: "csv" | "srt" | "retakes") {
+export async function exportDocumentDialog(
+  project: Project,
+  kind: "csv" | "srt" | "retakes" | "review_md" | "review_json",
+) {
   const episode = project.episodes.find((ep) => ep.id === project.active_episode_id);
   const name = `${project.name} - ${episode?.title ?? "本集"}`.replace(/[\\/:*?"<>|]/g, "_");
-  const title = kind === "csv" ? "分镜清单" : kind === "retakes" ? "补镜清单" : "字幕";
-  const ext = kind === "retakes" ? "csv" : kind;
+  const title =
+    kind === "csv"
+      ? "分镜清单"
+      : kind === "retakes"
+        ? "补镜清单"
+        : kind === "review_md"
+          ? "审片意见"
+          : kind === "review_json"
+            ? "审片意见"
+            : "字幕";
+  const ext = kind === "retakes" ? "csv" : kind === "review_md" ? "md" : kind === "review_json" ? "json" : kind;
   const outputPath = await save({
     title: "导出" + title,
     defaultPath: `${name} - ${title}.${ext}`,

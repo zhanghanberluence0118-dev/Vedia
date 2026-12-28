@@ -1,4 +1,5 @@
 import { snapshot, sameCut, shotLength } from "../lib/cuts";
+import { normalizeProject } from "../lib/project";
 import { create } from "zustand";
 import { uid } from "../lib/time";
 import type {
@@ -6,6 +7,7 @@ import type {
   Asset,
   BgmClip,
   Episode,
+  Marker,
   Project,
   ReviewMark,
   Scene,
@@ -41,6 +43,7 @@ function createInitialProject(): Project {
         number: 1,
         title: "第 1 集",
         bgm_clips: [],
+        markers: [],
         scenes: [
           {
             id: uid(),
@@ -190,6 +193,8 @@ interface WorkbenchState {
   moveShot: (shotId: string, direction: -1 | 1) => void;
   putReview: (shotId: string, mark: ReviewMark) => void;
   deleteReview: (shotId: string, id: string) => void;
+  putMarker: (marker: Marker) => void;
+  deleteMarker: (id: string) => void;
   updateShotText: (
     shotId: string,
     patch: {
@@ -332,8 +337,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   loadProject: (project, path) => {
+    const next = normalizeProject(project);
     set({
-      ...restoreSelection(project, null),
+      ...restoreSelection(next, null),
       projectPath: path,
       undoStack: [],
       redoStack: [],
@@ -447,6 +453,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           number: num,
           title: `第 ${num} 集`,
           bgm_clips: [],
+          markers: [],
           scenes: [
             {
               id: uid(),
@@ -651,6 +658,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       mutateProject(state, (p) => {
         const shot = findShot(p, shotId);
         if (shot) shot.review_marks = shot.review_marks?.filter((m) => m.id !== id);
+      }),
+    ),
+
+  putMarker: (marker) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        const ep = getActiveEp(p);
+        if (!ep) return;
+        const marks = (ep.markers ??= []);
+        const index = marks.findIndex((m) => m.id === marker.id);
+        if (index < 0) marks.push(marker);
+        else marks[index] = marker;
+      }),
+    ),
+
+  deleteMarker: (id) =>
+    set((state) =>
+      mutateProject(state, (p) => {
+        const ep = getActiveEp(p);
+        if (ep) ep.markers = ep.markers?.filter((m) => m.id !== id);
       }),
     ),
 

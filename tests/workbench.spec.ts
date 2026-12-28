@@ -384,7 +384,34 @@ async function desktop(page: Page) {
         }
         if (cmd === "export_document_cmd") {
           w.documentKind = data.kind;
-          return "补镜清单.csv";
+          return data.kind === "review_md"
+            ? "审片意见.md"
+            : data.kind === "review_json"
+              ? "审片意见.json"
+              : "补镜清单.csv";
+        }
+        if (cmd === "write_snapshot_cmd") {
+          w.snapshots = w.snapshots ?? [];
+          const info = {
+            id: "snap-" + w.snapshots.length,
+            path: "/tmp/" + data.project.id + "-" + w.snapshots.length + ".vedia.json",
+            created_at: new Date().toISOString(),
+            project_id: data.project.id,
+            project_name: data.project.name,
+            bytes: JSON.stringify(data.project).length,
+            project: data.project,
+          };
+          w.snapshots = [info, ...w.snapshots].slice(0, 5);
+          return info;
+        }
+        if (cmd === "list_snapshots_cmd")
+          return (w.snapshots ?? []).filter((s: any) => s.project_id === data.projectId);
+        if (cmd === "restore_snapshot_cmd")
+          return (w.snapshots ?? []).find((s: any) => s.path === data.path)?.project;
+        if (cmd === "clear_snapshots_cmd") {
+          const count = (w.snapshots ?? []).length;
+          w.snapshots = [];
+          return count;
         }
         if (cmd === "save_project") {
           w.saved = data.project;

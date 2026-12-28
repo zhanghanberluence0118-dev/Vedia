@@ -7,6 +7,17 @@ export interface ProjectSettings {
   aspect: string;
   fps: string;
   audio_sample_rate: number;
+  export_preset?: string | null;
+}
+
+export type MarkerStatus = "pending" | "resolved";
+
+export interface Marker {
+  id: string;
+  time_us: number;
+  text: string;
+  status: MarkerStatus;
+  created_at: string;
 }
 
 export interface Asset {
@@ -95,6 +106,7 @@ export interface Episode extends CutContent {
   number: number;
   title: string;
   cuts?: EpisodeCut[];
+  markers?: Marker[];
 }
 
 export interface Project {
@@ -138,6 +150,45 @@ export interface Mp4ExportResult {
   srt_path: string | null;
   encoder_used: string;
   duration_us: number;
+}
+
+export interface ExportPreset {
+  id: string;
+  label: string;
+  platforms: string;
+  aspect: string;
+  width: number;
+  height: number;
+  fps: string;
+  video_bitrate_kbps: number;
+  audio_bitrate_kbps: number;
+}
+
+export interface ExportEstimate {
+  preset_id: string;
+  duration_us: number;
+  video_bitrate_kbps: number;
+  audio_bitrate_kbps: number;
+  estimated_bytes: number;
+  width: number;
+  height: number;
+  fps: string;
+}
+
+export interface MissingMedia {
+  asset_id: string;
+  file_name: string;
+  source_path: string;
+  reason: string;
+}
+
+export interface SnapshotInfo {
+  id: string;
+  path: string;
+  created_at: string;
+  project_id: string;
+  project_name: string;
+  bytes: number;
 }
 
 export interface JianyingExportResult {

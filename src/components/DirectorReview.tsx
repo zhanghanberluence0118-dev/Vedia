@@ -11,8 +11,17 @@ import {
 } from "lucide-react";
 import { anchor, locateMark, newMark, reviewItems, type ReviewItem } from "../lib/director";
 import { errorMessage, exportDocumentDialog, isTauriEnv } from "../lib/api";
+import {
+  downloadText,
+  episodeMarkers,
+  markerStatusLabel,
+  newMarker,
+  reviewJson,
+  reviewMarkdown,
+} from "../lib/markers";
 import { formatTimecode } from "../lib/time";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
+import type { Marker } from "../types/vedia";
 
 const categories = ["接戏", "人物", "口型", "穿帮", "声音", "其他"];
 const filters = ["未解决", "待复核", "待补镜", "已解决", "全部"] as const;
@@ -27,6 +36,7 @@ export function useDirectorReview() {
     show(value);
   };
   const [editing, setEditing] = useState<ReviewItem | null>(null);
+  const [editingMarker, setEditingMarker] = useState<Marker | null>(null);
   const [focused, setFocused] = useState("");
   const [filter, setFilter] = useState<(typeof filters)[number]>("未解决");
 
@@ -34,6 +44,7 @@ export function useDirectorReview() {
     setFilter("未解决");
     setFocused("");
     setEditing(null);
+    setEditingMarker(null);
   }, [project.id, project.active_episode_id]);
 
   const jump = (item: ReviewItem, reset = false) => {
@@ -61,7 +72,42 @@ export function useDirectorReview() {
     setEditing(locateMark(shot, newMark(shot, time)));
   }, []);
 
-  return { items, open, setOpen, editing, setEditing, focused, filter, setFilter, jump, add };
+  const addMarker = useCallback(() => {
+    const state = useWorkbenchStore.getState();
+    if (state.busyLabel) return;
+    state.setIsPlaying(false);
+    setOpen(true);
+    setEditingMarker(newMarker(state.playheadUs));
+  }, []);
+
+  const jumpMarker = (marker: Marker) => {
+    const state = useWorkbenchStore.getState();
+    const shots = assembleEpisode(state.project);
+    const shot =
+      shots.find((s) => marker.time_us < s.timeline_start_us + s.duration_us) ?? shots[shots.length - 1];
+    state.setIsPlaying(false);
+    if (shot) state.selectShot(shot.shot_id, false);
+    state.setPlayheadUs(marker.time_us);
+    setOpen(true);
+    setFocused(marker.id);
+  };
+
+  return {
+    items,
+    open,
+    setOpen,
+    editing,
+    setEditing,
+    editingMarker,
+    setEditingMarker,
+    focused,
+    filter,
+    setFilter,
+    jump,
+    jumpMarker,
+    add,
+    addMarker,
+  };
 }
 
 export type ReviewControls = ReturnType<typeof useDirectorReview>;
@@ -152,6 +198,71 @@ export function ReviewEditor({ review, item }: { review: ReviewControls; item: R
   );
 }
 
+export function MarkerEditor({
+  marker,
+  close,
+  review,
+}: {
+  marker: Marker;
+  close: () => void;
+  review: ReviewControls;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [text, setText] = useState(marker.text);
+  const existing = episodeMarkers(useWorkbenchStore.getState().project).some((m) => m.id === marker.id);
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    el.querySelector("textarea")?.focus();
+    return () => el.close();
+  }, []);
+  return (
+    <dialog
+      aria-label="时间码批注"
+      ref={dialog}
+      onCancel={close}
+      className="w-[430px] text-slate-100 bg-surface-900 border border-surface-700 rounded-xl shadow-xl backdrop:bg-black/60"
+    >
+      <form
+        className="p-5 text-xs space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!text.trim()) return;
+          const updated = { ...marker, text: text.trim() };
+          useWorkbenchStore.getState().putMarker(updated);
+          review.jumpMarker(updated);
+          close();
+        }}
+      >
+        <div className="flex justify-between items-center">
+          <h2 className="font-semibold text-base">{existing ? "编辑时间码批注" : "添加时间码批注"}</h2>
+          <span className="font-mono text-indigo-300">{formatTimecode(marker.time_us)}</span>
+        </div>
+        <textarea
+          rows={4}
+          aria-label="修改意见"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          maxLength={1000}
+          placeholder="例如，这一帧口型需要重配…"
+          className="w-full p-3 resize-none leading-relaxed text-sm bg-surface-950 rounded-lg border border-surface-700 focus:border-indigo-400 outline-none"
+        />
+        <div className="flex justify-end gap-4 items-center">
+          <button type="button" onClick={close}>
+            取消
+          </button>
+          <button
+            disabled={!text.trim()}
+            className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 rounded px-4 py-2"
+          >
+            保存标记
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
 export function ReviewPanel({ review }: { review: ReviewControls }) {
   const { items, filter, setFilter, focused } = review;
   const ref = useRef<HTMLElement>(null);
@@ -159,7 +270,10 @@ export function ReviewPanel({ review }: { review: ReviewControls }) {
   const busy = useWorkbenchStore((s) => s.busyLabel);
   const looping = useWorkbenchStore((s) => s.loopRange?.reviewId);
   const { setIsPlaying, loopReview } = useWorkbenchStore.getState();
-  const { putReview, deleteReview, setBusy, showToast } = useWorkbenchStore.getState();
+  const { putReview, deleteReview, putMarker, deleteMarker, setBusy, showToast } =
+    useWorkbenchStore.getState();
+  const project = useWorkbenchStore((s) => s.project);
+  const markers = episodeMarkers(project);
   const pending = items.filter((i) => !i.mark.resolved);
   const retakes = pending.filter((i) => i.mark.redo);
   const stale = pending.filter((i) => i.reason);
@@ -209,13 +323,21 @@ export function ReviewPanel({ review }: { review: ReviewControls }) {
             <ChevronLeft size={14} />
             返回选片
           </button>
-          <button
-            onClick={review.add}
-            className="flex items-center gap-1 rounded bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5"
-          >
-            <BookmarkPlus size={14} />
-            加批注 · N
-          </button>
+          <div className="flex gap-1">
+            <button
+              onClick={review.addMarker}
+              className="flex items-center gap-1 rounded bg-surface-800 hover:bg-surface-700 px-2 py-1.5"
+            >
+              标记 · M
+            </button>
+            <button
+              onClick={review.add}
+              className="flex items-center gap-1 rounded bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5"
+            >
+              <BookmarkPlus size={14} />
+              加批注 · N
+            </button>
+          </div>
         </div>
         <div className="flex items-center justify-between">
           <strong className="text-sm">
@@ -358,6 +480,71 @@ export function ReviewPanel({ review }: { review: ReviewControls }) {
             </article>
           );
         })}
+      </div>
+      <div className="border-t border-surface-700 p-2.5 space-y-2 max-h-48 overflow-y-auto" aria-label="时间码标记">
+        <div className="flex items-center justify-between">
+          <strong>时间码标记 {markers.length}</strong>
+          <div className="flex gap-2">
+            <button
+              className="text-indigo-300"
+              onClick={() => {
+                const current = useWorkbenchStore.getState().project;
+                if (isTauriEnv()) {
+                  void exportDocumentDialog(current, "review_md")
+                    .then((path) => path && showToast("success", "已导出审片意见到 " + path))
+                    .catch((e) => showToast("error", errorMessage(e)));
+                } else {
+                  downloadText(`${current.name}-审片意见.md`, reviewMarkdown(current), "text/markdown");
+                  showToast("success", "已导出审片意见 Markdown");
+                }
+              }}
+            >
+              导出 MD
+            </button>
+            <button
+              className="text-indigo-300"
+              onClick={() => {
+                const current = useWorkbenchStore.getState().project;
+                if (isTauriEnv()) {
+                  void exportDocumentDialog(current, "review_json")
+                    .then((path) => path && showToast("success", "已导出审片意见到 " + path))
+                    .catch((e) => showToast("error", errorMessage(e)));
+                } else {
+                  downloadText(`${current.name}-审片意见.json`, reviewJson(current), "application/json");
+                  showToast("success", "已导出审片意见 JSON");
+                }
+              }}
+            >
+              导出 JSON
+            </button>
+          </div>
+        </div>
+        {!markers.length && <p className="text-slate-400">按 M 在播放头添加时间码批注。</p>}
+        {markers.map((marker) => (
+          <article key={marker.id} className="rounded-lg border border-surface-700 bg-surface-950 p-2 space-y-1">
+            <button className="block w-full text-left" onClick={() => review.jumpMarker(marker)} title="定位到标记">
+              <span className="font-mono text-sky-300">{formatTimecode(marker.time_us)}</span>
+              <span className="ml-2 text-slate-400">{markerStatusLabel(marker.status)}</span>
+              <p className="mt-1 text-slate-200">{marker.text}</p>
+            </button>
+            <div className="flex gap-3 text-[11px] text-slate-400">
+              <button
+                onClick={() =>
+                  putMarker({
+                    ...marker,
+                    status: marker.status === "resolved" ? "pending" : "resolved",
+                  })
+                }
+              >
+                {marker.status === "resolved" ? "标为待改" : "标为已解决"}
+              </button>
+              <button onClick={() => review.setEditingMarker(marker)}>编辑</button>
+              <button className="text-rose-300" onClick={() => deleteMarker(marker.id)}>
+                删除标记
+              </button>
+            </div>
+          </article>
+        ))}
       </div>
       <div className="border-t border-surface-700 p-3 flex justify-between items-center">
         <button
