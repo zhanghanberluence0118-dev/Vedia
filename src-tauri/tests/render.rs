@@ -297,3 +297,85 @@ fn mixed_sources_follow_absolute_cut_positions() {
         assert_eq!(raw.stdout.len(), offset, "{rate}");
     }
 }
+
+#[test]
+fn speed_export_aligns_silent_and_mixed_audio_shots() {
+    let tmp = Temp(std::env::temp_dir().join(format!("vedia-speed-{}", new_id())));
+    fs::create_dir_all(&tmp.0).unwrap();
+    let ffmpeg = resolve_binary("ffmpeg").expect("requires FFmpeg on PATH");
+    let voiced = tmp.0.join("有声.mp4");
+    let silent = tmp.0.join("无声.mp4");
+    for (src, path, audio) in [
+        ("testsrc2=s=320x180:d=2:r=25", &voiced, true),
+        ("testsrc2=s=320x180:d=2:r=25", &silent, false),
+    ] {
+        let mut cmd = Command::new(&ffmpeg);
+        cmd.args(["-v", "error", "-f", "lavfi", "-i", src]);
+        if audio {
+            cmd.args(["-f", "lavfi", "-i", "sine=f=440:d=2:r=48000", "-shortest"]);
+        }
+        cmd.args(["-c:v", "mpeg4"]);
+        if audio {
+            cmd.args(["-c:a", "aac"]);
+        }
+        assert!(cmd.arg(path).status().unwrap().success());
+    }
+    let voiced_asset = probe_asset(&voiced, &tmp.0).unwrap();
+    let silent_asset = probe_asset(&silent, &tmp.0).unwrap();
+    assert!(voiced_asset.has_audio);
+    assert!(!silent_asset.has_audio);
+
+    let mut project = Project::new("变速", "16:9", "25/1");
+    project.settings.width = 320;
+    project.settings.height = 180;
+    let make_take = |asset_id: &str| Take {
+        id: new_id(),
+        asset_id: asset_id.into(),
+        label: "v1".into(),
+        trim_in_us: 0,
+        trim_out_us: 2_000_000,
+        volume: 1.0,
+        rating: TakeRating::Normal,
+        note: String::new(),
+        created_at: String::new(),
+    };
+    {
+        let shots = &mut project.episodes[0].scenes[0].shots;
+        let first = make_take(&voiced_asset.id);
+        shots[0].active_picture_id = Some(first.id.clone());
+        shots[0].picture_takes.push(first);
+        shots[0].speed = 2.0;
+        shots[0].dialogue_text = "快镜".into();
+        shots.push(Shot::new(2, "慢镜"));
+        let second = make_take(&silent_asset.id);
+        shots[1].active_picture_id = Some(second.id.clone());
+        shots[1].picture_takes.push(second);
+        shots[1].speed = 0.5;
+        shots[1].dialogue_text = "慢镜".into();
+    }
+    project.assets = vec![voiced_asset, silent_asset];
+    let assembled = project.assemble_active_episode();
+    assert_eq!(assembled[0].duration_us, 1_000_000);
+    assert_eq!(assembled[1].duration_us, 4_000_000);
+    let out = tmp.0.join("变速成片.mp4");
+    let result = export_mp4(&project, &out).unwrap();
+    assert_eq!(result.duration_us, 5_000_000);
+    let probe = Command::new(resolve_binary("ffprobe").unwrap())
+        .args(["-v", "error", "-show_streams", "-of", "json"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(probe.status.success());
+    let info: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+    let streams = info["streams"].as_array().unwrap();
+    assert_eq!(streams[0]["codec_name"], "h264");
+    assert_eq!(streams[0]["nb_frames"], "125");
+    assert_eq!(streams[1]["codec_name"], "aac");
+    for stream in streams {
+        let duration = stream["duration"].as_str().unwrap().parse::<f64>().unwrap();
+        assert!((duration - 5.0).abs() < 0.08, "{stream}");
+    }
+    let srt = fs::read_to_string(result.srt_path.unwrap()).unwrap();
+    assert!(srt.contains("00:00:00,000 --> 00:00:01,000\n快镜"));
+    assert!(srt.contains("00:00:01,000 --> 00:00:05,000\n慢镜"));
+}

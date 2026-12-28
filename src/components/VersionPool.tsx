@@ -243,7 +243,10 @@ export function VersionPool() {
                                 const offset = state.playheadUs - (s?.timeline_start_us ?? 0);
                                 setComparison({
                                   id: take.id,
-                                  offset: s && offset < s.duration_us ? offset : 0,
+                                  offset:
+                                    s && offset < s.duration_us
+                                      ? Math.round(offset * (s.speed || 1))
+                                      : 0,
                                 });
                               }}
                             >

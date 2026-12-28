@@ -51,6 +51,10 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
   const projectPath = useWorkbenchStore((s) => s.projectPath);
   const undoStack = useWorkbenchStore((s) => s.undoStack);
   const redoStack = useWorkbenchStore((s) => s.redoStack);
+  const undoLabels = useWorkbenchStore((s) => s.undoLabels);
+  const redoLabels = useWorkbenchStore((s) => s.redoLabels);
+  const undoLabel = undoLabels[undoLabels.length - 1];
+  const redoLabel = redoLabels[redoLabels.length - 1];
   const toolchain = useWorkbenchStore((s) => s.toolchain);
   const busyLabel = useWorkbenchStore((s) => s.busyLabel);
 
@@ -366,6 +370,11 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
         >
           <Redo2 className="w-4 h-4" />
         </button>
+        {(undoLabel || redoLabel) && (
+          <span className="hidden lg:inline text-[10px] text-slate-400 max-w-28 truncate">
+            {undoLabel ? `可撤销 ${undoLabel}` : `可重做 ${redoLabel}`}
+          </span>
+        )}
 
         <div className="w-px h-4 bg-surface-700 mx-1" />
 

@@ -18,11 +18,28 @@ export function sameCut(a: CutContent, b: CutContent) {
   );
 }
 
-export function shotLength(shot: Shot, picture?: Take | null, voice?: Take | null) {
+export const MIN_SPEED = 0.5;
+export const MAX_SPEED = 2;
+export const MIN_SOURCE_US = 100_000;
+
+export function clampSpeed(speed?: number | null) {
+  const value = typeof speed === "number" && Number.isFinite(speed) ? speed : 1;
+  return Math.min(MAX_SPEED, Math.max(MIN_SPEED, value));
+}
+
+export function sourceLength(shot: Shot, picture?: Take | null, voice?: Take | null) {
   const take = picture ?? voice;
   return take
-    ? Math.max(100_000, take.trim_out_us - take.trim_in_us)
+    ? Math.max(MIN_SOURCE_US, take.trim_out_us - take.trim_in_us)
     : Math.max(500_000, shot.fallback_duration_us);
+}
+
+export function shotLength(shot: Shot, picture?: Take | null, voice?: Take | null) {
+  return Math.max(1, Math.round(sourceLength(shot, picture, voice) / clampSpeed(shot.speed)));
+}
+
+export function sourceOffsetUs(timelineOffsetUs: number, speed?: number | null) {
+  return Math.round(timelineOffsetUs * clampSpeed(speed));
 }
 
 export function indexCut(content: CutContent) {
@@ -100,6 +117,8 @@ export function compareCuts(a: Index, b: Index): Change[] {
       details.push(y.subtitle_enabled ? "启用字幕" : "关闭字幕");
     if (from.length !== to.length)
       details.push("时长 " + formatTimecode(from.length) + " → " + formatTimecode(to.length));
+    if (clampSpeed(x.speed) !== clampSpeed(y.speed))
+      details.push("变速 " + clampSpeed(x.speed).toFixed(2) + "x → " + clampSpeed(y.speed).toFixed(2) + "x");
     const picture = takeChanges("画面", from.picture, to.picture);
     const voice = takeChanges("配音", from.voice, to.voice);
     details.push(...picture, ...voice);

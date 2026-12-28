@@ -1,5 +1,5 @@
 use crate::error::VediaError;
-use crate::model::{Asset, AssetKind, Project};
+use crate::model::{clamp_speed, Asset, AssetKind, Project};
 use crate::timeutil::{ffmpeg_rate, new_id, parse_fps, us_to_ffmpeg, us_to_millis};
 use serde::Serialize;
 use std::fs;
@@ -276,6 +276,143 @@ fn require_audio(project: &Project, id: &str, label: &str) -> Result<(), VediaEr
     Ok(())
 }
 
+fn ffmpeg_speed(speed: f64) -> String {
+    format!("{:.3}", clamp_speed(speed))
+}
+
+/// Build the filter graph used by MP4 export. Tests inspect speed, silence and mix labels here.
+pub fn plan_mp4_filters(project: &Project) -> Result<(String, i64), VediaError> {
+    let assembled = project.assemble_active_episode();
+    if assembled.is_empty() {
+        return Err(VediaError::new(
+            "empty_episode",
+            "当前集没有任何镜头，无法导出。",
+        ));
+    }
+    let width = project.settings.width;
+    let height = project.settings.height;
+    let rate = ffmpeg_rate(&project.settings.fps);
+    let sample_rate = project.settings.audio_sample_rate;
+    let total_duration_us: i64 = assembled.iter().map(|s| s.duration_us).sum();
+    let mut input_count = 0usize;
+    let mut filter_parts: Vec<String> = Vec::new();
+    let mut v_labels: Vec<String> = Vec::new();
+    let mut a_labels: Vec<String> = Vec::new();
+    let scale_chain = format!(
+        "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate},format=yuv420p"
+    );
+    let (fps_num, fps_den) = parse_fps(&project.settings.fps);
+    let frame_at = |us: i64| {
+        let denominator = i128::from(fps_den) * 1_000_000;
+        (i128::from(us) * i128::from(fps_num) + denominator / 2) / denominator
+    };
+    for (idx, shot) in assembled.iter().enumerate() {
+        let frames =
+            frame_at(shot.timeline_start_us + shot.duration_us) - frame_at(shot.timeline_start_us);
+        if frames < 1 {
+            return Err(VediaError::new(
+                "short_shot",
+                format!("「{}」在当前帧率下不足一帧。", shot.title),
+            ));
+        }
+        let v_label = format!("v{idx}");
+        let speed = ffmpeg_speed(shot.speed);
+        if let (Some(take), Some(asset)) = (&shot.picture_take, &shot.picture_asset) {
+            let input_idx = input_count;
+            input_count += 1;
+            if asset.kind == AssetKind::Image {
+                filter_parts.push(format!(
+                    "[{input_idx}:v:0]{scale_chain},trim=end_frame={frames},setpts=PTS-STARTPTS[{v_label}]"
+                ));
+            } else {
+                filter_parts.push(format!(
+                    "[{input_idx}:v:0]trim=start={}:end={},setpts=(PTS-STARTPTS)/{speed},{scale_chain},tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}[{v_label}]",
+                    us_to_ffmpeg(take.trim_in_us),
+                    us_to_ffmpeg(take.trim_out_us)
+                ));
+                if asset.has_audio && take.volume > 0.001 {
+                    let a_label = format!("ao{idx}");
+                    let delay = us_to_millis(shot.timeline_start_us);
+                    filter_parts.push(format!(
+                        "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,atempo={speed},volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
+                        us_to_ffmpeg(take.trim_in_us),
+                        us_to_ffmpeg(take.trim_out_us),
+                        take.volume
+                    ));
+                    a_labels.push(format!("[{a_label}]"));
+                }
+            }
+        } else {
+            filter_parts.push(format!(
+                "color=c=black:s={width}x{height}:r={rate},trim=end_frame={frames},setsar=1,format=yuv420p[{v_label}]"
+            ));
+        }
+        v_labels.push(format!("[{v_label}]"));
+
+        if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
+            if vtake.volume > 0.001 {
+                let input_idx = input_count;
+                input_count += 1;
+                let a_label = format!("av{idx}");
+                let delay = us_to_millis(shot.timeline_start_us);
+                let source_end = vtake.trim_out_us.min(
+                    vtake.trim_in_us
+                        + ((shot.duration_us as f64) * clamp_speed(shot.speed)).round() as i64,
+                );
+                filter_parts.push(format!(
+                    "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,atempo={speed},volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
+                    us_to_ffmpeg(vtake.trim_in_us),
+                    us_to_ffmpeg(source_end),
+                    vtake.volume
+                ));
+                a_labels.push(format!("[{a_label}]"));
+                let _ = vasset;
+            }
+        }
+    }
+
+    if let Some(ep) = project.active_episode() {
+        for (idx, bgm) in ep.bgm_clips.iter().enumerate() {
+            if bgm.muted || bgm.volume <= 0.001 {
+                continue;
+            }
+            if project.asset(&bgm.asset_id).is_some() {
+                let input_idx = input_count;
+                input_count += 1;
+                let a_label = format!("ab{idx}");
+                let delay = us_to_millis(bgm.timeline_start_us);
+                filter_parts.push(format!(
+                    "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
+                    us_to_ffmpeg(bgm.trim_in_us),
+                    us_to_ffmpeg(bgm.trim_out_us),
+                    bgm.volume
+                ));
+                a_labels.push(format!("[{a_label}]"));
+            }
+        }
+    }
+
+    filter_parts.push(format!(
+        "{}concat=n={}:v=1:a=0[vout]",
+        v_labels.join(""),
+        v_labels.len()
+    ));
+    filter_parts.push(format!(
+        "anullsrc=channel_layout=stereo:sample_rate={sample_rate},atrim=duration={},asetpts=PTS-STARTPTS[abase]",
+        us_to_ffmpeg(total_duration_us)
+    ));
+    if a_labels.is_empty() {
+        filter_parts.push("[abase]anull[aout]".into());
+    } else {
+        let count = a_labels.len() + 1;
+        filter_parts.push(format!(
+            "[abase]{}amix=inputs={count}:duration=first:dropout_transition=0:normalize=0[aout]",
+            a_labels.join("")
+        ));
+    }
+    Ok((filter_parts.join(";"), total_duration_us))
+}
+
 /// Export active episode directly to H.264 MP4 (+ sidecar SRT subtitles).
 /// Uses Apple VideoToolbox hardware acceleration on macOS when available.
 pub fn export_mp4(project: &Project, output_path: &Path) -> Result<Mp4ExportResult, VediaError> {
@@ -360,6 +497,7 @@ pub fn render_mp4(
             ));
         }
         let v_label = format!("v{idx}");
+        let speed = ffmpeg_speed(shot.speed);
         if let (Some(take), Some(asset)) = (&shot.picture_take, &shot.picture_asset) {
             let src = Path::new(&asset.source_path);
             if !src.is_file() {
@@ -387,7 +525,7 @@ pub fn render_mp4(
             } else {
                 inputs.push(vec!["-i".into(), asset.source_path.clone()]);
                 filter_parts.push(format!(
-                    "[{input_idx}:v:0]trim=start={}:end={},setpts=PTS-STARTPTS,{scale_chain},tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}[{v_label}]",
+                    "[{input_idx}:v:0]trim=start={}:end={},setpts=(PTS-STARTPTS)/{speed},{scale_chain},tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}[{v_label}]",
                     us_to_ffmpeg(take.trim_in_us),
                     us_to_ffmpeg(take.trim_out_us)
                 ));
@@ -396,7 +534,7 @@ pub fn render_mp4(
                     let a_label = format!("ao{idx}");
                     let delay = us_to_millis(shot.timeline_start_us);
                     filter_parts.push(format!(
-                        "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
+                        "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,atempo={speed},volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
                         us_to_ffmpeg(take.trim_in_us),
                         us_to_ffmpeg(take.trim_out_us),
                         take.volume
@@ -418,10 +556,14 @@ pub fn render_mp4(
                 inputs.push(vec!["-i".into(), vasset.source_path.clone()]);
                 let a_label = format!("av{idx}");
                 let delay = us_to_millis(shot.timeline_start_us);
+                let source_end = vtake.trim_out_us.min(
+                    vtake.trim_in_us
+                        + ((shot.duration_us as f64) * clamp_speed(shot.speed)).round() as i64,
+                );
                 filter_parts.push(format!(
-                    "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
+                    "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,atempo={speed},volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
                     us_to_ffmpeg(vtake.trim_in_us),
-                    us_to_ffmpeg(vtake.trim_out_us.min(vtake.trim_in_us + shot.duration_us)),
+                    us_to_ffmpeg(source_end),
                     vtake.volume
                 ));
                 a_labels.push(format!("[{a_label}]"));

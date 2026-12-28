@@ -58,6 +58,7 @@ function SectionName({ id, title, label }: { id: string; title: string; label: s
 export function ScriptSidebar() {
   const project = useWorkbenchStore((s) => s.project);
   const selectedShotId = useWorkbenchStore((s) => s.selectedShotId);
+  const selectedShotIds = useWorkbenchStore((s) => s.selectedShotIds);
   const selectShot = useWorkbenchStore((s) => s.selectShot);
   const addEpisode = useWorkbenchStore((s) => s.addEpisode);
   const selectEpisode = useWorkbenchStore((s) => s.selectEpisode);
@@ -252,7 +253,7 @@ export function ScriptSidebar() {
 
             <div className="space-y-1">
               {scene.shots.map((shot, idx) => {
-                const isSelected = shot.id === selectedShotId;
+                const isSelected = selectedShotIds.includes(shot.id) || shot.id === selectedShotId;
                 const activePic = shot.picture_takes.find((t) => t.id === shot.active_picture_id);
                 const picAsset = activePic ? assetMap.get(activePic.asset_id) : null;
                 const thumbUrl = toPlayableUrl(picAsset?.thumbnail_path);
@@ -265,7 +266,7 @@ export function ScriptSidebar() {
                     key={shot.id}
                     ref={isSelected ? selectedCard : undefined}
                     data-shot-drop={shot.id}
-                    onClick={() => selectShot(shot.id, true)}
+                    onClick={(event) => selectShot(shot.id, true, event)}
                     className={`group rounded-lg p-2 cursor-pointer border transition ${
                       isSelected
                         ? "bg-indigo-500/15 border-indigo-500/60"

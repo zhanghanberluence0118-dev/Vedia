@@ -10,6 +10,7 @@ import { ScriptSidebar } from "./components/ScriptSidebar";
 import { TopBar } from "./components/TopBar";
 import { VersionPool } from "./components/VersionPool";
 import { getToolchainStatus } from "./lib/api";
+import { clampSpeed, sourceOffsetUs } from "./lib/cuts";
 import { assembleEpisode, useWorkbenchStore } from "./store/useWorkbenchStore";
 
 export default function App() {
@@ -41,13 +42,16 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (importOpen || e.isComposing || document.querySelector("dialog[open]")) return;
       const target = e.target as HTMLElement | null;
-      if (
+      const typing =
         target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
+        (target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
+          target.isContentEditable ||
+          (target.tagName === "INPUT" &&
+            !["range", "checkbox", "radio", "button", "submit"].includes(
+              (target as HTMLInputElement).type,
+            )));
+      if (typing) {
         return;
       }
 
@@ -57,6 +61,21 @@ export default function App() {
         e.preventDefault();
         if (e.shiftKey) state.redo();
         else state.undo();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        state.redo();
+        return;
+      }
+      if ((e.key === "b" || e.key === "B" || e.code === "KeyB") && !e.altKey) {
+        e.preventDefault();
+        if (!e.repeat) state.splitAtPlayhead();
+        return;
+      }
+      if (e.shiftKey && (e.key === "Delete" || e.key === "Backspace")) {
+        e.preventDefault();
+        if (!e.repeat) state.rippleDelete();
         return;
       }
 
@@ -89,7 +108,11 @@ export default function App() {
           const offset = t - shot.timeline_start_us;
           const left = e.code === "KeyQ";
           const end = Math.min(shot.duration_us, offset + Math.round(frame));
-          if ((left ? shot.duration_us - offset : end) < 100000) {
+          const speed = clampSpeed(shot.speed);
+          const sourceKeep = left
+            ? sourceOffsetUs(shot.duration_us - offset, speed)
+            : sourceOffsetUs(end, speed);
+          if (sourceKeep < 100000) {
             state.showToast("info", "请至少保留 0.1 秒画面");
             return;
           }
@@ -98,8 +121,8 @@ export default function App() {
             "picture",
             take.id,
             left
-              ? { trim_in_us: take.trim_in_us + offset }
-              : { trim_out_us: take.trim_in_us + end },
+              ? { trim_in_us: take.trim_in_us + sourceOffsetUs(offset, speed) }
+              : { trim_out_us: take.trim_in_us + sourceOffsetUs(end, speed) },
           );
           state.selectShot(shot.shot_id, left);
         } else {

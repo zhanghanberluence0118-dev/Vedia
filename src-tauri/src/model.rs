@@ -125,6 +125,36 @@ pub struct Shot {
     pub subtitle_enabled: bool,
     #[serde(default = "default_shot_duration")]
     pub fallback_duration_us: i64,
+    #[serde(default = "default_speed")]
+    pub speed: f64,
+}
+
+pub const MIN_SPEED: f64 = 0.5;
+pub const MAX_SPEED: f64 = 2.0;
+pub const MIN_SOURCE_US: i64 = 100_000;
+
+pub fn clamp_speed(speed: f64) -> f64 {
+    if speed.is_finite() {
+        speed.clamp(MIN_SPEED, MAX_SPEED)
+    } else {
+        1.0
+    }
+}
+
+fn default_speed() -> f64 {
+    1.0
+}
+
+pub fn source_length(shot: &Shot, picture: Option<&Take>, voice: Option<&Take>) -> i64 {
+    if let Some(take) = picture.or(voice) {
+        (take.trim_out_us - take.trim_in_us).max(MIN_SOURCE_US)
+    } else {
+        shot.fallback_duration_us.max(500_000)
+    }
+}
+
+pub fn timeline_length(source_us: i64, speed: f64) -> i64 {
+    ((source_us as f64) / clamp_speed(speed)).round().max(1.0) as i64
 }
 
 fn default_true() -> bool {
@@ -193,6 +223,7 @@ pub struct AssembledShot {
     pub subtitle_enabled: bool,
     pub timeline_start_us: i64,
     pub duration_us: i64,
+    pub speed: f64,
     pub picture_take: Option<Take>,
     pub picture_asset: Option<Asset>,
     pub voice_take: Option<Take>,
@@ -200,6 +231,23 @@ pub struct AssembledShot {
 }
 
 impl Project {
+    pub fn normalize(&mut self) {
+        for episode in &mut self.episodes {
+            for scene in &mut episode.scenes {
+                for shot in &mut scene.shots {
+                    shot.speed = clamp_speed(shot.speed);
+                }
+            }
+            for cut in &mut episode.cuts {
+                for scene in &mut cut.scenes {
+                    for shot in &mut scene.shots {
+                        shot.speed = clamp_speed(shot.speed);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn new(name: impl Into<String>, aspect: &str, fps: &str) -> Self {
         let now = now_iso();
         let ep = Episode::new(1, "第 1 集");
@@ -259,19 +307,12 @@ impl Project {
                     .and_then(|t| self.asset(&t.asset_id))
                     .cloned();
 
-                let pic_dur = pic_take
-                    .as_ref()
-                    .map(|t| (t.trim_out_us - t.trim_in_us).max(100_000));
-                let voice_dur = voice_take
-                    .as_ref()
-                    .map(|t| (t.trim_out_us - t.trim_in_us).max(100_000));
-
+                let speed = clamp_speed(shot.speed);
                 // Picture duration drives the shot if present; otherwise voice or fallback.
-                let duration_us = match (pic_dur, voice_dur) {
-                    (Some(p), _) => p,
-                    (None, Some(v)) => v,
-                    (None, None) => shot.fallback_duration_us.max(500_000),
-                };
+                let duration_us = timeline_length(
+                    source_length(shot, pic_take.as_ref(), voice_take.as_ref()),
+                    speed,
+                );
 
                 out.push(AssembledShot {
                     shot_id: shot.id.clone(),
@@ -282,6 +323,7 @@ impl Project {
                     subtitle_enabled: shot.subtitle_enabled,
                     timeline_start_us: cursor,
                     duration_us,
+                    speed,
                     picture_take: pic_take,
                     picture_asset: pic_asset,
                     voice_take,
@@ -355,6 +397,7 @@ impl Shot {
             subtitle_enabled: true,
             fallback_duration_us: 3_000_000,
             review_marks: Vec::new(),
+            speed: 1.0,
         }
     }
 }

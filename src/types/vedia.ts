@@ -59,6 +59,8 @@ export interface Shot {
   active_voice_id: string | null;
   subtitle_enabled: boolean;
   fallback_duration_us: number;
+  /** Playback rate. Missing values load as 1.0; valid range is 0.5–2.0. */
+  speed?: number;
 }
 
 export interface Scene {
@@ -120,6 +122,7 @@ export interface AssembledShot {
   subtitle_enabled: boolean;
   timeline_start_us: number;
   duration_us: number;
+  speed: number;
   picture_take: Take | null;
   picture_asset: Asset | null;
   voice_take: Take | null;
