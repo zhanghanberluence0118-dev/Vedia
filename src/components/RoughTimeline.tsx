@@ -4,6 +4,7 @@ import { Flag, BookmarkPlus, Plus, Trash2, Volume2, VolumeX } from "lucide-react
 import { useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { pickAndProbeMedia, toPlayableUrl } from "../lib/api";
 import { formatSec, frameUs } from "../lib/time";
+import { episodeMarkers } from "../lib/markers";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Asset, AssembledShot } from "../types/vedia";
 
@@ -201,6 +202,13 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
             <BookmarkPlus size={14} />
             批注 N
           </button>
+          <button
+            onClick={review.addMarker}
+            className="flex items-center gap-1 px-2 py-1 rounded hover:bg-surface-800 text-slate-200"
+            title="在播放头添加时间码批注 (M)"
+          >
+            标记 M
+          </button>
         </div>
         <label className="flex items-center gap-2">
           缩放
@@ -239,6 +247,19 @@ export function RoughTimeline({ review }: { review: ReviewControls }) {
                 if (e.currentTarget.hasPointerCapture(e.pointerId)) seek(e);
               }}
             >
+              {episodeMarkers(project).map((marker) => (
+                <button
+                  key={marker.id}
+                  title={marker.text}
+                  aria-label={"定位标记 " + marker.text}
+                  className={`absolute z-10 top-0 hover:scale-125 ${marker.status === "resolved" ? "text-emerald-300" : "text-sky-300"}`}
+                  style={{ left: px(marker.time_us) }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => review.jumpMarker(marker)}
+                >
+                  ▾
+                </button>
+              ))}
               {pending.map((item) => (
                 <button
                   key={item.mark.id}

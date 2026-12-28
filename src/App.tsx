@@ -1,4 +1,4 @@
-import { useDirectorReview, ReviewPanel, ReviewEditor } from "./components/DirectorReview";
+import { useDirectorReview, ReviewPanel, ReviewEditor, MarkerEditor } from "./components/DirectorReview";
 import { useShotDrop } from "./lib/drop";
 import { frameUs } from "./lib/time";
 import { Loader2, X } from "lucide-react";
@@ -15,6 +15,7 @@ import { assembleEpisode, useWorkbenchStore } from "./store/useWorkbenchStore";
 export default function App() {
   const review = useDirectorReview();
   const addReview = review.add;
+  const addMarker = review.addMarker;
   const [importOpen, setImportOpen] = useState(false);
 
   const toast = useWorkbenchStore((s) => s.toast);
@@ -64,6 +65,11 @@ export default function App() {
       if (e.code === "KeyN") {
         e.preventDefault();
         if (!e.repeat) addReview();
+        return;
+      }
+      if (e.code === "KeyM") {
+        e.preventDefault();
+        if (!e.repeat) addMarker();
         return;
       }
       if (e.code === "Space") {
@@ -149,7 +155,7 @@ export default function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [importOpen, addReview]);
+  }, [importOpen, addReview, addMarker]);
 
   return (
     <div
@@ -173,6 +179,13 @@ export default function App() {
 
       <RoughTimeline review={review} />
       {review.editing && <ReviewEditor item={review.editing} review={review} />}
+      {review.editingMarker && (
+        <MarkerEditor
+          marker={review.editingMarker}
+          review={review}
+          close={() => review.setEditingMarker(null)}
+        />
+      )}
       <ImportScriptModal open={importOpen} onClose={() => setImportOpen(false)} />
 
       {/* Busy overlay */}

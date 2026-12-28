@@ -1,5 +1,7 @@
 use crate::error::VediaError;
+use crate::export_presets::{apply_preset, resolve_preset};
 use crate::model::{Asset, AssetKind, Project};
+use crate::progress::{parse_ffmpeg_progress_line, progress_percent};
 use crate::timeutil::{ffmpeg_rate, new_id, parse_fps, us_to_ffmpeg, us_to_millis};
 use serde::Serialize;
 use std::fs;
@@ -282,9 +284,33 @@ pub fn export_mp4(project: &Project, output_path: &Path) -> Result<Mp4ExportResu
     render_mp4(project, output_path, &AtomicBool::new(false), |_| {})
 }
 
+pub fn export_mp4_with_preset(
+    project: &Project,
+    output_path: &Path,
+    preset_id: Option<&str>,
+) -> Result<Mp4ExportResult, VediaError> {
+    render_mp4_with_preset(
+        project,
+        output_path,
+        preset_id,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+}
+
 pub fn render_mp4(
     project: &Project,
     output_path: &Path,
+    cancel: &AtomicBool,
+    progress: impl Fn(u8) + Sync,
+) -> Result<Mp4ExportResult, VediaError> {
+    render_mp4_with_preset(project, output_path, None, cancel, progress)
+}
+
+pub fn render_mp4_with_preset(
+    project: &Project,
+    output_path: &Path,
+    preset_id: Option<&str>,
     cancel: &AtomicBool,
     progress: impl Fn(u8) + Sync,
 ) -> Result<Mp4ExportResult, VediaError> {
@@ -300,6 +326,17 @@ pub fn render_mp4(
             "请选择以 .mp4 结尾的导出文件名。",
         ));
     }
+    let preset = match preset_id {
+        Some(id) if !id.is_empty() => Some(resolve_preset(project, Some(id))?),
+        _ => None,
+    };
+    let owned;
+    let project = if let Some(preset) = &preset {
+        owned = apply_preset(project, preset);
+        &owned
+    } else {
+        project
+    };
     let ffmpeg = resolve_binary("ffmpeg").ok_or_else(|| {
         VediaError::new("ffmpeg_missing", "找不到内置或系统 FFmpeg，无法导出 MP4。")
     })?;
@@ -498,6 +535,15 @@ pub fn render_mp4(
         "[aout]".into(),
     ]);
 
+    let video_bitrate = preset
+        .as_ref()
+        .map(|p| format!("{}k", p.video_bitrate_kbps))
+        .unwrap_or_else(|| "8M".into());
+    let audio_bitrate = preset
+        .as_ref()
+        .map(|p| format!("{}k", p.audio_bitrate_kbps))
+        .unwrap_or_else(|| "192k".into());
+
     if encoder == "h264_videotoolbox" {
         // Preserve the exact frame grid across concat and the MP4 muxer.
         // Avoid reordered timestamps clipping the final decoded frame on macOS.
@@ -513,7 +559,18 @@ pub fn render_mp4(
             "-allow_sw".into(),
             "1".into(),
             "-b:v".into(),
-            "8M".into(),
+            video_bitrate,
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+        ]);
+    } else if let Some(preset) = &preset {
+        args.extend([
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "veryfast".into(),
+            "-b:v".into(),
+            format!("{}k", preset.video_bitrate_kbps),
             "-pix_fmt".into(),
             "yuv420p".into(),
         ]);
@@ -534,7 +591,7 @@ pub fn render_mp4(
         "-c:a".into(),
         "aac".into(),
         "-b:a".into(),
-        "192k".into(),
+        audio_bitrate,
         "-ar".into(),
         sample_rate.to_string(),
         "-ac".into(),
@@ -548,18 +605,29 @@ pub fn render_mp4(
         fs::create_dir_all(parent).map_err(|e| VediaError::io("创建导出目录", e))?;
     }
 
-    let result = run_encoder(&ffmpeg, &args, total_duration_us, cancel, &progress);
+    let (fps_num, fps_den) = parse_fps(&project.settings.fps);
+    let total_frames = ((total_duration_us as i128 * fps_num as i128)
+        / (fps_den as i128 * 1_000_000)
+        ).max(1) as u64;
+    let result = run_encoder(
+        &ffmpeg,
+        &args,
+        total_duration_us,
+        total_frames,
+        cancel,
+        &progress,
+    );
     if let Err(error) = result {
-        let _ = fs::remove_file(&stage);
+        cleanup_partial_export(output_path, &stage);
         return Err(error);
     }
     if cancel.load(Ordering::Acquire) {
-        let _ = fs::remove_file(&stage);
+        cleanup_partial_export(output_path, &stage);
         return Err(cancelled());
     }
 
     if let Err(err) = fs::rename(&stage, output_path) {
-        let _ = fs::remove_file(&stage);
+        cleanup_partial_export(output_path, &stage);
         return Err(VediaError::io("保存导出视频", err));
     }
 
@@ -577,12 +645,36 @@ fn cancelled() -> VediaError {
     VediaError::new("cancelled", "已取消导出，原文件未更改。")
 }
 
+fn cleanup_partial_export(output_path: &Path, stage: &Path) {
+    let _ = fs::remove_file(stage);
+    if let Some(parent) = output_path.parent() {
+        cleanup_export_temps(parent);
+    }
+}
+
+/// Remove leftover `.vedia-*.mp4` encoder stages. Never touches finished deliveries.
+pub fn cleanup_export_temps(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with(".vedia-") && name.ends_with(".mp4") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 // Read both pipes concurrently. Checking the flag on a timer also supports
 // cancellation during slow input probing, before FFmpeg emits any progress.
 fn run_encoder(
     ffmpeg: &Path,
     args: &[String],
     duration: i64,
+    total_frames: u64,
     cancel: &AtomicBool,
     progress: &(impl Fn(u8) + Sync),
 ) -> Result<(), VediaError> {
@@ -603,14 +695,12 @@ fn run_encoder(
         scope.spawn(|| {
             let mut last = 0;
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Some(t) = line
-                    .strip_prefix("out_time_us=")
-                    .and_then(|s| s.parse::<i64>().ok())
-                {
-                    let percent = (t.saturating_mul(100) / duration.max(1)).clamp(0, 99) as u8;
-                    if percent > last {
-                        progress(percent);
-                        last = percent;
+                if let Some(tick) = parse_ffmpeg_progress_line(&line) {
+                    if let Some(percent) = progress_percent(&tick, duration, Some(total_frames)) {
+                        if percent > last {
+                            progress(percent);
+                            last = percent;
+                        }
                     }
                 }
             }
@@ -634,8 +724,14 @@ fn run_encoder(
                 }
             }
         }
-    })?;
-    if !result.success() {
+    });
+    // Always reap the encoder so a cancelled job cannot leak a process handle.
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let status = result?;
+    if !status.success() {
         return Err(VediaError::new(
             "export_failed",
             format!(

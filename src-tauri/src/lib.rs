@@ -4,9 +4,12 @@ pub mod documents;
 pub mod error;
 pub mod export_fcpxml;
 pub mod export_jianying;
+pub mod export_presets;
 pub mod media;
 pub mod model;
+pub mod progress;
 pub mod project_io;
+pub mod snapshots;
 pub mod timeutil;
 
 #[cfg(feature = "desktop")]
@@ -29,6 +32,13 @@ pub fn run() {
             commands::cancel_export,
             commands::export_jianying_cmd,
             commands::export_fcpxml_cmd,
+            commands::list_export_presets,
+            commands::estimate_export_cmd,
+            commands::missing_export_media_cmd,
+            commands::write_snapshot_cmd,
+            commands::list_snapshots_cmd,
+            commands::restore_snapshot_cmd,
+            commands::clear_snapshots_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vedia application");

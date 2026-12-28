@@ -23,6 +23,9 @@ pub struct ProjectSettings {
     pub aspect: String,
     pub fps: String,
     pub audio_sample_rate: u32,
+    /// Last chosen delivery preset. Absent on older v2 projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_preset: Option<String>,
 }
 
 impl Default for ProjectSettings {
@@ -33,6 +36,7 @@ impl Default for ProjectSettings {
             aspect: "9:16".to_string(),
             fps: "25/1".to_string(),
             audio_sample_rate: 48000,
+            export_preset: None,
         }
     }
 }
@@ -92,6 +96,23 @@ pub struct Take {
 
 fn default_volume() -> f32 {
     1.0
+}
+
+/// Timeline review marker. Independent of shot-bound `ReviewMark` notes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Marker {
+    pub id: String,
+    pub time_us: i64,
+    pub text: String,
+    /// `pending` (待改) or `resolved` (已解决).
+    #[serde(default = "default_marker_status")]
+    pub status: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+fn default_marker_status() -> String {
+    "pending".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,6 +201,9 @@ pub struct Episode {
     pub scenes: Vec<Scene>,
     #[serde(default)]
     pub bgm_clips: Vec<BgmClip>,
+    /// Playhead timecode notes. Older v2 files omit this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
 }
 
 /// Flattened, derived timeline item for playback and exporters (MP4 / Jianying / FCPXML).
@@ -325,6 +349,7 @@ impl Episode {
             scenes: vec![Scene::new(1, "第 1 场")],
             bgm_clips: Vec::new(),
             cuts: Vec::new(),
+            markers: Vec::new(),
         }
     }
 }
