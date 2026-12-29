@@ -330,9 +330,51 @@
   align-items: center;
   min-height: 36px;
 }
-.compare-sources > div > span:first-child {
-  color: var(--muted);
+.compare-view-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.compare-view-tools .compare-select select {
+  color: var(--secondary);
+  background-color: var(--canvas);
+  width: 68px;
+  height: 28px;
+}
+.compare-side {
+  display: flex;
+  align-items: center;
   flex: none;
+  color: var(--secondary);
+  border-radius: 5px;
+  min-height: 26px;
+  gap: 6px;
+  margin-left: -3px;
+  padding: 2px 4px;
+}
+.compare-side kbd {
+  font: 550 11px/18px var(--time-font);
+  text-align: center;
+  min-width: 18px;
+  border-radius: 4px;
+  background-color: var(--control);
+}
+.compare-side:hover:enabled {
+  color: var(--ink);
+  background-color: var(--hover);
+}
+.compare-side[aria-pressed="true"] {
+  color: var(--ink);
+}
+.compare-side[aria-pressed="true"] kbd {
+  background: var(--ink);
+  color: var(--canvas);
+}
+@media (forced-colors: active) {
+  .compare-side[aria-pressed="true"] kbd {
+    outline: 2px solid Highlight;
+  }
 }
 .compare-sources .source-quality {
   margin-left: auto;
@@ -371,6 +413,20 @@
   aspect-ratio: 16/9;
   max-height: max(140px, calc(100dvh - 270px));
   background: var(--line);
+}
+.compare-stage:not([data-scale="1"]) {
+  cursor: grab;
+  touch-action: none;
+}
+.compare-stage:not([data-scale="1"]):active {
+  cursor: grabbing;
+}
+.compare-layer > :is(img, video) {
+  transform: var(--inspect-transform);
+}
+.compare-layer[aria-hidden="true"] {
+  opacity: 0;
+  pointer-events: none;
 }
 .compare-stage[data-pair] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -435,5 +491,41 @@
   }
   .compare-transport {
     gap: 6px;
+  }
+}
+
+@container (max-width: 530px) {
+  .compare-header {
+    display: flex;
+    justify-content: space-between;
+    padding-inline: 9px 6px;
+    gap: 5px;
+  }
+  .compare-header h2 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .compare-sources:not(.compare-notes) > div {
+    gap: 4px;
+  }
+  .compare-side span {
+    display: none;
+  }
+  .compare-side {
+    margin-left: 0;
+    padding-inline: 2px;
+  }
+  .compare-view-tools {
+    gap: 3px;
+  }
+  .compare-view-tools .compare-select select {
+    width: 58px;
+    padding: 2px 17px 2px 6px;
+  }
+  .compare-view-tools .compare-select svg {
+    right: 3px;
   }
 }

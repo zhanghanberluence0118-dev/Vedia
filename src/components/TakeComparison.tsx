@@ -3,7 +3,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronsLeftRight,
   Columns2,
   Pause,
   Play,
@@ -13,7 +12,8 @@ import {
 import { formatTimecode, frameUs, nearestFrame } from "../lib/time";
 import type { Asset, Take } from "../types/vedia";
 import { Modal } from "./Modal";
-import { PreviewChoice, SourceMedia, useSourceMedia } from "./SourceMedia";
+import { ComparisonStage, type Solo } from "./ComparisonStage";
+import { PreviewChoice, useSourceMedia } from "./SourceMedia";
 
 type Source = { asset: Asset; take: Take };
 interface Props {
@@ -79,7 +79,8 @@ export function TakeComparison({
   useLayoutEffect(() => scrubber.current?.focus({ preventScroll: true }), []);
   const [other, pick] = useState(candidate);
   const [pair, sideBySide] = useState(false);
-  const [split, wipe] = useState(50);
+  const [zoom, scale] = useState(1);
+  const [single, selectOne] = useState<Solo>();
   const [playing, play] = useState(false);
   const [failed, fail] = useState(false);
   const step = frameUs(fps);
@@ -102,7 +103,36 @@ export function TakeComparison({
   const blocked = left.unavailable || right.unavailable;
   const disabled = stale || busy || blocked || duration <= 0;
   const motion = current.asset.kind === "video" || other.asset.kind === "video";
-  const adjacent = pair || blocked;
+  const solo = blocked ? undefined : single;
+  const adjacent = blocked || (pair && !solo);
+  function showSide(side: Solo) {
+    if (blocked) return;
+    selectOne(solo === side ? undefined : side);
+    if (document.activeElement?.classList.contains("compare-wipe"))
+      scrubber.current?.focus({ preventScroll: true });
+  }
+  function showPair(both: boolean) {
+    selectOne(undefined);
+    sideBySide(both);
+  }
+  function sideButton(side: Solo, label: string) {
+    const letter = side.toUpperCase();
+    return (
+      <button
+        type="button"
+        className="compare-side"
+        aria-keyshortcuts={letter}
+        aria-label={"单独查看" + label + "画面"}
+        title={(solo === side ? "返回对照" : "单独查看" + label + "画面") + " (" + letter + ")"}
+        disabled={blocked}
+        aria-pressed={solo === side}
+        onClick={() => showSide(side)}
+      >
+        <kbd>{letter}</kbd>
+        <span>{label}</span>
+      </button>
+    );
+  }
   function seek(request: number) {
     const next = Math.max(0, Math.min(last, request));
     requested.current = next;
@@ -193,6 +223,22 @@ export function TakeComparison({
     )
       return;
     switch (e.code) {
+      case "KeyA":
+      case "KeyB":
+        if (!e.repeat) showSide(e.code === "KeyA" ? "a" : "b");
+        break;
+      case "Equal":
+      case "NumpadAdd":
+        if (!blocked) scale((z) => Math.min(8, z * 2));
+        break;
+      case "Minus":
+      case "NumpadSubtract":
+        scale((z) => Math.max(1, z / 2));
+        break;
+      case "Digit0":
+      case "Numpad0":
+        scale(1);
+        break;
       case "Space":
         if (e.target instanceof HTMLButtonElement) return;
         if (!e.repeat) toggle();
@@ -230,62 +276,67 @@ export function TakeComparison({
         <div className="source-header compare-header">
           <h2>版本对照</h2>
           <div className="compare-mode" role="group" aria-label="显示方式">
-            <button aria-pressed={!adjacent} disabled={blocked} onClick={() => sideBySide(false)}>
+            <button
+              aria-pressed={!adjacent && !solo}
+              disabled={blocked}
+              onClick={() => showPair(false)}
+            >
               <SquareSplitHorizontal size={15} />
               分屏
             </button>
-            <button aria-pressed={adjacent} onClick={() => sideBySide(true)}>
+            <button aria-pressed={adjacent} onClick={() => showPair(true)}>
               <Columns2 size={15} />
               并排
             </button>
           </div>
-          <button className="vd-icon" aria-label="关闭对照" title="关闭对照" onClick={close}>
-            <X size={17} />
-          </button>
+          <div className="compare-view-tools">
+            <div className="compare-select">
+              <select
+                aria-label="对照缩放"
+                title="加减号缩放 · 拖动画面检查细节 · 按 0 复位"
+                value={blocked ? 1 : zoom}
+                disabled={blocked}
+                onChange={(e) => {
+                  scale(+e.currentTarget.value);
+                  scrubber.current?.focus({ preventScroll: true });
+                }}
+              >
+                <option value={1}>适合</option>
+                {[2, 4, 8].map((z) => (
+                  <option key={z} value={z}>
+                    {z}×
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={13} aria-hidden />
+            </div>
+            <button className="vd-icon" aria-label="关闭对照" title="关闭对照" onClick={close}>
+              <X size={17} aria-hidden />
+            </button>
+          </div>
         </div>
         <div className="compare-sources">
           <div>
-            <span>当前</span>
+            {sideButton("a", "当前")}
             <span className="truncate" title={current.asset.file_name}>
               {current.take.label}
             </span>
             <PreviewChoice clip={left} prefix="当前" />
           </div>
           <div>
-            <span>候选</span>
+            {sideButton("b", "候选")}
             <CandidateSelect choices={choices} source={other} change={pick} />
             <PreviewChoice clip={right} prefix="候选" />
           </div>
         </div>
-        <div className="compare-stage" data-pair={adjacent || undefined}>
-          <div className="compare-layer">
-            <SourceMedia clip={left} />
-          </div>
-          <div
-            className="compare-layer"
-            style={adjacent ? undefined : { clipPath: "inset(0 0 0 " + split + "%)" }}
-          >
-            <SourceMedia clip={right} />
-          </div>
-          {!adjacent && (
-            <>
-              <div className="compare-divider" style={{ left: split + "%" }}>
-                <ChevronsLeftRight size={23} />
-              </div>
-              <input
-                type="range"
-                aria-label="分屏位置"
-                title="拖动分屏线 · 双击居中"
-                className="compare-wipe"
-                min={0}
-                max={100}
-                value={split}
-                onDoubleClick={() => wipe(50)}
-                onChange={(e) => wipe(+e.target.value)}
-              />
-            </>
-          )}
-        </div>
+        <ComparisonStage
+          left={left}
+          right={right}
+          pair={adjacent}
+          solo={solo}
+          scale={blocked ? 1 : zoom}
+          reset={() => scale(1)}
+        />
         {(current.take.note || other.take.note) && (
           <div className="compare-sources compare-notes">
             <div className="truncate" title={current.take.note}>
@@ -351,7 +402,9 @@ export function TakeComparison({
               {stale ? "工程或镜头已变化，请重新打开。" : "无法同步播放，可逐帧检查。"}
             </span>
           ) : (
-            <span className="source-hint">按各自入点对齐 · 静音比较共同区间</span>
+            <span className="source-hint">
+              {zoom > 1 ? "拖动检查细节 · 按 0 复位" : "按 A 或 B 单看一侧 · 再按返回对照"}
+            </span>
           )}
           <div className="source-actions">
             <button className="vd-button is-quiet" title={"保留 " + current.take.label} onClick={close}>
