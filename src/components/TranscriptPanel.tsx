@@ -1,30 +1,50 @@
-import { ArrowLeft, ChevronUp, ChevronDown, LocateFixed, Search, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  Captions,
+  CaptionsOff,
+  ChevronDown,
+  ChevronUp,
+  Ellipsis,
+  LocateFixed,
+  Search,
+  WrapText,
+  X,
+} from "lucide-react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { errorMessage } from "../lib/api";
+import { composingText } from "../lib/documentInput";
+import { shortcutText } from "../lib/keys";
+import { lineBreaks } from "../lib/subtitleLines";
 import { cue, filters, matches, replacements, type Cue, type CueFilter } from "../lib/subtitles";
 import { formatTimecode } from "../lib/time";
 import { shotAt } from "../lib/timeline";
-import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
-import { SrtImport } from "./SrtImport";
+import { assembleEpisode, useWorkbenchStore as store } from "../store/useWorkbenchStore";
 import type { Project } from "../types/vedia";
+import { DialogueReview, type DialoguePlan } from "./DialogueReview";
+import { LibraryMenu, menuBelow, type MenuPosition } from "./LibraryControls";
+import { ProofPager } from "./ProofReview";
+import { SrtImport } from "./SrtImport";
+import "../styles/transcript.css";
 
-const action =
-  "px-2 py-1 rounded text-slate-300 bg-surface-800 hover:bg-surface-700 disabled:opacity-40";
-const input =
-  "w-full min-w-0 bg-surface-950 rounded px-2 py-1.5 outline-none border border-surface-700 focus:border-indigo-400";
-const rule = "启用字幕后检查空白、每秒超过 8 字、单行超过 16 字或超过两行。按非空白字符估算。";
+const rule = "开启字幕后检查空白、每秒超过 8 字、单行超过 16 字或超过两行。按非空白字符估算。";
+const pageSize = 48;
 
 export function TranscriptPanel({ close }: { close: () => void }) {
-  const project = useWorkbenchStore((s) => s.project);
+  const project = store((s) => s.project);
+  const serial = store((s) => s.documentSerial);
   return (
-    <EpisodeEditor key={project.id + ":" + project.active_episode_id} project={project} close={close} />
+    <EpisodeEditor
+      key={serial + ":" + project.id + ":" + project.active_episode_id}
+      project={project}
+      close={close}
+    />
   );
 }
 
 function EpisodeEditor({ project, close }: { project: Project; close: () => void }) {
   const shots = useMemo(() => assembleEpisode(project), [project]);
   const rows = useMemo(() => shots.map(cue), [shots]);
-  // Subscribe to cue changes, not to every playback frame.
-  const index = useWorkbenchStore((s) => shotAt(shots, s.playheadUs));
+  const index = store((s) => shotAt(shots, s.playheadUs));
   const current = rows[index];
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<CueFilter>("全部");
@@ -33,72 +53,122 @@ function EpisodeEditor({ project, close }: { project: Project; close: () => void
   const [importing, setImporting] = useState<{ project: Project; rows: Cue[] } | null>(null);
   const [showReplace, setShowReplace] = useState(false);
   const [replacement, setReplacement] = useState("");
-  const [preview, setPreview] = useState<{
-    project: Project;
-    changes: ReturnType<typeof replacements>;
-  } | null>(null);
+  const [preview, setPreview] = useState<DialoguePlan | null>(null);
+  const [menu, setMenu] = useState<MenuPosition | null>(null);
+  const [page, setPage] = useState(() => Math.floor(Math.max(0, index) / pageSize));
+  const [pending, setPending] = useState<{ id: string; focus: boolean } | null>(null);
   const list = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const { setIsPlaying, updateShotText, selectShot, showToast } = store.getState();
+  const issues = useMemo(() => rows.filter((row) => row.warnings.length).length, [rows]);
   const visible = useMemo(
     () => rows.filter((row) => matches(row, query, filter)),
     [rows, query, filter],
   );
-  // Keep a focused field mounted even as a correction removes its last match.
-  const pinned = editing && rows.find((r) => r.id === editing);
-  const displayed =
-    pinned && !visible.includes(pinned)
-      ? [...visible, pinned].sort((a, b) => a.index - b.index)
-      : visible;
-  const changes = useMemo(
-    () => replacements(visible, query, replacement),
-    [visible, query, replacement],
-  );
-  const { setIsPlaying, updateShotText, selectShot } = useWorkbenchStore.getState();
+  // Include the active field even after typing resolves its last warning or
+  // search hit. Preserve chronological order and never mutate the result set.
+  const displayed = useMemo(() => {
+    if (!editing || visible.length === rows.length) return visible;
+    return rows.filter((row) => row.id === editing || matches(row, query, filter));
+  }, [editing, visible, rows, query, filter]);
+  const pages = Math.max(1, Math.ceil(displayed.length / pageSize));
+  const here = Math.min(page, pages - 1);
+  const start = here * pageSize;
+  const canReplace = !!(query && visible.length && query !== replacement);
+  useLayoutEffect(() => {
+    if (page >= pages) setPage(pages - 1);
+  }, [page, pages]);
+  useLayoutEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [here, filter, query]);
+  useLayoutEffect(() => {
+    if (follow && !editing && current) setPending({ id: current.id, focus: false });
+  }, [index, follow]);
+  useLayoutEffect(() => {
+    if (!pending) return;
+    const spot = displayed.findIndex((row) => row.id === pending.id);
+    if (spot >= 0) {
+      const target = Math.floor(spot / pageSize);
+      if (target !== here) {
+        setPage(target);
+        return;
+      }
+      const el = list.current?.querySelector<HTMLElement>('[data-cue="' + displayed[spot].index + '"]');
+      el?.scrollIntoView({ block: "nearest" });
+      if (pending.focus) el?.querySelector("textarea")?.focus({ preventScroll: true });
+    }
+    setPending(null);
+  }, [pending, here, displayed]);
 
-  function reveal(i: number, focus = false) {
-    const el = list.current?.querySelector<HTMLElement>(`[data-cue="${i}"]`);
-    el?.scrollIntoView({ block: "nearest" });
-    if (focus) el?.querySelector("textarea")?.focus({ preventScroll: true });
-  }
-  useEffect(() => {
-    if (follow && !editing) reveal(index);
-  }, [index, follow, editing]);
-
-  function jump(row: Cue) {
+  function jump(row: Cue, focus = false) {
     setIsPlaying(false);
     selectShot(row.id, true);
-    reveal(row.index);
+    setPending({ id: row.id, focus });
   }
-  function navigate(direction: 1 | -1, focus = false) {
-    const options = direction === 1 ? visible : [...visible].reverse();
-    const row = options.find((r) => direction * (r.index - index) > 0) ?? options[0];
-    if (!row) return;
-    jump(row);
-    if (focus) reveal(row.index, true);
+  function navigate(step: 1 | -1, field?: Cue) {
+    const origin = field?.index ?? index;
+    const next =
+      step === 1
+        ? (visible.find((row) => row.index > origin) ?? visible[0])
+        : ([...visible].reverse().find((row) => row.index < origin) ?? visible[visible.length - 1]);
+    if (next) jump(next, !!field);
   }
-
+  function find(text: string) {
+    setQuery(text);
+    setPage(0);
+  }
+  function narrow(value: CueFilter) {
+    setFilter(value);
+    setPage(0);
+  }
   function locate() {
-    setQuery("");
-    setFilter("全部");
+    find("");
+    narrow("全部");
     setEditing(null);
     setFollow(true);
     if (!current) return;
     selectShot(current.id, false);
-    requestAnimationFrame(() => reveal(index));
+    setPending({ id: current.id, focus: false });
   }
-
+  function review(mode: DialoguePlan["mode"]) {
+    if (composingText() || store.getState().project !== project) return;
+    try {
+      const changes = mode === "wrap" ? lineBreaks(visible) : replacements(visible, query, replacement);
+      if (!changes.length) {
+        showToast(
+          "info",
+          mode === "wrap"
+            ? "没有适合断成两行的字幕。仅检查已开启、17 至 32 字的单行台词。"
+            : "未找到可替换的台词。",
+        );
+        return;
+      }
+      setIsPlaying(false);
+      setPreview({ project, changes, mode });
+    } catch (err) {
+      showToast("error", errorMessage(err));
+    }
+  }
+  function updateVisibility(enabled: boolean) {
+    const ids = visible
+      .filter((row) => (enabled ? !row.enabled && row.count : row.enabled))
+      .map((row) => row.id);
+    if (!store.getState().setSubtitleVisibility(project, ids, enabled)) return;
+    showToast(
+      "success",
+      "已" + (enabled ? "开启" : "关闭") + " " + ids.length + " 镜字幕，可一次撤销。",
+    );
+  }
   return (
-    <aside
-      aria-label="字幕校对"
-      className="w-80 flex flex-col shrink-0 min-h-0 text-xs bg-surface-900 border-l border-surface-700"
-    >
-      <div className="space-y-2 px-3 py-2.5 border-b border-surface-700">
-        <div className="flex items-center gap-2">
-          <button aria-label="返回版本池" className="text-slate-400 hover:text-white" onClick={close}>
+    <aside aria-label="字幕校对" className="transcript-editor">
+      <div className="transcript-tools">
+        <div className="transcript-head">
+          <button className="vd-icon" aria-label="返回版本池" title="返回版本池" onClick={close}>
             <ArrowLeft size={16} />
           </button>
-          <h2 className="font-semibold mr-auto">字幕校对</h2>
+          <h2>字幕校对</h2>
           <button
-            className={action}
+            className="vd-button is-quiet"
             disabled={!rows.length}
             onClick={() => {
               setIsPlaying(false);
@@ -108,157 +178,160 @@ function EpisodeEditor({ project, close }: { project: Project; close: () => void
             回填 SRT
           </button>
           <button
-            title={rule}
-            className="text-amber-300 hover:underline"
-            onClick={() => {
-              setFilter("待校对");
-              setQuery("");
-            }}
+            className="vd-icon"
+            aria-label="更多字幕操作"
+            title="更多字幕操作"
+            aria-haspopup="menu"
+            aria-expanded={!!menu}
+            disabled={!visible.length}
+            onClick={(e) => setMenu(menuBelow(e.currentTarget))}
           >
-            待校对 {rows.filter((row) => row.warnings.length).length}
+            <Ellipsis size={17} />
           </button>
         </div>
-        <div className="flex gap-1 items-center">
-          <div className="relative flex-1">
-            <Search className="absolute left-2 top-2 text-slate-500" size={13} />
+        <div className="transcript-find">
+          <div className="transcript-query">
+            <Search size={13} />
             <input
               aria-label="查找台词"
+              ref={search}
+              spellCheck={false}
               placeholder="查找台词"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              className={input + " pl-7 pr-6"}
+              onChange={(e) => find(e.target.value)}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.nativeEvent.isComposing || e.keyCode === 229 || composingText()) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   navigate(e.shiftKey ? -1 : 1);
                 }
-                if (e.key === "Escape") setQuery("");
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (query) find("");
+                  else e.currentTarget.blur();
+                }
               }}
             />
             {query && (
               <button
                 aria-label="清除查找"
-                onClick={() => setQuery("")}
-                className="absolute right-1.5 top-2 text-slate-400"
+                className="vd-icon"
+                onClick={() => {
+                  find("");
+                }}
               >
                 <X size={13} />
               </button>
             )}
           </div>
           <button
+            className="vd-icon"
             disabled={!visible.length}
-            title="上一条 · Shift+Enter"
+            title="上一条 · Shift + Enter"
             aria-label="上一条字幕"
             onClick={() => navigate(-1)}
-            className={action}
           >
-            <ChevronUp size={13} />
+            <ChevronUp size={15} />
           </button>
           <button
+            className="vd-icon"
             disabled={!visible.length}
             title="下一条 · Enter"
             aria-label="下一条字幕"
             onClick={() => navigate(1)}
-            className={action}
           >
-            <ChevronDown size={13} />
+            <ChevronDown size={15} />
           </button>
           <button
-            className={action}
+            className="vd-button is-quiet"
             aria-expanded={showReplace}
-            onClick={() => setShowReplace(!showReplace)}
+            onClick={() => setShowReplace((v) => !v)}
           >
             替换
           </button>
         </div>
         {showReplace && (
-          <div className="flex gap-2">
+          <div className="transcript-find">
             <input
               aria-label="替换为"
-              className={input}
+              placeholder="替换为，留空即删除"
               value={replacement}
               onChange={(e) => setReplacement(e.target.value)}
-              placeholder="替换为，留空即删除"
-            />
-            <button
-              disabled={!changes.length}
-              className={action + " shrink-0"}
-              onClick={() => {
-                setIsPlaying(false);
-                setPreview({ project, changes });
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229 || composingText()) return;
+                if (e.key === "Enter" && canReplace) {
+                  e.preventDefault();
+                  review("replace");
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setShowReplace(false);
+                  search.current?.focus();
+                }
               }}
-            >
+            />
+            <button className="vd-button" disabled={!canReplace} onClick={() => review("replace")}>
               预览替换
             </button>
           </div>
         )}
-        <div className="flex items-center gap-1">
-          <select
-            aria-label="筛选字幕"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value as CueFilter)}
-            className="bg-surface-800 rounded p-1"
-          >
-            {filters.map((f) => (
-              <option key={f}>{f}</option>
-            ))}
-          </select>
-          <span className="text-slate-400 tabular-nums mr-auto">
-            {visible.length}/{rows.length} 镜
-          </span>
+        <div className="transcript-filters">
+          <div className="transcript-select">
+            <select
+              aria-label="筛选字幕"
+              value={filter}
+              onChange={(e) => narrow(e.target.value as CueFilter)}
+            >
+              {filters.map((f) => (
+                <option key={f}>{f}</option>
+              ))}
+            </select>
+            <ChevronDown size={12} />
+          </div>
+          <span title={visible.length + " / " + rows.length + " 镜"}>{visible.length} 镜</span>
           <button
+            className="vd-button is-quiet"
             aria-pressed={follow}
-            className={follow ? "text-indigo-300" : "text-slate-500"}
+            title="播放时自动定位当前字幕"
             onClick={() => setFollow(!follow)}
           >
             跟随播放
           </button>
           <button
-            title="回到当前镜头，清除筛选"
+            className="vd-icon"
+            title="清除筛选并定位播放头"
             aria-label="回到当前镜头"
-            className="p-1 text-slate-300 hover:text-white"
             onClick={locate}
           >
             <LocateFixed size={15} />
           </button>
         </div>
       </div>
-      <div ref={list} className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-2">
+      <div className="transcript-lines" ref={list}>
         {!displayed.length && (
-          <div className="text-center text-slate-400 py-6 space-y-2">
+          <div className="transcript-empty">
             <p>{rows.length ? "没有符合条件的台词" : "当前集还没有镜头"}</p>
             {!!rows.length && (
-              <button onClick={locate} className={action}>
+              <button className="vd-button" onClick={locate}>
                 清除筛选
               </button>
             )}
           </div>
         )}
-        {displayed.map((row) => (
-          <article
-            key={row.id}
-            data-cue={row.index}
-            aria-current={index === row.index}
-            className={`rounded-lg border p-2 space-y-1.5 ${row.index === index ? "border-indigo-400 bg-indigo-500/10" : "border-surface-700 bg-surface-950/40"}`}
-          >
-            <div className="flex items-center gap-2">
-              <button
-                className="text-left truncate flex-1 hover:text-indigo-300"
-                onClick={() => jump(row)}
-                title={row.name}
-              >
-                <span className="text-indigo-300 font-mono mr-2">{formatTimecode(row.start)}</span>
-                {row.name}
+        {displayed.slice(start, start + pageSize).map((row) => (
+          <article key={row.id} data-cue={row.index} aria-current={index === row.index}>
+            <div className="transcript-label">
+              <button title={row.name + " · 定位到此镜"} onClick={() => jump(row)}>
+                <time>{formatTimecode(row.start)}</time>
+                <span>{row.name}</span>
               </button>
-              <label
-                className={`flex items-center gap-1 text-[11px] ${row.enabled ? "text-slate-300" : "text-slate-500"}`}
-              >
+              <label>
                 <input
                   type="checkbox"
-                  aria-label={`第${row.index + 1}镜字幕开关`}
+                  aria-label={"第" + (row.index + 1) + "镜字幕开关"}
                   checked={row.enabled}
-                  className="accent-indigo-400"
                   onChange={(e) => updateShotText(row.id, { subtitle_enabled: e.target.checked })}
                 />
                 字幕
@@ -266,8 +339,7 @@ function EpisodeEditor({ project, close }: { project: Project; close: () => void
             </div>
             <textarea
               rows={2}
-              aria-label={`第${row.index + 1}镜台词`}
-              className={input + " block resize-y leading-relaxed text-[13px]"}
+              aria-label={"第" + (row.index + 1) + "镜台词"}
               value={row.text}
               placeholder="输入台词…"
               onFocus={() => {
@@ -278,105 +350,84 @@ function EpisodeEditor({ project, close }: { project: Project; close: () => void
               onBlur={() => setEditing(null)}
               onChange={(e) => updateShotText(row.id, { dialogue_text: e.target.value })}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === "Escape") e.currentTarget.blur();
+                if (e.nativeEvent.isComposing || e.keyCode === 229 || composingText()) return;
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.currentTarget.blur();
+                }
                 if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                   e.preventDefault();
-                  navigate(e.shiftKey ? -1 : 1, true);
+                  navigate(e.shiftKey ? -1 : 1, row);
                 }
               }}
             />
-            <div className="flex gap-x-2 gap-y-0.5 items-center flex-wrap text-[10px] text-slate-400 tabular-nums">
-              <span>
-                {((row.end - row.start) / 1e6).toFixed(2)} 秒 · {row.count} 字 · {row.cps.toFixed(1)}{" "}
-                字/秒
-              </span>
+            <div className="transcript-info">
+              <span>{((row.end - row.start) / 1e6).toFixed(2)} 秒</span>
+              <span>{row.count} 字</span>
+              <span>{row.cps.toFixed(1)} 字/秒</span>
               {!row.enabled && <span>已关闭</span>}
               {row.warnings.map((w) => (
-                <span className="text-amber-300" key={w} title={rule}>
+                <strong key={w} title={rule}>
                   {w}
-                </span>
+                </strong>
               ))}
             </div>
           </article>
         ))}
       </div>
-      <p className="px-3 py-1.5 text-[10px] text-slate-400 border-t border-surface-700">
-        Ctrl / ⌘ + Enter 编辑下一条 · 加 Shift 回上一条
-      </p>
-      {importing && <SrtImport {...importing} close={() => setImporting(null)} />}
-      {preview && <ReplacePreview {...preview} close={() => setPreview(null)} />}
-    </aside>
-  );
-}
-
-function ReplacePreview({
-  project,
-  changes,
-  close,
-}: {
-  project: Project;
-  changes: ReturnType<typeof replacements>;
-  close: () => void;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    const el = ref.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
-  const total = changes.reduce((n, c) => n + c.count, 0);
-  function apply() {
-    const s = useWorkbenchStore.getState();
-    if (s.project !== project || !s.replaceDialogue(project.active_episode_id, changes)) {
-      setError("工程已变化，请关闭并重新预览。");
-      return;
-    }
-    s.showToast("success", `已替换 ${changes.length} 镜的 ${total} 处台词，可一次撤销。`);
-    close();
-  }
-  return (
-    <dialog
-      ref={ref}
-      aria-label="预览替换"
-      onCancel={close}
-      className="w-[560px] bg-surface-900 text-slate-200 border border-surface-700 rounded-xl backdrop:bg-black/70 p-4 text-xs"
-    >
-      <h3 className="text-sm font-semibold">
-        替换预览 · {changes.length} 镜 / {total} 处
-      </h3>
-      <p className="mt-1.5 text-slate-400">仅替换筛选结果中的原文，保留字幕开关。可一次撤销。</p>
-      <div className="my-3 max-h-[55vh] overflow-y-auto divide-y divide-surface-700">
-        {changes.map(({ row, before, after }) => (
-          <div key={row.id} className="py-2 space-y-1">
-            <div className="truncate text-slate-400">
-              {formatTimecode(row.start)} · {row.name} · {row.enabled ? "字幕开" : "字幕关"}
-            </div>
-            <div className="whitespace-pre-wrap break-words text-slate-400">{before}</div>
-            <div className="whitespace-pre-wrap break-words text-emerald-300">
-              {after.trim() ? after : "（清空台词）"}
-            </div>
-          </div>
-        ))}
-      </div>
-      {error && (
-        <p role="alert" className="text-rose-300">
-          {error}
-        </p>
-      )}
-      <div className="flex justify-end gap-2">
-        <button className={action} onClick={close}>
-          取消
-        </button>
+      <div className="transcript-foot">
         <button
-          className="rounded bg-indigo-600 disabled:opacity-40 px-3 py-1.5"
-          disabled={!!error}
-          onClick={apply}
+          title={rule}
+          data-pending={!!issues || undefined}
+          disabled={!issues && filter !== "待校对"}
+          onClick={() => {
+            find("");
+            narrow(filter === "待校对" ? "全部" : "待校对");
+          }}
         >
-          确认替换
+          待校对 {issues}
         </button>
+        {pages > 1 ? (
+          <ProofPager
+            page={here}
+            pages={pages}
+            setPage={(value) => {
+              setFollow(false);
+              setPage(value);
+            }}
+          />
+        ) : (
+          <span title={shortcutText("⌘Enter 下一条 · ⇧⌘Enter 上一条")}>
+            {shortcutText("⌘Enter 下一条")}
+          </span>
+        )}
       </div>
-    </dialog>
+      {menu && (
+        <LibraryMenu
+          at={menu}
+          close={() => setMenu(null)}
+          label="字幕操作"
+          actions={[
+            { label: "预览两行排版", icon: WrapText, run: () => review("wrap") },
+            {
+              label: "开启有台词的字幕",
+              icon: Captions,
+              separator: true,
+              disabled: !visible.some((row) => !row.enabled && row.count),
+              run: () => updateVisibility(true),
+            },
+            {
+              label: "关闭结果中的字幕",
+              icon: CaptionsOff,
+              disabled: !visible.some((row) => row.enabled),
+              run: () => updateVisibility(false),
+            },
+          ]}
+        />
+      )}
+      {importing && <SrtImport {...importing} close={() => setImporting(null)} />}
+      {preview && <DialogueReview {...preview} close={() => setPreview(null)} />}
+    </aside>
   );
 }

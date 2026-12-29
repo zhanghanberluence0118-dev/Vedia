@@ -1,0 +1,325 @@
+.transcript-editor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.transcript-tools,
+.transcript-foot {
+  flex: none;
+}
+.transcript-tools {
+  padding: 4px 12px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.transcript-head,
+.transcript-find,
+.transcript-filters,
+.transcript-label,
+.transcript-label button,
+.transcript-label label,
+.transcript-info,
+.transcript-foot,
+.transcript-query {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.transcript-head,
+.transcript-filters,
+.transcript-find {
+  margin-right: -5px;
+}
+.transcript-head {
+  margin-bottom: 7px;
+  margin-left: -6px;
+  gap: 2px;
+}
+.transcript-head h2 {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.transcript-tools .vd-button {
+  font-size: 12px;
+  padding: 4px 7px;
+}
+.transcript-tools .vd-icon {
+  width: 28px;
+  height: 28px;
+}
+.transcript-tools .vd-button.is-quiet[aria-expanded="true"],
+.transcript-tools .vd-button.is-quiet[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--tint);
+}
+.transcript-find {
+  gap: 1px;
+}
+.transcript-find + .transcript-find {
+  margin: 7px 0 0;
+  gap: 8px;
+}
+.transcript-query,
+.transcript-find > input {
+  min-width: 0;
+  flex: 1;
+  gap: 6px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--hover);
+  color: var(--ink);
+  padding: 0 2px 0 9px;
+  margin-right: 4px;
+}
+.transcript-query > svg {
+  flex: none;
+  color: var(--muted);
+}
+.transcript-query input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: transparent;
+  outline: none;
+  padding-right: 4px;
+}
+.transcript-query .vd-icon {
+  width: 23px;
+  height: 23px;
+  border-radius: 6px;
+}
+.transcript-find > input {
+  margin: 0;
+  padding-right: 9px;
+}
+.transcript-query input::placeholder,
+.transcript-find > input::placeholder,
+.transcript-editor textarea::placeholder {
+  color: var(--muted);
+}
+.transcript-query:focus-within,
+.transcript-find > input:focus {
+  outline: none;
+  border-color: var(--focus);
+  background: var(--canvas);
+}
+.transcript-filters {
+  margin-top: 6px;
+  gap: 5px;
+}
+.transcript-filters > span {
+  margin-right: auto;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.transcript-select {
+  position: relative;
+  margin-left: -5px;
+}
+.transcript-select select {
+  color: var(--secondary);
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 4px 18px 4px 6px;
+  height: 28px;
+  border-radius: 7px;
+  background: transparent;
+}
+.transcript-select option {
+  color: var(--ink);
+  background: var(--layer);
+}
+.transcript-select svg {
+  position: absolute;
+  right: 5px;
+  top: 8px;
+  pointer-events: none;
+  color: var(--secondary);
+}
+.transcript-filters .vd-button {
+  min-height: 26px;
+  color: var(--muted);
+}
+.transcript-lines {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  flex: 1;
+  min-height: 112px;
+}
+.transcript-lines article {
+  position: relative;
+  padding: 10px 14px 13px;
+  border-bottom: 1px solid var(--hairline);
+  scroll-margin: 6px;
+}
+.transcript-lines article[aria-current="true"] {
+  background: var(--layer);
+}
+.transcript-lines article[aria-current="true"]::before {
+  position: absolute;
+  content: "";
+  left: 0;
+  top: 13px;
+  width: 2px;
+  height: 18px;
+  background: var(--ink);
+  border-radius: 0 2px 2px 0;
+}
+.transcript-label {
+  gap: 8px;
+  justify-content: space-between;
+}
+.transcript-label button {
+  flex: 1;
+  min-width: 0;
+  gap: 9px;
+  text-align: left;
+  height: 24px;
+  color: var(--secondary);
+  border-radius: 4px;
+}
+.transcript-label button span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.transcript-label time {
+  font: 500 11px/18px var(--time-font);
+  color: var(--muted);
+}
+.transcript-label label {
+  cursor: pointer;
+  flex: none;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  min-height: 24px;
+}
+.transcript-label input {
+  accent-color: var(--action);
+  width: 13px;
+  height: 13px;
+  cursor: pointer;
+}
+.transcript-label label:has(:checked) {
+  color: var(--secondary);
+}
+.transcript-lines article[aria-current="true"] button time {
+  color: var(--ink);
+}
+.transcript-editor textarea {
+  width: calc(100% + 14px);
+  margin: 2px -7px 5px;
+  min-height: 54px;
+  max-height: 184px;
+  display: block;
+  field-sizing: content;
+  font-size: 14px;
+  line-height: 21px;
+  resize: none;
+  padding: 5px 6px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+}
+.transcript-editor textarea:focus {
+  border-color: var(--focus);
+  background: var(--canvas);
+  outline: none;
+}
+.transcript-info {
+  gap: 2px 10px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.transcript-info strong {
+  font-weight: 500;
+  color: var(--warning);
+}
+.transcript-foot {
+  border-top: 1px solid var(--hairline);
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 14px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.transcript-foot > button {
+  border-radius: 6px;
+  margin-left: -6px;
+  padding: 5px 6px;
+  min-height: 26px;
+  font-weight: 500;
+}
+.transcript-foot > button[data-pending] {
+  color: var(--warning);
+}
+.transcript-foot .proof-pages {
+  margin-right: -7px;
+}
+.transcript-empty {
+  text-align: center;
+  line-height: 20px;
+  padding: 24px 8px;
+  color: var(--secondary);
+}
+.transcript-empty p {
+  margin-bottom: 12px;
+}
+@container (width < 265px) {
+  .transcript-tools {
+    padding-left: 9px;
+    padding-right: 9px;
+  }
+  .transcript-tools .vd-icon {
+    width: 26px;
+  }
+  .transcript-tools .vd-button {
+    padding: 4px 5px;
+  }
+  .transcript-lines article {
+    padding-inline: 12px;
+  }
+  .transcript-find input {
+    font-size: 12px;
+  }
+}
+@media (hover: hover) {
+  .transcript-select select:hover,
+  .transcript-foot button:enabled:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .transcript-label button:hover,
+  .transcript-label button:hover time {
+    color: var(--ink);
+  }
+  .transcript-editor textarea:enabled:not(:focus):hover {
+    background: var(--hover);
+  }
+}
+@supports (field-sizing: content) {
+  .transcript-editor textarea {
+    min-height: 33px;
+  }
+  .transcript-lines article {
+    padding-block: 8px 10px;
+  }
+  .transcript-lines article[aria-current="true"]::before {
+    top: 11px;
+  }
+}

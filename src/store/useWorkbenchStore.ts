@@ -261,6 +261,7 @@ interface WorkbenchState extends ShotSelection {
       subtitle_enabled?: boolean;
     },
   ) => void;
+  setSubtitleVisibility: (project: Project, ids: string[], enabled: boolean) => boolean;
   replaceDialogue: (episodeId: string, changes: DialogueChange[]) => boolean;
   replaceEpisodeScenes: (scenes: Scene[]) => void;
 
@@ -1022,6 +1023,31 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         patch.subtitle_enabled === undefined ? shotId + Object.keys(patch).join() : undefined,
       ),
     ),
+
+  setSubtitleVisibility: (project, ids, enabled) => {
+    if (!ids.length || get().project !== project || get().busyLabel) return false;
+    const ep = getActiveEp(project);
+    if (!ep) return false;
+    const targets = new Set(ids);
+    if (targets.size !== ids.length) return false;
+    let matches = 0;
+    let changed = false;
+    for (const scene of ep.scenes) {
+      for (const shot of scene.shots) {
+        if (!targets.has(shot.id)) continue;
+        matches++;
+        if (shot.subtitle_enabled !== enabled) changed = true;
+      }
+    }
+    if (!changed || matches !== targets.size) return false;
+    set((state) =>
+      mutateProject(state, enabled ? "批量开启字幕" : "批量关闭字幕", (p) => {
+        for (const scene of getActiveEp(p)!.scenes)
+          for (const shot of scene.shots) if (targets.has(shot.id)) shot.subtitle_enabled = enabled;
+      }),
+    );
+    return true;
+  },
 
   replaceDialogue: (episodeId, changes) => {
     const ep = getActiveEp(get().project);

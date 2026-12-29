@@ -35,10 +35,14 @@ export default function App() {
   useEffect(() => {
     if (review.open) setTranscriptOpen(false);
   }, [review.open]);
+  // Keep the active tool mounted when a sheet closes. Its timeline button
+  // reflects visibility, so the next click can reopen it in one step.
+  const inspectorVisible = layout.geometry.inspector.visible;
+  const transcriptVisible = transcriptOpen && inspectorVisible && !review.open;
   const toggleTranscript = () => {
     if (review.open) review.setOpen(false);
-    if (!transcriptOpen) layout.reveal("inspector");
-    setTranscriptOpen((value) => !value);
+    if (!transcriptVisible) layout.reveal("inspector");
+    setTranscriptOpen(!transcriptVisible);
   };
   const addReview = review.add;
   const [palette, setPalette] = useState<"all" | "keys" | null>(null);
@@ -314,8 +318,8 @@ export default function App() {
       <SplitHandle panel="timeline" layout={layout} />
       <WorkspacePanel panel="timeline" layout={layout}>
         <RoughTimeline
-          review={review}
-          transcriptOpen={transcriptOpen}
+          review={{ ...review, open: review.open && inspectorVisible }}
+          transcriptOpen={transcriptVisible}
           toggleTranscript={toggleTranscript}
         />
       </WorkspacePanel>

@@ -1,3 +1,4 @@
+import { MAX_MANIFEST } from "./portableIO";
 import type { AssembledShot } from "../types/vedia";
 
 export interface DialogueChange {
@@ -50,14 +51,34 @@ export function matches(row: Cue, query: string, filter: CueFilter) {
   }
 }
 
-// Literal, non-overlapping matches. Replacement text such as "$&" stays literal too.
-export function replacements(rows: Cue[], query: string, replacement: string) {
+export interface DialoguePreview extends DialogueChange {
+  count: number;
+  row: Cue;
+}
+
+// Count the prospective changes without allocating an array for every
+// occurrence or expanding a large pasted replacement on each keypress.
+export function replacements(rows: Cue[], query: string, replacement: string): DialoguePreview[] {
   if (!query || query === replacement) return [];
-  return rows.flatMap((row) => {
-    const parts = row.text.split(query);
-    if (parts.length === 1) return [];
-    return [
-      { id: row.id, before: row.text, after: parts.join(replacement), count: parts.length - 1, row },
-    ];
-  });
+  const error = "替换后的台词过长，请缩短替换文字或缩小查找范围。";
+  const encoder = new TextEncoder();
+  let remaining = MAX_MANIFEST;
+  const changes: DialoguePreview[] = [];
+  for (const row of rows) {
+    const before = row.text;
+    let at = before.indexOf(query),
+      count = 0;
+    if (at < 0) continue;
+    while (at >= 0) {
+      count++;
+      at = before.indexOf(query, at + query.length);
+    }
+    if (before.length + (replacement.length - query.length) * count > remaining) throw Error(error);
+    // A callback keeps "$&" and similar text literal.
+    const after = before.replaceAll(query, () => replacement);
+    remaining -= encoder.encode(after).length;
+    if (remaining < 0) throw Error(error);
+    changes.push({ id: row.id, before, after, count, row });
+  }
+  return changes;
 }
