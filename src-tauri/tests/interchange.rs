@@ -342,3 +342,172 @@ fn consecutive_voice_tails_follow_sample_time_across_fractional_frames_and_a_gap
     assert_eq!(index, lengths.len());
     assert!(linked_before_cut);
 }
+
+#[test]
+fn repeated_rotated_movie_keeps_independent_edits_and_exact_frame_boundaries() {
+    use std::collections::HashSet;
+    let temp = Temp::new();
+    let dir = &temp.0;
+    let mut project = cut(dir);
+    let ffmpeg = resolve_binary("ffmpeg").unwrap();
+    let src = dir.join("横拍.mov");
+    let mut command = Command::new(&ffmpeg);
+    command.args([
+        "-nostdin",
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=240x180:r=24:d=2,setsar=4/3,select='not(between(n,8,10))'",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=f=440:r=48000:d=2",
+        "-fps_mode",
+        "passthrough",
+        "-c:v",
+        "mpeg4",
+        "-threads:v",
+        "1",
+        "-c:a",
+        "pcm_s16le",
+    ]);
+    assert!(command.arg(&src).status().unwrap().success());
+    for asset in &mut project.assets {
+        let path = PathBuf::from(&asset.source_path);
+        let mut cmd = Command::new(&ffmpeg);
+        cmd.args(["-nostdin", "-v", "error"]);
+        if asset.kind == AssetKind::Video {
+            cmd.args(["-display_rotation", "90", "-i"])
+                .arg(&src)
+                .args(["-c", "copy"]);
+        } else {
+            cmd.args([
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=f=880:r=44100:d=2",
+                "-c:a",
+                "pcm_s16le",
+            ]);
+        }
+        assert!(cmd.arg(&path).status().unwrap().success());
+        let id = asset.id.clone();
+        *asset = probe_asset(&path, dir).unwrap();
+        asset.id = id;
+    }
+    assert_eq!(project.assets[0].width, Some(180));
+    assert_eq!(project.assets[0].height, Some(320));
+    project.settings.fps = "30000/1001".into();
+    project.settings.width = 180;
+    project.settings.height = 320;
+    project.settings.aspect = "9:16".into();
+    let ep = &mut project.episodes[0];
+    let scene = &mut ep.scenes[0];
+    let template = scene.shots.remove(0);
+    for i in 0..19 {
+        let mut shot = template.clone();
+        shot.number = i as u32 + 1;
+        shot.id = new_id();
+        shot.dialogue_text = format!(" 雨停了。\n第 {i} 句 <&> 🎬 ");
+        shot.subtitle_enabled = i % 3 != 0;
+        let picture = &mut shot.picture_takes[1];
+        picture.trim_in_us = [11_000, 365_000, 891_017][i % 3];
+        picture.trim_out_us = picture.trim_in_us + [121_000, 167_119, 208_511][i % 3];
+        picture.volume = 0.5;
+        picture.muted = i % 4 == 0;
+        let voice = &mut shot.voice_takes[0];
+        voice.trim_in_us = 200_000;
+        voice.trim_out_us = voice.trim_in_us + [33_333, 700_999][i % 2];
+        voice.muted = i % 5 == 0;
+        scene.shots.push(shot);
+    }
+    for start in [100_000, 500_000] {
+        ep.bgm_clips.push(BgmClip {
+            id: new_id(),
+            asset_id: "配音.wav".into(),
+            label: "提示音".into(),
+            timeline_start_us: start,
+            trim_in_us: 20_000,
+            trim_out_us: 810_000,
+            volume: 0.25,
+            muted: false,
+            fade_in_us: 150_000,
+            fade_out_us: 120_000,
+        });
+    }
+    let reference = project.assemble_active_episode();
+    let json = draft(&project, dir);
+    let out = dir.join("时间线.fcpxml");
+    let exported = export_fcpxml(&project, &out).unwrap();
+    let xml = fs::read_to_string(out).unwrap();
+    assert_eq!(exported.clip_count, reference.len());
+    assert_eq!(xml.matches("<asset id=").count(), 2);
+    assert_eq!(xml.matches("lane=\"-1\"").count(), reference.len());
+    assert!(xml.contains("lane=\"-2\"") && xml.contains("lane=\"-3\""));
+    let mut spine = xml
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("<asset-clip ") && !l.contains(" lane="));
+    let tracks = &json["tracks"];
+    assert_eq!(tracks.as_array().unwrap().len(), 5);
+    let mut ids = HashSet::new();
+    for (i, shot) in reference.iter().enumerate() {
+        let line = spine.next().unwrap();
+        let start = shot.timeline_start_us;
+        let frame = |us: i64| (3 * us + 50_050) / 100_100;
+        let stop = start + shot.duration_us;
+        assert_eq!(ticks(line, "offset"), frame(start) * 100_100);
+        assert_eq!(
+            ticks(line, "duration"),
+            (frame(stop) - frame(start)) * 100_100
+        );
+        let video = &json["materials"]["videos"][i];
+        assert_eq!(video["width"], 180);
+        assert_eq!(video["height"], 320);
+        for (track, material, take) in [
+            (0, video, shot.picture_take.as_ref().unwrap()),
+            (
+                1,
+                &json["materials"]["audios"][i],
+                shot.voice_take.as_ref().unwrap(),
+            ),
+        ] {
+            let segment = &tracks[track]["segments"][i];
+            let duration = (take.trim_out_us - take.trim_in_us).min(shot.duration_us);
+            assert!(ids.insert(material["id"].as_str().unwrap()));
+            assert!(ids.insert(segment["id"].as_str().unwrap()));
+            assert_eq!(segment["material_id"], material["id"]);
+            assert_eq!(segment["source_timerange"]["start"], take.trim_in_us);
+            assert_eq!(segment["source_timerange"]["duration"], duration);
+            assert_eq!(segment["target_timerange"]["start"], start);
+            assert_eq!(segment["target_timerange"]["duration"], duration);
+            assert_eq!(
+                segment["volume"],
+                if take.muted {
+                    0.0
+                } else {
+                    f64::from(take.volume)
+                }
+            );
+        }
+    }
+    assert!(spine.next().is_none());
+    let subtitles = json["materials"]["texts"].as_array().unwrap();
+    let expected: Vec<_> = reference.iter().filter(|s| s.subtitle_enabled).collect();
+    assert_eq!(subtitles.len(), expected.len());
+    assert_eq!(xml.matches("<title ref=").count(), expected.len());
+    for (s, shot) in subtitles.iter().zip(expected) {
+        let content: Value = serde_json::from_str(s["content"].as_str().unwrap()).unwrap();
+        assert_eq!(content["text"], shot.dialogue_text.trim());
+    }
+    assert_eq!(
+        json["materials"]["audio_fades"].as_array().unwrap().len(),
+        2
+    );
+    assert_ne!(
+        tracks[2]["segments"][0]["extra_material_refs"][0],
+        tracks[3]["segments"][0]["extra_material_refs"][0]
+    );
+}

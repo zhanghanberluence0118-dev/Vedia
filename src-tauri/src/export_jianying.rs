@@ -17,6 +17,163 @@ pub struct JianyingExportResult {
     pub total_duration_us: i64,
 }
 
+// Preserve an independent material ID per cut, including repeated movies.
+// Borrow paths and clip transforms, and serialize the timeline once.
+// Building nested JSON Values here used to copy every segment several times.
+#[derive(Serialize)]
+struct Draft<'a> {
+    canvas_config: Value,
+    duration: i64,
+    fps: f64,
+    id: String,
+    materials: Materials<'a>,
+    name: String,
+    new_version: &'static str,
+    tracks: Vec<Track<'a>>,
+    version: u32,
+}
+
+#[derive(Serialize, Default)]
+struct Materials<'a> {
+    audio_fades: Vec<Value>,
+    audios: Vec<Audio<'a>>,
+    texts: Vec<Subtitle<'a>>,
+    videos: Vec<Video<'a>>,
+}
+
+#[derive(Serialize)]
+struct Video<'a> {
+    duration: i64,
+    has_audio: bool,
+    height: u32,
+    id: String,
+    material_name: &'a str,
+    path: &'a str,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    width: u32,
+}
+
+#[derive(Serialize)]
+struct Audio<'a> {
+    duration: i64,
+    id: String,
+    name: &'a str,
+    path: &'a str,
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+#[derive(Serialize)]
+struct Subtitle<'a> {
+    alignment: u8,
+    #[serde(serialize_with = "rich_text")]
+    content: &'a str,
+    font_size: f64,
+    id: String,
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+// Jianying embeds a second JSON string. Encode one title at a time, including
+// any quotes and line breaks, instead of retaining an escaped copy of each.
+fn rich_text<S: serde::Serializer>(text: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    let content = json!({
+        "text": text,
+        "styles": [{
+            "fill": {
+                "alpha": 1.0,
+                "content": {
+                    "render_type": "solid",
+                    "solid": { "alpha": 1.0, "color": [1.0, 1.0, 1.0] }
+                }
+            },
+            "range": [0, text.chars().count()],
+            "size": 8.0
+        }]
+    });
+    serializer.serialize_str(&content.to_string())
+}
+
+fn id() -> String {
+    let mut id = new_id();
+    id.make_ascii_uppercase();
+    id
+}
+
+#[derive(Serialize)]
+struct Track<'a> {
+    attribute: u8,
+    flag: u8,
+    id: String,
+    segments: Vec<Segment<'a>>,
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+impl<'a> Track<'a> {
+    fn new(kind: &'static str, segments: Vec<Segment<'a>>) -> Self {
+        Self {
+            attribute: 0,
+            flag: 0,
+            id: id(),
+            segments,
+            kind,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Span {
+    duration: i64,
+    start: i64,
+}
+
+#[derive(Serialize)]
+struct Segment<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clip: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extra_material_refs: Option<Vec<String>>,
+    id: String,
+    material_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_timerange: Option<Span>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speed: Option<f64>,
+    target_timerange: Span,
+    visible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume: Option<f64>,
+}
+
+impl Segment<'_> {
+    fn new(start: i64, duration: i64) -> Self {
+        Self {
+            clip: None,
+            extra_material_refs: None,
+            id: id(),
+            material_id: id(),
+            source_timerange: None,
+            speed: None,
+            target_timerange: Span { start, duration },
+            visible: true,
+            volume: None,
+        }
+    }
+    fn media(start: i64, duration: i64, source: i64, volume: f32) -> Self {
+        Self {
+            source_timerange: Some(Span {
+                start: source,
+                duration,
+            }),
+            speed: Some(1.0),
+            volume: Some(f64::from(volume)),
+            ..Self::new(start, duration)
+        }
+    }
+}
+
 /// Export active episode as a JianyingPro / CapCut draft directory
 /// (`draft_content.json` + `draft_meta_info.json`), referencing original local files
 /// with zero-copy absolute paths.
@@ -26,255 +183,148 @@ pub fn export_jianying_draft(
 ) -> Result<JianyingExportResult, VediaError> {
     let empty = || VediaError::new("empty_episode", "当前集没有镜头，无法导出剪映草稿。");
     let ep = project.active_episode().ok_or_else(empty)?;
-    let assembled = interchange::timeline(project, ep)?;
-    if assembled.is_empty() {
+    let timeline = interchange::timeline(project, ep)?;
+    if timeline.shots.is_empty() {
         return Err(empty());
     }
     let (fps_n, fps_d) = parse_fps(&project.settings.fps);
-    let fps_f = (fps_n as f64) / (fps_d as f64);
-    let total_duration_us: i64 = assembled.iter().map(|s| s.duration_us).sum();
-
-    let mut videos_mat: Vec<Value> = Vec::new();
-    let mut audios_mat: Vec<Value> = Vec::new();
-    let mut texts_mat: Vec<Value> = Vec::new();
-    let mut audio_fades: Vec<Value> = Vec::new();
-
-    let mut video_segments: Vec<Value> = Vec::new();
-    let mut voice_segments: Vec<Value> = Vec::new();
-    let mut bgm_segments: Vec<Value> = Vec::new();
-    let mut text_segments: Vec<Value> = Vec::new();
-
-    for shot in &assembled {
-        if let (Some(take), Some(asset)) = (&shot.picture_take, &shot.picture_asset) {
-            let mat_id = new_id().to_uppercase();
-            let seg_id = new_id().to_uppercase();
-            let mat_type = if asset.kind == AssetKind::Image {
-                "photo"
-            } else {
-                "video"
-            };
-            videos_mat.push(json!({
-                "id": mat_id,
-                "type": mat_type,
-                "path": asset.source_path,
-                "material_name": asset.file_name,
-                "duration": asset.duration_us,
-                "width": asset.width.unwrap_or(project.settings.width),
-                "height": asset.height.unwrap_or(project.settings.height),
-                "has_audio": asset.has_audio,
-            }));
-
-            video_segments.push(json!({
-                "id": seg_id,
-                "material_id": mat_id,
-                "source_timerange": {
-                    "start": take.trim_in_us,
-                    "duration": shot.duration_us
+    let total_duration_us = timeline.duration_us;
+    let video_transform = json!({
+        "alpha": 1.0,
+        "flip": { "horizontal": false, "vertical": false },
+        "rotation": 0.0,
+        "scale": { "x": 1.0, "y": 1.0 },
+        "transform": { "x": 0.0, "y": 0.0 }
+    });
+    let text_transform = json!({
+        "alpha": 1.0,
+        "scale": { "x": 1.0, "y": 1.0 },
+        "transform": { "x": 0.0, "y": -0.78 }
+    });
+    let mut materials = Materials::default();
+    let mut video_segments = Vec::new();
+    let mut voice_segments = Vec::new();
+    let mut text_segments = Vec::new();
+    for shot in &timeline.shots {
+        let start = shot.timeline_start_us;
+        if let Some(picture) = shot.picture {
+            let take = picture.take;
+            let asset = picture.asset;
+            let mut segment = Segment::media(
+                start,
+                shot.duration_us,
+                take.trim_in_us,
+                if take.muted { 0.0 } else { take.volume },
+            );
+            segment.clip = Some(&video_transform);
+            materials.videos.push(Video {
+                id: segment.material_id.clone(),
+                kind: if asset.kind == AssetKind::Image {
+                    "photo"
+                } else {
+                    "video"
                 },
-                "target_timerange": {
-                    "start": shot.timeline_start_us,
-                    "duration": shot.duration_us
-                },
-                "volume": if take.muted { 0.0 } else { take.volume },
-                "speed": 1.0,
-                "visible": true,
-                "clip": {
-                    "alpha": 1.0,
-                    "flip": { "horizontal": false, "vertical": false },
-                    "rotation": 0.0,
-                    "scale": { "x": 1.0, "y": 1.0 },
-                    "transform": { "x": 0.0, "y": 0.0 }
-                }
-            }));
+                path: &asset.source_path,
+                material_name: &asset.file_name,
+                duration: picture.source_duration_us,
+                width: asset.width.unwrap_or(project.settings.width),
+                height: asset.height.unwrap_or(project.settings.height),
+                has_audio: asset.has_audio,
+            });
+            video_segments.push(segment);
         }
 
-        if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
-            let mat_id = new_id().to_uppercase();
-            let seg_id = new_id().to_uppercase();
-            // Splitting a shot can leave a short voice tail. The minimum
-            // shot length doesn't extend the chosen audio past its out-point.
-            let vdur = (vtake.trim_out_us - vtake.trim_in_us).min(shot.duration_us);
-            audios_mat.push(json!({
-                "id": mat_id,
-                "type": "extract_music",
-                "path": vasset.source_path,
-                "name": vasset.file_name,
-                "duration": vasset.duration_us,
-            }));
-            voice_segments.push(json!({
-                "id": seg_id,
-                "material_id": mat_id,
-                "source_timerange": {
-                    "start": vtake.trim_in_us,
-                    "duration": vdur
-                },
-                "target_timerange": {
-                    "start": shot.timeline_start_us,
-                    "duration": vdur
-                },
-                "volume": if vtake.muted { 0.0 } else { vtake.volume },
-                "speed": 1.0,
-                "visible": true
-            }));
+        if let Some(voice) = shot.voice {
+            let take = voice.take;
+            // A short voice tail keeps its out-point even on a longer shot.
+            let duration = (take.trim_out_us - take.trim_in_us).min(shot.duration_us);
+            let segment = Segment::media(
+                start,
+                duration,
+                take.trim_in_us,
+                if take.muted { 0.0 } else { take.volume },
+            );
+            materials.audios.push(Audio {
+                id: segment.material_id.clone(),
+                kind: "extract_music",
+                path: &voice.asset.source_path,
+                name: &voice.asset.file_name,
+                duration: voice.source_duration_us,
+            });
+            voice_segments.push(segment);
         }
 
-        if shot.subtitle_enabled && !shot.dialogue_text.trim().is_empty() {
-            let mat_id = new_id().to_uppercase();
-            let seg_id = new_id().to_uppercase();
-            let text = shot.dialogue_text.trim();
-            let rich_content = json!({
-                "text": text,
-                "styles": [{
-                    "fill": {
-                        "alpha": 1.0,
-                        "content": {
-                            "render_type": "solid",
-                            "solid": { "alpha": 1.0, "color": [1.0, 1.0, 1.0] }
-                        }
-                    },
-                    "range": [0, text.chars().count()],
-                    "size": 8.0
-                }]
-            })
-            .to_string();
-
-            texts_mat.push(json!({
-                "id": mat_id,
-                "type": "subtitle",
-                "content": rich_content,
-                "font_size": 8.0,
-                "alignment": 1
-            }));
-            text_segments.push(json!({
-                "id": seg_id,
-                "material_id": mat_id,
-                "target_timerange": {
-                    "start": shot.timeline_start_us,
-                    "duration": shot.duration_us
-                },
-                "visible": true,
-                "clip": {
-                    "alpha": 1.0,
-                    "scale": { "x": 1.0, "y": 1.0 },
-                    "transform": { "x": 0.0, "y": -0.78 }
-                }
-            }));
+        if let Some(text) = shot.subtitle {
+            let mut segment = Segment::new(start, shot.duration_us);
+            segment.clip = Some(&text_transform);
+            materials.texts.push(Subtitle {
+                id: segment.material_id.clone(),
+                kind: "subtitle",
+                content: text,
+                font_size: 8.0,
+                alignment: 1,
+            });
+            text_segments.push(segment);
         }
     }
 
-    for bgm in &ep.bgm_clips {
-        if bgm.muted {
-            continue;
-        }
-        if let Some(asset) = project.asset(&bgm.asset_id) {
-            let mat_id = new_id().to_uppercase();
-            let seg_id = new_id().to_uppercase();
-            let dur = bgm.duration_us(total_duration_us);
-            if dur <= 0 {
-                continue;
-            }
-            audios_mat.push(json!({
-                "id": mat_id,
-                "type": "music",
-                "path": asset.source_path,
-                "name": asset.file_name,
-                "duration": asset.duration_us,
-            }));
-            let mut extra_material_refs = Vec::new();
-            let (head, tail) = bgm.fades(dur);
-            if head > 0 || tail > 0 {
-                let fade_id = new_id().to_uppercase();
-                audio_fades.push(json!({
-                    "id": fade_id,
-                    "type": "audio_fade",
-                    "fade_type": 0,
-                    "fade_in_duration": head,
-                    "fade_out_duration": tail
-                }));
-                extra_material_refs.push(fade_id);
-            }
-            bgm_segments.push(json!({
-                "extra_material_refs": extra_material_refs,
-                "id": seg_id,
-                "material_id": mat_id,
-                "source_timerange": {
-                    "start": bgm.trim_in_us,
-                    "duration": dur
-                },
-                "target_timerange": {
-                    "start": bgm.timeline_start_us,
-                    "duration": dur
-                },
-                "volume": bgm.volume,
-                "speed": 1.0,
-                "visible": true
-            }));
-        }
-    }
-
-    let mut tracks = vec![json!({
-        "id": new_id().to_uppercase(),
-        "type": "video",
-        "attribute": 0,
-        "flag": 0,
-        "segments": video_segments
-    })];
+    let mut tracks = vec![Track::new("video", video_segments)];
     if !voice_segments.is_empty() {
-        tracks.push(json!({
-            "id": new_id().to_uppercase(),
-            "type": "audio",
-            "attribute": 0,
-            "flag": 0,
-            "segments": voice_segments
-        }));
+        tracks.push(Track::new("audio", voice_segments));
     }
-    // Overlapping music cues need independent tracks.
-    for segment in bgm_segments {
-        tracks.push(json!({
-            "id": new_id().to_uppercase(),
-            "type": "audio",
-            "attribute": 0,
-            "flag": 0,
-            "segments": [segment]
-        }));
+    // Overlapping music cues need independent tracks and fades.
+    for cue in &timeline.music {
+        let bgm = cue.clip;
+        let duration = cue.duration_us;
+        let mut segment =
+            Segment::media(bgm.timeline_start_us, duration, bgm.trim_in_us, bgm.volume);
+        materials.audios.push(Audio {
+            id: segment.material_id.clone(),
+            kind: "music",
+            path: &cue.asset.source_path,
+            name: &cue.asset.file_name,
+            duration: cue.asset.duration_us,
+        });
+        let mut refs = Vec::new();
+        let (head, tail) = bgm.fades(duration);
+        if head > 0 || tail > 0 {
+            let fade_id = id();
+            materials.audio_fades.push(json!({
+                "id": fade_id,
+                "type": "audio_fade",
+                "fade_type": 0,
+                "fade_in_duration": head,
+                "fade_out_duration": tail
+            }));
+            refs.push(fade_id);
+        }
+        segment.extra_material_refs = Some(refs);
+        tracks.push(Track::new("audio", vec![segment]));
     }
     if !text_segments.is_empty() {
-        tracks.push(json!({
-            "id": new_id().to_uppercase(),
-            "type": "text",
-            "attribute": 0,
-            "flag": 0,
-            "segments": text_segments
-        }));
+        tracks.push(Track::new("text", text_segments));
     }
 
-    let (draft_name, draft_dir) = reserve_draft(parent_dir, &project.name, &ep.title)?;
-    let draft_id = new_id().to_uppercase();
-    let draft_content = json!({
-        "id": draft_id,
-        "version": 360000,
-        "new_version": "110.0.0",
-        "name": draft_name,
-        "fps": fps_f,
-        "duration": total_duration_us,
-        "canvas_config": {
+    let (name, draft_dir) = reserve_draft(parent_dir, &project.name, &ep.title)?;
+    let draft = Draft {
+        id: id(),
+        version: 360000,
+        new_version: "110.0.0",
+        name,
+        fps: fps_n as f64 / fps_d as f64,
+        duration: total_duration_us,
+        canvas_config: json!({
             "width": project.settings.width,
             "height": project.settings.height,
             "ratio": project.settings.aspect
-        },
-        "materials": {
-            "videos": videos_mat,
-            "audios": audios_mat,
-            "audio_fades": audio_fades,
-            "texts": texts_mat
-        },
-        "tracks": tracks
-    });
-
+        }),
+        materials,
+        tracks,
+    };
     let now_us = chrono::Utc::now().timestamp_micros();
     let draft_meta = json!({
-        "draft_id": draft_id,
-        "draft_name": draft_name,
+        "draft_id": draft.id,
+        "draft_name": draft.name,
         "draft_fold_path": draft_dir.to_string_lossy(),
         "draft_root_path": parent_dir.to_string_lossy(),
         "tm_draft_create": now_us,
@@ -283,13 +333,12 @@ pub fn export_jianying_draft(
         "draft_removable_storage_device": ""
     });
 
-    write_draft(&draft_dir, &draft_content, &draft_meta)?;
-
+    write_draft(&draft_dir, &draft, &draft_meta)?;
     Ok(JianyingExportResult {
         draft_dir: draft_dir.to_string_lossy().into_owned(),
-        video_segments: videos_mat.len(),
-        audio_segments: audios_mat.len(),
-        subtitle_segments: texts_mat.len(),
+        video_segments: draft.materials.videos.len(),
+        audio_segments: draft.materials.audios.len(),
+        subtitle_segments: draft.materials.texts.len(),
         total_duration_us,
     })
 }
@@ -328,23 +377,22 @@ fn reserve_draft(
 // Existing drafts are never opened for writing. Publish metadata last,
 // after the complete timeline has reached disk. Roll back only the files
 // this attempt actually created, never recurse into the user's directory.
-fn write_draft(dir: &Path, content: &Value, metadata: &Value) -> Result<(), VediaError> {
+fn write_draft(dir: &Path, content: &impl Serialize, metadata: &Value) -> Result<(), VediaError> {
+    fn write(
+        path: PathBuf,
+        document: &impl Serialize,
+        created: &mut Vec<PathBuf>,
+    ) -> io::Result<()> {
+        let file = fs::File::create_new(&path)?;
+        created.push(path);
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer_pretty(&mut writer, document)?;
+        writer.flush()?;
+        writer.get_ref().sync_all()
+    }
     let mut created = Vec::new();
-    let result = (|| -> io::Result<()> {
-        for (name, document) in [
-            ("draft_content.json", content),
-            ("draft_meta_info.json", metadata),
-        ] {
-            let path = dir.join(name);
-            let file = fs::File::create_new(&path)?;
-            created.push(path);
-            let mut writer = BufWriter::new(file);
-            serde_json::to_writer_pretty(&mut writer, document)?;
-            writer.flush()?;
-            writer.get_ref().sync_all()?;
-        }
-        Ok(())
-    })();
+    let result = write(dir.join("draft_content.json"), content, &mut created)
+        .and_then(|()| write(dir.join("draft_meta_info.json"), metadata, &mut created));
     result.map_err(|_| {
         for path in created {
             let _ = fs::remove_file(path);

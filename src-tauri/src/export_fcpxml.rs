@@ -60,13 +60,6 @@ impl Clock {
     }
 }
 
-fn invalid_clip(label: &str) -> VediaError {
-    VediaError::new(
-        "invalid_clip",
-        format!("「{label}」的素材、选用版本、音量或入出点无效，请检查后再导出。"),
-    )
-}
-
 fn gain(take: &Take) -> f32 {
     if take.muted {
         0.0
@@ -76,15 +69,15 @@ fn gain(take: &Take) -> f32 {
 }
 
 #[derive(Default)]
-struct Resources {
-    names: HashMap<String, String>,
+struct Resources<'a> {
+    names: HashMap<&'a str, String>,
     xml: String,
 }
 
-impl Resources {
-    fn register(&mut self, asset: &Asset) -> Result<&str, VediaError> {
+impl<'a> Resources<'a> {
+    fn register(&mut self, asset: &'a Asset, duration_us: i64) -> Result<&str, VediaError> {
         let next = self.names.len() + 2;
-        match self.names.entry(asset.id.clone()) {
+        match self.names.entry(asset.id.as_str()) {
             std::collections::hash_map::Entry::Occupied(slot) => Ok(slot.into_mut()),
             std::collections::hash_map::Entry::Vacant(slot) => {
                 let rid = format!("r{next}");
@@ -97,7 +90,7 @@ impl Resources {
                 self.xml.push_str(&format!(
                     "    <asset id=\"{rid}\" name=\"{}\" start=\"0s\" duration=\"{}\" hasVideo=\"{}\" hasAudio=\"{}\">\n      <media-rep kind=\"original-media\" src=\"{}\"/>\n    </asset>\n",
                     xml_escape(&asset.file_name),
-                    us_to_rational(asset.duration_us),
+                    us_to_rational(duration_us),
                     u8::from(asset.kind!=AssetKind::Audio),
                     u8::from(asset.has_audio),
                     xml_escape(&uri)
@@ -153,17 +146,20 @@ pub fn export_fcpxml(
     let (fps_n, fps_d) = parse_fps(&project.settings.fps);
     let clock = Clock::new(fps_n, fps_d)?;
     let rate = audio_rate(project.settings.audio_sample_rate)?;
-    let assembled = interchange::timeline(project, ep)?;
-    let last = assembled.last().ok_or_else(empty)?;
-    let nominal = last.timeline_start_us + last.duration_us;
+    let timeline = interchange::timeline(project, ep)?;
+    let assembled = &timeline.shots;
+    if assembled.is_empty() {
+        return Err(empty());
+    }
+    let nominal = timeline.duration_us;
     // Leave room for a connected clip's offset on its parent's source clock.
     let limit = i128::from(i64::MAX) / 2;
     if clock.ticks(nominal) + clock.frame > limit
         || assembled
             .iter()
-            .flat_map(|s| [s.picture_take.as_ref(), s.voice_take.as_ref()])
+            .flat_map(|s| [s.picture, s.voice])
             .flatten()
-            .any(|take| clock.ticks(take.trim_out_us) > limit)
+            .any(|s| clock.ticks(s.take.trim_out_us) > limit)
     {
         return Err(VediaError::new(
             "invalid_duration",
@@ -210,21 +206,14 @@ pub fn export_fcpxml(
         let parent = cuts.partition_point(|&cut| cut <= onset) - 1;
         Some((parent, onset - cuts[parent], length))
     };
-    for (index, clip) in ep.bgm_clips.iter().enumerate() {
-        if clip.muted {
-            continue;
-        }
-        let Some((parent, local, length)) =
-            anchor(clip.timeline_start_us, clip.duration_us(nominal))
-        else {
+    for cue in &timeline.music {
+        let clip = cue.clip;
+        let Some((parent, local, length)) = anchor(clip.timeline_start_us, cue.duration_us) else {
             continue;
         };
-        let asset = project
-            .asset(&clip.asset_id)
-            .ok_or_else(|| invalid_clip(&clip.label))?;
         audio[parent].push(Connection {
-            lane: index + 2,
-            asset,
+            lane: cue.index + 2,
+            asset: cue.asset,
             label: &clip.label,
             local,
             start_us: clip.trim_in_us,
@@ -233,18 +222,16 @@ pub fn export_fcpxml(
             fades: clip.fades((length / clock.per_us) as i64),
         });
     }
-    for shot in &assembled {
-        let Some(take) = &shot.voice_take else {
+    for shot in assembled {
+        let Some(voice) = shot.voice else {
             continue;
         };
+        let take = voice.take;
         let duration = (take.trim_out_us - take.trim_in_us).min(shot.duration_us);
         let Some((parent, local, length)) = anchor(shot.timeline_start_us, duration) else {
             continue;
         };
-        let asset = shot
-            .voice_asset
-            .as_ref()
-            .ok_or_else(|| invalid_clip(&shot.title))?;
+        let asset = voice.asset;
         audio[parent].push(Connection {
             lane: 1,
             asset,
@@ -263,15 +250,13 @@ pub fn export_fcpxml(
         let offset = clock.time(cuts[index]);
         let duration = cuts[index + 1] - cuts[index];
         let dur = clock.time(duration);
-        let name = xml_escape(&shot.title);
-        let parent_start = shot.picture_take.as_ref().map_or(0, |t| t.trim_in_us);
+        let name = xml_escape(shot.title);
+        let parent_start = shot.picture.map_or(0, |s| s.take.trim_in_us);
         let parent_offset = us_to_rational(parent_start);
-        let closing = if let Some(take) = &shot.picture_take {
-            let asset = shot
-                .picture_asset
-                .as_ref()
-                .ok_or_else(|| invalid_clip(&shot.title))?;
-            let pref = resources.register(asset)?;
+        let closing = if let Some(picture) = shot.picture {
+            let asset = picture.asset;
+            let take = picture.take;
+            let pref = resources.register(asset, picture.source_duration_us)?;
             let enable = if asset.has_audio && gain(take) > 0.0 {
                 "all"
             } else {
@@ -301,7 +286,7 @@ pub fn export_fcpxml(
         };
         // Connected offsets are relative to the parent's source clock.
         for item in &audio[index] {
-            let reference = resources.register(item.asset)?;
+            let reference = resources.register(item.asset, item.asset.duration_us)?;
             spine_xml.push_str(&format!(
                 "              <asset-clip ref=\"{reference}\" lane=\"-{}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\" srcEnable=\"audio\" enabled=\"{}\">\n                {}\n              </asset-clip>\n",
                 item.lane,
@@ -313,10 +298,10 @@ pub fn export_fcpxml(
                 volume(item.gain, item.fades),
             ));
         }
-        if shot.subtitle_enabled && !shot.dialogue_text.trim().is_empty() {
+        if let Some(text) = shot.subtitle {
             spine_xml.push_str(&format!(
                 "              <title ref=\"basicTitle\" lane=\"1\" name=\"{name}\" offset=\"{parent_offset}\" duration=\"{dur}\">\n                <text><text-style>{}</text-style></text>\n              </title>\n",
-                xml_escape(shot.dialogue_text.trim()),
+                xml_escape(text),
             ));
         }
         spine_xml.push_str(&format!("            </{closing}>\n"));

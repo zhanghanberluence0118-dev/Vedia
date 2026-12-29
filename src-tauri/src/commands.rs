@@ -124,19 +124,27 @@ pub async fn export_mp4_cmd(
 }
 
 #[tauri::command]
-pub fn export_jianying_cmd(
+pub async fn export_jianying_cmd(
     project: Project,
     parent_dir: String,
 ) -> Result<JianyingExportResult, VediaError> {
-    export_jianying_draft(&project, &PathBuf::from(parent_dir))
+    tauri::async_runtime::spawn_blocking(move || {
+        export_jianying_draft(&project, &PathBuf::from(parent_dir))
+    })
+    .await
+    .map_err(|_| VediaError::new("export_failed", "未能导出剪映草稿，请稍后重试。"))?
 }
 
 #[tauri::command]
-pub fn export_fcpxml_cmd(
+pub async fn export_fcpxml_cmd(
     project: Project,
     output_path: String,
 ) -> Result<FcpxmlExportResult, VediaError> {
-    export_fcpxml(&project, &PathBuf::from(output_path))
+    tauri::async_runtime::spawn_blocking(move || {
+        export_fcpxml(&project, &PathBuf::from(output_path))
+    })
+    .await
+    .map_err(|_| VediaError::new("export_failed", "未能导出 FCPXML，请稍后重试。"))?
 }
 
 #[tauri::command]
