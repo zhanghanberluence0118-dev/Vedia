@@ -1,5 +1,6 @@
 import type { Project } from "../types/vedia";
 import type { BrowserRenderRange } from "./browserRenderPlan";
+import { projectBlob } from "./projectMedia";
 
 export interface MixReport {
   left: number;
@@ -72,13 +73,11 @@ export async function analyzeBrowserMix(
   signal: AbortSignal,
   onProgress?: (percent: number) => void,
 ) {
-  const [{ RenderJob }, { mix }, { buildRenderTimeline, sampleRate }, { projectBlob }] =
-    await Promise.all([
-      import("./browserRenderJob"),
-      import("./browserRenderAudio"),
-      import("./browserRenderPlan"),
-      import("./projectMedia"),
-    ]);
+  const [{ RenderJob }, { mix }, { buildRenderTimeline, sampleRate }] = await Promise.all([
+    import("./browserRenderJob"),
+    import("./browserRenderAudio"),
+    import("./browserRenderPlan"),
+  ]);
   const job = new RenderJob({ signal, onProgress: (n) => onProgress?.(Math.min(99, n * 5)) });
   try {
     if (typeof OfflineAudioContext === "undefined") throw Error("此浏览器无法离线解码音频。");
