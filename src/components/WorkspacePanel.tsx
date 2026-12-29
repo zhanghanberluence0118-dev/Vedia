@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { type Panel, panelNames } from "../lib/layout";
+import { Notices } from "./Notices";
 import { hasBlockingModal } from "./Modal";
 import type { WorkspaceLayout } from "./useWorkspaceLayout";
 
@@ -91,6 +92,7 @@ export function WorkspacePanel({
       aria-modal={open ? true : undefined}
     >
       <div className="vd-panel-content">{children}</div>
+      {open && <Notices />}
       {sheet && (
         <div className="vd-drawer-heading">
           <span>{panelNames[panel]}</span>

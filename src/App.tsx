@@ -279,6 +279,7 @@ export default function App() {
             fullTimeline={layout.geometry.timeline.visible}
             revealShot={() => showSidebar("locate-shot")}
           />
+          {!layout.drawer && <Notices />}
         </main>
         <SplitHandle panel="inspector" layout={layout} />
         <WorkspacePanel panel="inspector" layout={layout}>
@@ -315,7 +316,6 @@ export default function App() {
         />
       )}
       <ShotDeletion />
-      <Notices />
     </div>
   );
 }

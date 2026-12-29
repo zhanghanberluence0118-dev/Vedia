@@ -145,16 +145,55 @@
   line-height: 19px;
   animation: vd-arrive var(--settle) var(--ease);
 }
+/* The monitor owns feedback. Its top row is reserved for the viewer controls.
+   Never put a dismiss button over a panel's next import or menu action. */
 .vd-notice {
-  padding: 8px 8px 8px 14px;
-  top: calc(62px + var(--safe-top));
-  right: calc(14px + var(--safe-right));
+  position: absolute;
+  width: max-content;
+  top: 58px;
+  inset-inline: 0;
+  margin-inline: auto;
+  padding: 6px 7px 6px 13px;
+  border-radius: 13px;
 }
+.vd-viewer:has(.viewer-starter) .vd-notice {
+  top: 8px;
+}
+.vd-workspace[data-cinema] .vd-notice {
+  position: fixed;
+  top: calc(78px + var(--safe-top));
+}
+[data-workbench-drawer] > .vd-notice {
+  position: static;
+  flex: none;
+  width: calc(100% - 20px);
+  margin-block: 6px 10px;
+  gap: 6px;
+  padding: 5px 6px 5px 10px;
+  font-size: 12px;
+}
+[data-workbench-drawer] > .vd-notice > div {
+  max-height: min(22vh, 64px);
+}
+.vd-notice > .vd-icon {
+  width: 27px;
+  height: 27px;
+}
+.vd-notice-action {
+  border-radius: 6px;
+}
+.vd-notice:not(.is-error, :has(.vd-notice-action)) {
+  pointer-events: none;
+}
+.vd-notice > button {
+  pointer-events: auto;
+}
+
 .vd-notice > div {
   -webkit-user-select: text;
   user-select: text;
   overflow-wrap: anywhere;
-  max-height: 36vh;
+  max-height: min(25vh, 132px);
   overflow: auto;
 }
 .vd-notice-icon,

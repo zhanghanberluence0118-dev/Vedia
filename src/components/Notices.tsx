@@ -37,13 +37,13 @@ export function Notices() {
       clear();
       return;
     }
-    if (hover || focused) return;
+    if (hover || focused || busy) return;
     const timer = window.setTimeout(
       clear,
       toast.action ? 18000 : toast.type === "error" || toast.undoProject ? 9000 : 4500,
     );
     return () => window.clearTimeout(timer);
-  }, [toast, hover, focused, clear, stale]);
+  }, [toast, hover, focused, clear, stale, busy]);
   const Icon = toast ? icons[toast.type] : Info;
   return (
     <>
@@ -68,7 +68,7 @@ export function Notices() {
           )}
         </div>
       )}
-      {toast && !stale && (
+      {toast && !stale && !busy && (
         <div
           role={toast.type === "error" ? "alert" : "status"}
           className={"vd-notice vd-glass is-" + toast.type}

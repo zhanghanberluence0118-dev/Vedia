@@ -20,6 +20,7 @@
   flex: 1 1 0;
 }
 .vd-viewer {
+  position: relative;
   flex-direction: column;
 }
 .vd-panel {
