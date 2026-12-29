@@ -128,14 +128,21 @@ function timestamp(us: number) {
   );
 }
 
-function subtitles(shots: AssembledShot[]) {
+export function subtitles(shots: AssembledShot[], range?: { startUs: number; endUs: number }) {
+  const origin = range?.startUs ?? 0;
+  const limit = range?.endUs ?? Infinity;
   const cues: string[] = [];
   for (const shot of shots) {
     if (!shot.subtitle_enabled) continue;
     const dialogue = shot.dialogue_text.split("\n").map(trim).filter(Boolean).join("\n");
     if (!dialogue) continue;
-    const from = timestamp(shot.timeline_start_us);
-    const to = timestamp(shot.timeline_start_us + shot.duration_us);
+    // Excerpt captions are clipped on both sides and start at the output's
+    // zero, not at the original position in the episode.
+    const head = Math.max(origin, shot.timeline_start_us);
+    const tail = Math.min(limit, shot.timeline_start_us + shot.duration_us);
+    if (tail <= head) continue;
+    const from = timestamp(head - origin);
+    const to = timestamp(tail - origin);
     cues.push(cues.length + 1 + "\n" + from + " --> " + to + "\n" + dialogue + "\n\n");
   }
   if (!cues.length) fail("no_subtitles", "本集没有启用字幕的非空台词。");

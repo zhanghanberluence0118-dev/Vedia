@@ -85,13 +85,32 @@ function directorySize(size: number, count: number) {
 
 export async function writeZip(files: ReadonlyMap<string, Blob>, updated: string, job: PortableJob) {
   if (files.size > MAX_FILES) throw new Error("工程文件过多，请拆分后再保存。");
+  return writeEntries(files, updated, job, true);
+}
+
+// A review delivery is a video with its sidecar subtitle. Keep the two names
+// fixed and separate from the path policy for a portable project.
+export async function writeReviewZip(video: Blob, subtitles: Blob, job: PortableJob) {
+  const files = new Map([
+    ["Vedia.webm", video],
+    ["Vedia.srt", subtitles],
+  ]);
+  return writeEntries(files, new Date().toISOString(), job, false);
+}
+
+async function writeEntries(
+  files: ReadonlyMap<string, Blob>,
+  updated: string,
+  job: PortableJob,
+  project: boolean,
+) {
   const entries = [];
   let total = 0,
     offset = 0,
     size = 0;
   for (const [name, blob] of files) {
     if (entries.length % 128 === 0) await job.checkpoint();
-    checkPath(name);
+    if (project) checkPath(name);
     const path = encoder.encode(name);
     if (!blob.size) throw new Error("「" + name + "」没有内容。");
     entries.push({ name, blob, path, offset });
