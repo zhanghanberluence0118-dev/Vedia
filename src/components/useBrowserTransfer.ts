@@ -57,19 +57,22 @@ export function useBrowserTransfer() {
     }
   }
 
-  const open = () =>
-    run("选择工程文件", async (job): Promise<PendingDocument | undefined> => {
-      const [file] = await chooseLocalFiles(".zip,.json,.vedia", false, job.signal);
-      if (!file || job.signal.aborted) return;
-      const { readBrowserProject } = await import("../lib/browserProject");
-      if (job.signal.aborted) return;
-      const next = await readBrowserProject(file, job);
-      if (job.signal.aborted) {
-        next.release();
-        return;
-      }
-      return next;
-    });
+  const open = (source?: File) =>
+    run(
+      source ? "正在打开工程…" : "选择工程文件",
+      async (job): Promise<PendingDocument | undefined> => {
+        const file = source ?? (await chooseLocalFiles(".zip,.json,.vedia", false, job.signal))[0];
+        if (!file || job.signal.aborted) return;
+        const { readBrowserProject } = await import("../lib/browserProject");
+        if (job.signal.aborted) return;
+        const next = await readBrowserProject(file, job);
+        if (job.signal.aborted) {
+          next.release();
+          return;
+        }
+        return next;
+      },
+    );
   const save = (snapshot: Project) =>
     run("正在准备工程包", async (job) => {
       const { bundleProject } = await import("../lib/browserProject");

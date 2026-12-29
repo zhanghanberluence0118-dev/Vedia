@@ -1,3 +1,4 @@
+import { dropDocument } from "./documentDrop";
 import { useEffect } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
@@ -172,18 +173,20 @@ export async function dropOnShot(shotId: string, paths: string[]) {
   await importMedia({ shotId, kind: "native", paths, slot: voice ? "voice" : "picture" });
 }
 
-function dropTarget(element: Element | null, enabled: boolean) {
-  if (
-    !enabled ||
-    !element ||
-    element.closest("[inert]") ||
-    state().busyLabel ||
-    document.querySelector(
+function allowDrop(enabled: boolean) {
+  return (
+    enabled &&
+    !state().busyLabel &&
+    !document.querySelector(
       'dialog[open]:not([data-workbench-drawer]), [role="dialog"]:not([data-workbench-drawer]), [role="alertdialog"], [role="menu"]',
     )
-  )
-    return null;
-  return element.closest<HTMLElement>("[data-shot-drop]");
+  );
+}
+
+function dropTarget(element: Element | null) {
+  return element && !element.closest("[inert]")
+    ? element.closest<HTMLElement>("[data-shot-drop]")
+    : null;
 }
 
 function watchBrowserDrops(enabled: boolean) {
@@ -207,15 +210,21 @@ function watchBrowserDrops(enabled: boolean) {
     // a file lands outside a shot or while a modal is open. Internal pointer
     // reordering and ordinary text drags are deliberately left alone.
     e.preventDefault();
-    const node = dropTarget(e.target instanceof Element ? e.target : null, enabled);
+    const allowed = allowDrop(enabled);
+    const node = allowed ? dropTarget(e.target instanceof Element ? e.target : null) : null;
     const id = node?.dataset.shotDrop;
     if (e.type !== "drop") {
-      data.dropEffect = id ? "copy" : "none";
+      // During dragover some hosts expose only the MIME type. Permit
+      // an application file over the whole editor until its name is readable.
+      const possibleProject = Array.from(data.items ?? []).some(
+        (item) => item.kind === "file" && (!item.type || item.type.startsWith("application/")),
+      );
+      data.dropEffect = id || (allowed && possibleProject) ? "copy" : "none";
       setTarget(id ? node : null);
       return;
     }
     clear();
-    if (!id) return;
+    if (!allowed) return;
     // The DataTransfer is protected again as soon as this handler returns.
     // Snapshot its File objects synchronously, never read URLs or paths.
     try {
@@ -226,6 +235,7 @@ function watchBrowserDrops(enabled: boolean) {
       }
       const files = Array.from(data.files);
       if (!files.length || (items.length && items.length !== files.length)) throw new Error();
+      if (dropDocument(files) || !id) return;
       void importMedia({ shotId: id, kind: "browser", files });
     } catch {
       state().showToast("error", "无法读取全部文件，请重新选择本地素材。");
@@ -262,13 +272,11 @@ export function useShotDrop(enabled: boolean) {
       if (!active) return;
       target?.classList.remove("drop-target");
       target = null;
-      if (payload.type === "leave") return;
+      if (payload.type === "leave" || !allowDrop(enabled)) return;
       const { x, y } = payload.position;
-      target = dropTarget(
-        document.elementFromPoint(x / devicePixelRatio, y / devicePixelRatio),
-        enabled,
-      );
+      target = dropTarget(document.elementFromPoint(x / devicePixelRatio, y / devicePixelRatio));
       if (payload.type === "drop") {
+        if (dropDocument(payload.paths)) return;
         if (target?.dataset.shotDrop) void dropOnShot(target.dataset.shotDrop, payload.paths);
       } else target?.classList.add("drop-target");
     });

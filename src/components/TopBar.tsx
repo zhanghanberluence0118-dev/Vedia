@@ -2,6 +2,9 @@ import type { Panel as ProjectPanel } from "./ProjectMenu";
 import type { WorkspaceLayout } from "./useWorkspaceLayout";
 import { openArchive } from "./openArchive";
 import { isArchiveCancel } from "../lib/nativeArchive";
+import { finishDocumentInput, useDocumentInput } from "../lib/documentInput";
+import { useIncomingDocument } from "./useIncomingDocument";
+import type { DocumentSource } from "../lib/documentDrop";
 import { useBrowserTransfer } from "./useBrowserTransfer";
 import { offlineIds } from "../lib/projectMedia";
 import { DocumentBar } from "./DocumentBar";
@@ -48,15 +51,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   const [menu, setMenu] = useState<boolean | ProjectPanel>(false);
   const dirty = saved !== project;
   const transfer = useBrowserTransfer();
-  useEffect(() => {
-    if (isTauriEnv() || !dirty) return;
-    function leave(event: BeforeUnloadEvent) {
-      event.preventDefault();
-      event.returnValue = true;
-    }
-    window.addEventListener("beforeunload", leave);
-    return () => window.removeEventListener("beforeunload", leave);
-  }, [dirty]);
+  useDocumentInput(!isTauriEnv());
   const recovery = useRecovery(project, dirty);
   const hasRecovery = recovery.drafts.length > 0;
   const showPanel = (panel: true | ProjectPanel) => {
@@ -98,9 +93,10 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   useEffect(() => {
     if (!isTauriEnv()) return;
     let prompting = false;
+    let current = true;
     const subscription = getCurrentWindow().onCloseRequested(async (event) => {
-      const state = useWorkbenchStore.getState();
-      if (state.busyLabel || prompting) {
+      const state = current && !prompting ? finishDocumentInput() : undefined;
+      if (!state) {
         event.preventDefault();
         return;
       }
@@ -116,7 +112,16 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
           }))
         )
           event.preventDefault();
-        else await recovery.discard();
+        else if (
+          !current ||
+          useWorkbenchStore.getState().project !== state.project ||
+          useWorkbenchStore.getState().busyLabel
+        )
+          event.preventDefault();
+        else {
+          await recovery.discard();
+          if (useWorkbenchStore.getState().project !== state.project) event.preventDefault();
+        }
       } catch {
         event.preventDefault();
       } finally {
@@ -124,6 +129,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
       }
     });
     return () => {
+      current = false;
       void subscription.then((stop) => stop());
     };
   }, [recovery.session]);
@@ -132,13 +138,17 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     const state = useWorkbenchStore.getState();
     if (state.project === state.savedProject) return true;
     const message = "当前工程有未保存的修改。切换后会放弃这些修改。";
-    return isTauriEnv()
-      ? await confirm(message, { kind: "warning", okLabel: "放弃修改", cancelLabel: "返回编辑" })
-      : window.confirm(message);
+    if (!isTauriEnv()) return window.confirm(message);
+    setBusy("等待确认…");
+    try {
+      return await confirm(message, { kind: "warning", okLabel: "放弃修改", cancelLabel: "返回编辑" });
+    } finally {
+      setBusy(null);
+    }
   };
   const replace = async (draft?: Draft) => {
-    const before = useWorkbenchStore.getState();
-    if (before.busyLabel) return;
+    const before = finishDocumentInput();
+    if (!before) return;
     let pending: Awaited<ReturnType<typeof restoreDraft>> | null = null;
     let restoring = false;
     try {
@@ -168,8 +178,8 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     }
   };
   const openExample = async (id: ExampleId = "last-train") => {
-    const state = useWorkbenchStore.getState();
-    if (state.busyLabel) return;
+    const state = finishDocumentInput();
+    if (!state) return;
     state.setIsPlaying(false);
     try {
       if (!(await confirmReplace())) return;
@@ -195,25 +205,30 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     const sample = initialExample();
     if (!isTauriEnv() && sample) void openExample(sample);
   }, []);
-  const handleOpen = async () => {
-    const state = useWorkbenchStore.getState();
-    if (state.busyLabel) return;
+  const handleOpen = async (source?: DocumentSource) => {
+    const state = finishDocumentInput();
+    if (!state) return;
+    const changed = () => {
+      const now = useWorkbenchStore.getState();
+      return state.project !== now.project || state.documentSerial !== now.documentSerial;
+    };
     state.setIsPlaying(false);
     let nativePicker = false;
     try {
       if (!isTauriEnv()) {
         // Open the file picker in the originating gesture. Only ask about
         // replacing an edit once a valid package is ready to be adopted.
-        const next = await transfer.open();
+        if (typeof source === "string") return;
+        const next = await transfer.open(source);
         if (!next) return;
         let adopted = false;
         try {
-          if (useWorkbenchStore.getState().project !== state.project) {
+          if (changed()) {
             showToast("info", "工程有新修改，已停止打开文件。");
             return;
           }
           if (!(await confirmReplace())) return;
-          if (useWorkbenchStore.getState().project !== state.project) return;
+          if (changed()) return;
           const offline = offlineIds(next.project).length;
           recovery.switchDocument();
           loadProject(next.project, null);
@@ -226,12 +241,17 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
         }
         return;
       }
+      if (source !== undefined && typeof source !== "string") return;
       if (!(await confirmReplace())) return;
+      if (changed()) {
+        showToast("info", "工程有新修改，已停止打开文件。");
+        return;
+      }
       nativePicker = true;
       setBusy("正在打开工程…");
-      const res = await openProjectDialog(openArchive);
+      const res = await openProjectDialog(openArchive, source);
       if (!res) return;
-      if (useWorkbenchStore.getState().project !== state.project) {
+      if (changed()) {
         showToast("info", "工程有新修改，已停止打开文件。");
         return;
       }
@@ -246,13 +266,14 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     }
   };
 
+  useIncomingDocument(handleOpen);
+
   const handleSave = async (asCopy = false) => {
-    const state = useWorkbenchStore.getState();
-    if (state.busyLabel) return;
+    const state = finishDocumentInput();
+    if (!state) return;
     const snapshot = state.project;
     const native = isTauriEnv();
     try {
-      state.finishEditing();
       if (!native) {
         const file = await transfer.save(snapshot);
         if (!file) return;
@@ -296,7 +317,13 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     function save(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.code === "KeyS") {
         e.preventDefault();
-        if (!busyLabel && !review && !e.repeat && !document.querySelector("dialog[open]"))
+        if (
+          !e.isComposing &&
+          !busyLabel &&
+          !review &&
+          !e.repeat &&
+          !document.querySelector("dialog[open]:not([data-workbench-drawer])")
+        )
           void handleSave(e.shiftKey);
       }
     }
@@ -305,10 +332,12 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   });
 
   const deliver = async (kind: "csv" | "srt") => {
+    const state = finishDocumentInput();
+    if (!state) return;
     setMenu(false);
     setBusy("正在导出本集文档…");
     try {
-      const path = await exportDocumentDialog(project, kind);
+      const path = await exportDocumentDialog(state.project, kind);
       if (path) showToast("success", "已导出到 " + path);
     } catch (err) {
       showToast("error", "导出失败：" + errorMessage(err));
@@ -383,8 +412,8 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   };
 
   const check = (kind: DeliveryFormat) => {
-    const state = useWorkbenchStore.getState();
-    if (state.busyLabel || review) return;
+    const state = finishDocumentInput();
+    if (!state || review) return;
     state.setIsPlaying(false);
     setReview(kind);
   };
@@ -466,7 +495,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
         dirty={dirty}
         recovery={hasRecovery || recovery.failed}
         projectMenu={showMenu}
-        open={handleOpen}
+        open={() => void handleOpen()}
         save={() => void handleSave()}
         importScript={importScript}
         check={check}

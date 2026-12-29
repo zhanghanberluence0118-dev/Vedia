@@ -201,6 +201,7 @@ function SectionName({
       defaultValue={title}
       maxLength={80}
       className="shot-rename"
+      data-document-input
       onFocus={(e) => e.target.select()}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;

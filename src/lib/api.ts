@@ -48,12 +48,15 @@ export async function createProjectRemote(name: string, aspect: string, fps: str
 
 export async function openProjectDialog(
   unpack: (path: string, parent: string) => Promise<OpenedProject>,
+  path?: string,
 ): Promise<OpenedProject | null> {
-  const selected = await open({
-    title: "打开 Vedia 工程",
-    multiple: false,
-    filters: [{ name: "Vedia 工程与便携工程包", extensions: ["vedia", "json", "zip"] }],
-  });
+  const selected =
+    path ??
+    (await open({
+      title: "打开 Vedia 工程",
+      multiple: false,
+      filters: [{ name: "Vedia 工程与便携工程包", extensions: ["vedia", "json", "zip"] }],
+    }));
   if (!selected || typeof selected !== "string") return null;
   if (/\.zip$/i.test(selected)) {
     const parent = await open({

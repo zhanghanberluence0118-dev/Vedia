@@ -104,6 +104,7 @@ function DocumentTitle({
       <div className="doc-name" data-name={project.name || "工程名称"}>
         <input
           aria-label="工程名称"
+          data-document-input
           autoComplete="off"
           value={project.name}
           onFocus={(e) => {
