@@ -7,7 +7,7 @@ use std::{
     process::Command,
 };
 use vedia_lib::{
-    media::{export_mp4, probe_asset, resolve_binary},
+    media::{export_mp4, probe_asset, probe_asset_metadata, resolve_binary},
     model::{Asset, Project, Take, TakeRating},
     project_io::{load_project_file, save_project_file},
     timeutil::{new_id, now_iso},
@@ -78,6 +78,17 @@ fn decoded(source: &Path) -> Vec<i16> {
 
 fn duration(path: &Path) -> i64 {
     (decoded(path).len() as i64 * 1_000_000 + 24_000) / 48_000
+}
+
+fn same_metadata(asset: &Asset, check: &Asset) {
+    assert!(check.thumbnail_path.is_none());
+    assert_eq!(check.source_path, asset.source_path);
+    assert_eq!(check.file_name, asset.file_name);
+    assert_eq!(check.kind, asset.kind);
+    assert_eq!(check.duration_us, asset.duration_us);
+    assert_eq!(check.width, asset.width);
+    assert_eq!(check.height, asset.height);
+    assert_eq!(check.has_audio, asset.has_audio);
 }
 
 fn wave(asset: &Asset) -> Vec<usize> {
@@ -213,10 +224,88 @@ fn opus_and_raw_aac_use_the_samples_that_reach_the_renderer() {
                 "experimental",
             ],
         );
+        let cold = probe_asset_metadata(&path).unwrap();
         let asset = root.probe(&path);
+        same_metadata(&asset, &cold);
+        same_metadata(&asset, &probe_asset_metadata(&path).unwrap());
         assert_eq!(asset.duration_us, duration(&path), "{name}");
         assert!(wave(&asset).iter().any(|&h| h > 10));
     }
+}
+
+#[test]
+fn folder_confirmation_keeps_only_the_imported_thumbnails_and_checks_current_files() {
+    let root = Temp::new();
+    let video = root.encode(
+        "横屏.mov",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=25:d=0.4",
+            "-c:v",
+            "mpeg4",
+        ],
+    );
+    let image = root.encode(
+        "静帧.png",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=96x128",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "png",
+        ],
+    );
+    let silent = |name: &str, rate: u32| {
+        root.encode(
+            name,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("anullsrc=r={rate}:cl=mono"),
+                "-t",
+                &(96_000 / rate).to_string(),
+                "-c:a",
+                "aac",
+            ],
+        )
+    };
+    let audio = silent("台词.aac", 48_000);
+    let media = [&video, &image, &audio];
+    let initial = media.map(|path| root.probe(path));
+    let cache = root.0.join("缓存");
+    let entries = || fs::read_dir(&cache).unwrap().count();
+    assert_eq!(entries(), 2);
+    for (path, asset) in media.into_iter().zip(initial.iter()) {
+        same_metadata(asset, &probe_asset_metadata(path).unwrap());
+    }
+    assert_eq!(entries(), 2);
+
+    // Replacing the same file with the same number of AAC blocks at a
+    // lower sample rate must not reuse the previous track's duration.
+    let replacement = silent("重新录音.aac", 24_000);
+    let modified = audio.metadata().unwrap().modified().unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    fs::rename(replacement, &audio).unwrap();
+    let changed = probe_asset_metadata(&audio).unwrap();
+    assert!(changed.duration_us > initial[2].duration_us + 1_000_000);
+    assert_eq!(changed.duration_us, duration(&audio));
+    assert_eq!(entries(), 2);
+    fs::remove_file(&audio).unwrap();
+    assert_eq!(
+        probe_asset_metadata(&audio).unwrap_err().code,
+        "file_not_found"
+    );
 }
 
 fn voice_project(asset: Asset) -> Project {

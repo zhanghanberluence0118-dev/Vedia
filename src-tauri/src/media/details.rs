@@ -17,6 +17,9 @@ use std::{
 #[derive(Clone)]
 pub(super) struct Details {
     pub duration_us: i64,
+    // Import's first-track clock can be shorter than the container. Keep
+    // it separate from the span used to validate older projects on export.
+    pub first_audio_us: Option<i64>,
     pub color_options: Vec<String>,
     pub scale_options: String,
 }
@@ -72,6 +75,14 @@ pub(super) fn cached(stamp: u64) -> Option<Details> {
     RECENT.lock().ok()?.entries.get(&stamp).cloned()
 }
 
+pub(super) fn remember_audio(stamp: u64, duration_us: i64) {
+    if let Ok(mut cache) = RECENT.lock() {
+        if let Some(entry) = cache.entries.get_mut(&stamp) {
+            entry.first_audio_us = Some(duration_us);
+        }
+    }
+}
+
 // Existing projects can contain the older container duration. Keep their
 // preflight behaviour and record a longer verified span when the container
 // underestimated a new raw audio import. Never change stored project data.
@@ -119,6 +130,7 @@ pub(super) fn remember(stamp: Option<u64>, value: &Value) -> Option<Details> {
     }
     let details = Details {
         duration_us,
+        first_audio_us: None,
         color_options,
         scale_options,
     };
@@ -191,6 +203,7 @@ mod tests {
     fn entry(size: usize) -> Details {
         Details {
             duration_us: 1_234_567,
+            first_audio_us: Some(999_000),
             color_options: vec!["-color_range".into(), "tv".into()],
             scale_options: "x".repeat(size),
         }
@@ -210,9 +223,14 @@ mod tests {
         assert_eq!(cache.entries.len(), MAX_RECORDS);
         assert_eq!(cache.order.len(), MAX_RECORDS);
         assert_eq!(cache.bytes, retained);
+        assert_eq!(cache.entries[&0].first_audio_us, Some(999_000));
         cache.remember(MAX_RECORDS as u64, entry(10));
         assert!(!cache.entries.contains_key(&0));
         assert_eq!(cache.entries.len(), MAX_RECORDS);
+        let mut fresh = entry(10);
+        fresh.first_audio_us = None;
+        cache.remember(0, fresh);
+        assert_eq!(cache.entries[&0].first_audio_us, None);
     }
 
     #[cfg(unix)]
@@ -232,7 +250,10 @@ mod tests {
             &serde_json::json!({"format":{"duration":"2"}}),
         )
         .unwrap();
-        assert_eq!(cached(original).unwrap().duration_us, 2_000_000);
+        remember_audio(original, 1_234_567);
+        let previous = cached(original).unwrap();
+        assert_eq!(previous.duration_us, 2_000_000);
+        assert_eq!(previous.first_audio_us, Some(1_234_567));
         fs::write(&replacement, b"other").unwrap();
         fs::OpenOptions::new()
             .write(true)

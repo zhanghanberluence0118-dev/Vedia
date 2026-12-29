@@ -31,6 +31,7 @@ pub(super) fn inspect(
     stamp: Option<u64>,
     probe: &Value,
     container_us: i64,
+    waveform: bool,
 ) -> Result<Audio, VediaError> {
     let stream = probe["streams"]
         .as_array()
@@ -65,7 +66,19 @@ pub(super) fn inspect(
             .filter(|&rate| (1..=192000).contains(&rate))
             .unwrap_or(48000)
     };
+    // A confirmation still runs ffprobe. Only the sample count from an
+    // unchanged compressed file may be reused; thumbnails are never cached here.
+    let previous = if waveform {
+        None
+    } else {
+        stamp
+            .and_then(details::cached)
+            .and_then(|d| d.first_audio_us)
+    };
     let decode = || {
+        if !waveform && (clock.is_some() || previous.is_some()) {
+            return None;
+        }
         if !matches!(
             format,
             "mov" | "wav" | "flac" | "mp3" | "aac" | "ogg" | "matroska" | "avi"
@@ -74,10 +87,16 @@ pub(super) fn inspect(
         }
         let mut file = File::open(path).ok()?;
         let cmd = thumbnail::input(&resolve_binary("ffmpeg")?, &mut file, format)?;
-        thumbnail::audio(cmd, rate, clock, &AtomicBool::new(false))
+        let cancel = AtomicBool::new(false);
+        if waveform {
+            let (png, frames) = thumbnail::audio(cmd, rate, clock, &cancel)?;
+            Some((Some(png), frames))
+        } else {
+            Some((None, thumbnail::audio_frames(cmd, rate, &cancel)?))
+        }
     };
     let (png, measured) = match decode() {
-        Some((png, frames)) => (Some(png), micros(u128::from(frames), u128::from(rate))),
+        Some((png, frames)) => (png, micros(u128::from(frames), u128::from(rate))),
         None => (None, None),
     };
     if stamp.is_some() && sources::read_stamp(path) != stamp {
@@ -86,7 +105,14 @@ pub(super) fn inspect(
             "读取期间原音频已发生变化，请重新导入。",
         ));
     }
-    let duration_us = clock.or(measured).or(declared).unwrap_or(container_us);
+    let duration_us = clock
+        .or(previous)
+        .or(measured)
+        .or(declared)
+        .unwrap_or(container_us);
+    if let (Some(key), Some(exact)) = (stamp, clock.or(measured)) {
+        details::remember_audio(key, exact);
+    }
     if let (Some(key), Some(measured)) = (stamp, measured) {
         if matches!(format, "aac" | "mp3") {
             details::extend_audio(key, measured);

@@ -157,11 +157,29 @@ pub(super) fn poster(binary: &Path, source: &Path, picture_us: i64) -> Option<Ve
 // One decode supplies both the complete waveform and a sample count. Respect
 // a MOV edit list's endpoint rather than displaying AAC padding as content.
 pub(super) fn audio(
-    mut cmd: Command,
+    cmd: Command,
     rate: u32,
     end_us: Option<i64>,
     cancel: &AtomicBool,
 ) -> Option<(Vec<u8>, u64)> {
+    let cmd = pcm(cmd, rate, end_us);
+    capture::read(cmd, cancel, Duration::from_secs(30), |output| {
+        let (png, frames) = waveform::render(output, cancel)?;
+        Some((checked_png(png, AssetKind::Audio)?, frames))
+    })
+}
+
+// A cold metadata-only check of a compressed source may still need its real
+// decoded duration. Count stereo s16 frames without building a bitmap.
+pub(super) fn audio_frames(cmd: Command, rate: u32, cancel: &AtomicBool) -> Option<u64> {
+    let cmd = pcm(cmd, rate, None);
+    capture::read(cmd, cancel, Duration::from_secs(30), |mut output| {
+        let bytes = std::io::copy(&mut output, &mut std::io::sink()).ok()?;
+        (bytes > 0 && bytes.is_multiple_of(4)).then_some(bytes / 4)
+    })
+}
+
+fn pcm(mut cmd: Command, rate: u32, end_us: Option<i64>) -> Command {
     cmd.args(["-map", "0:a:0"]);
     if let Some(end) = end_us {
         cmd.args(["-af", &format!("atrim=end={}", us_to_ffmpeg(end))]);
@@ -177,8 +195,5 @@ pub(super) fn audio(
         "s16le",
         "pipe:1",
     ]);
-    capture::read(cmd, cancel, Duration::from_secs(30), |output| {
-        let (png, frames) = waveform::render(output, cancel)?;
-        Some((checked_png(png, AssetKind::Audio)?, frames))
-    })
+    cmd
 }

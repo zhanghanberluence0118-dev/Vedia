@@ -197,6 +197,16 @@ pub fn infer_kind(path: &Path) -> AssetKind {
 /// Zero-copy probe: inspects media in place without duplicating the source file.
 /// Store a small video poster or audio waveform in the thumbnail cache.
 pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, VediaError> {
+    probe(source_path, Some(thumb_cache_dir))
+}
+
+/// Recheck a folder import before committing it. Read the current streams
+/// again, but do not generate or persist another poster or waveform.
+pub fn probe_asset_metadata(source_path: &Path) -> Result<Asset, VediaError> {
+    probe(source_path, None)
+}
+
+fn probe(source_path: &Path, thumb_cache_dir: Option<&Path>) -> Result<Asset, VediaError> {
     if !source_path.is_file() {
         return Err(VediaError::new(
             "file_not_found",
@@ -267,7 +277,13 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
                         streams.iter().any(|stream| stream["codec_type"] == "audio")
                     });
                     if kind == AssetKind::Audio && has_audio {
-                        let inspected = audio::inspect(source_path, stamp, &json, duration_us)?;
+                        let inspected = audio::inspect(
+                            source_path,
+                            stamp,
+                            &json,
+                            duration_us,
+                            thumb_cache_dir.is_some(),
+                        )?;
                         duration_us = inspected.duration_us;
                         wave = inspected.png;
                     } else if kind == AssetKind::Video {
@@ -295,7 +311,7 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
         ));
     }
 
-    let thumbnail_path = match kind {
+    let thumbnail_path = thumb_cache_dir.and_then(|thumb_cache_dir| match kind {
         AssetKind::Image => Some(source_path.to_string_lossy().into_owned()),
         AssetKind::Video => {
             let span = picture_us.unwrap_or(duration_us).min(duration_us);
@@ -306,7 +322,7 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
         AssetKind::Audio => {
             wave.and_then(|bytes| thumbnail::save(thumb_cache_dir, &asset_id, "png", &bytes))
         }
-    };
+    });
 
     Ok(Asset {
         id: asset_id,

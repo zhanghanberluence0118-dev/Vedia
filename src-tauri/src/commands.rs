@@ -2,7 +2,8 @@ use crate::error::VediaError;
 use crate::export_fcpxml::{export_fcpxml, FcpxmlExportResult};
 use crate::export_jianying::{export_jianying_draft, JianyingExportResult};
 use crate::media::{
-    detect_toolchain, probe_asset, render_mp4_range, Mp4ExportResult, RenderRange, ToolchainStatus,
+    detect_toolchain, probe_asset, probe_asset_metadata, render_mp4_range, Mp4ExportResult,
+    RenderRange, ToolchainStatus,
 };
 use crate::model::{Asset, Project, Scene};
 use crate::project_io::{load_project_file, parse_script_into_scenes, save_project_file};
@@ -38,16 +39,22 @@ pub fn save_project(path: String, mut project: Project) -> Result<Project, Vedia
 pub async fn probe_local_files(
     app: AppHandle,
     paths: Vec<String>,
+    metadata_only: Option<bool>,
 ) -> Result<Vec<Asset>, VediaError> {
-    let thumb_dir = app
-        .path()
-        .app_cache_dir()
-        .unwrap_or_else(|_| std::env::temp_dir().join("vedia-cache"))
-        .join("thumbs");
+    let thumb_dir = (!metadata_only.unwrap_or(false)).then(|| {
+        app.path()
+            .app_cache_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("vedia-cache"))
+            .join("thumbs")
+    });
     tauri::async_runtime::spawn_blocking(move || {
         let mut assets = Vec::with_capacity(paths.len());
         for p in paths {
-            let asset = probe_asset(&PathBuf::from(&p), &thumb_dir)?;
+            let path = PathBuf::from(p);
+            let asset = match &thumb_dir {
+                Some(dir) => probe_asset(&path, dir)?,
+                None => probe_asset_metadata(&path)?,
+            };
             assets.push(asset);
         }
         Ok(assets)
