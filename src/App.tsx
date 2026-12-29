@@ -1,7 +1,7 @@
 import { useDirectorReview, ReviewPanel, ReviewEditor } from "./components/DirectorReview";
 import { useShotDrop } from "./lib/drop";
 import { frameUs, nearestFrame } from "./lib/time";
-import { requestDeleteShots } from "./lib/commands";
+import { requestDeleteShots, runWorkbenchCommand } from "./lib/commands";
 import { ShotDeletion } from "./components/ShotDeletion";
 import { Notices } from "./components/Notices";
 import { hasBlockingModal } from "./components/Modal";
@@ -16,14 +16,22 @@ import { VersionPool } from "./components/VersionPool";
 import { getToolchainStatus } from "./lib/api";
 import { assembleEpisode, useWorkbenchStore } from "./store/useWorkbenchStore";
 
+import { WorkspacePanel } from "./components/WorkspacePanel";
+import { SplitHandle } from "./components/SplitHandle";
+import { useWorkspaceLayout } from "./components/useWorkspaceLayout";
+import { flushSync } from "react-dom";
+import "./styles/workspace.css";
+
 export default function App() {
-  const review = useDirectorReview();
+  const layout = useWorkspaceLayout();
+  const review = useDirectorReview(() => layout.reveal("inspector"));
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   useEffect(() => {
     if (review.open) setTranscriptOpen(false);
   }, [review.open]);
   const toggleTranscript = () => {
     if (review.open) review.setOpen(false);
+    if (!transcriptOpen) layout.reveal("inspector");
     setTranscriptOpen((value) => !value);
   };
   const addReview = review.add;
@@ -38,6 +46,42 @@ export default function App() {
       .then(setToolchain)
       .catch(() => {});
   }, [setToolchain]);
+
+  useEffect(() => {
+    function onWorkspaceKey(e: KeyboardEvent) {
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        importOpen ||
+        useWorkbenchStore.getState().busyLabel ||
+        hasBlockingModal() ||
+        document.querySelector('[role="menu"]')
+      )
+        return;
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey) return;
+      if (!e.altKey && (e.code === "KeyE" || e.code === "KeyO")) {
+        e.preventDefault();
+        if (!e.repeat) runWorkbenchCommand(e.code === "KeyE" ? "export-mp4" : "project-open");
+        return;
+      }
+      if (e.code === "KeyF" && !e.altKey) {
+        e.preventDefault();
+        if (e.repeat) return;
+        flushSync(() => layout.reveal("sidebar"));
+        runWorkbenchCommand("search-shots");
+      } else if (e.altKey && ["Digit0", "Digit1", "Digit2", "Digit3"].includes(e.code)) {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (e.code === "Digit0") layout.reset();
+        else
+          layout.toggle(
+            e.code === "Digit1" ? "sidebar" : e.code === "Digit2" ? "inspector" : "timeline",
+          );
+      }
+    }
+    window.addEventListener("keydown", onWorkspaceKey, true);
+    return () => window.removeEventListener("keydown", onWorkspaceKey, true);
+  });
 
   // Global keyboard shortcuts (Space, ArrowLeft/Right, 1-9 take switch, Cmd+Z)
   useEffect(() => {
@@ -193,33 +237,43 @@ export default function App() {
     <div
       onBlurCapture={useWorkbenchStore.getState().finishEditing}
       onPointerUpCapture={useWorkbenchStore.getState().finishEditing}
-      className="h-screen w-screen flex flex-col bg-surface-950 text-slate-100 overflow-hidden"
+      className="vd-workspace"
+      style={layout.style}
     >
       <TopBar
+        layout={layout}
         inspect={(item) => review.jump(item, true)}
         onOpenImportModal={() => setImportOpen(true)}
       />
 
-      {/* Main 3-column director workbench + bottom rough timeline */}
-      <div className="flex-1 flex min-h-0">
-        <ScriptSidebar />
-        <div className="flex-1 flex flex-col min-w-0 min-h-0">
+      <div className="vd-upper">
+        <WorkspacePanel panel="sidebar" layout={layout}>
+          <ScriptSidebar />
+        </WorkspacePanel>
+        <SplitHandle panel="sidebar" layout={layout} />
+        <main aria-label="画面预览" className="vd-viewer">
           <PreviewStage />
-        </div>
-        {review.open ? (
-          <ReviewPanel review={review} />
-        ) : transcriptOpen ? (
-          <TranscriptPanel close={() => setTranscriptOpen(false)} />
-        ) : (
-          <VersionPool />
-        )}
+        </main>
+        <SplitHandle panel="inspector" layout={layout} />
+        <WorkspacePanel panel="inspector" layout={layout}>
+          {review.open ? (
+            <ReviewPanel review={review} />
+          ) : transcriptOpen ? (
+            <TranscriptPanel close={() => setTranscriptOpen(false)} />
+          ) : (
+            <VersionPool />
+          )}
+        </WorkspacePanel>
       </div>
-
-      <RoughTimeline
-        review={review}
-        transcriptOpen={transcriptOpen}
-        toggleTranscript={toggleTranscript}
-      />
+      <SplitHandle panel="timeline" layout={layout} />
+      <WorkspacePanel panel="timeline" layout={layout}>
+        <RoughTimeline
+          review={review}
+          transcriptOpen={transcriptOpen}
+          toggleTranscript={toggleTranscript}
+        />
+      </WorkspacePanel>
+      {layout.drawer && <div aria-hidden="true" className="vd-drawer-shade" onClick={layout.dismiss} />}
       {review.editing && <ReviewEditor item={review.editing} review={review} />}
       <ImportScriptModal open={importOpen} onClose={() => setImportOpen(false)} />
 

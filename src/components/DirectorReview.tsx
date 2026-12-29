@@ -1,14 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  BookmarkPlus,
-  Repeat,
-  Check,
-  ChevronLeft,
-  Download,
-  Flag,
-  Pencil,
-  Trash2,
-} from "lucide-react";
+import { BookmarkPlus, Repeat, Check, ChevronLeft, Download, Flag, Pencil, Trash2 } from "lucide-react";
 import { anchor, locateMark, newMark, reviewItems, type ReviewItem } from "../lib/director";
 import { errorMessage, exportDocumentDialog, isTauriEnv } from "../lib/api";
 import { formatTimecode } from "../lib/time";
@@ -17,13 +8,14 @@ import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 const categories = ["接戏", "人物", "口型", "穿帮", "声音", "其他"];
 const filters = ["未解决", "待复核", "待补镜", "已解决", "全部"] as const;
 
-export function useDirectorReview() {
+export function useDirectorReview(reveal?: () => void) {
   const project = useWorkbenchStore((s) => s.project);
   const items = useMemo(() => reviewItems(assembleEpisode(project)), [project]);
   const [open, show] = useState(false);
   const setOpen = (value: boolean) => {
     const s = useWorkbenchStore.getState();
     if (!value && s.loopRange?.reviewId) s.setIsPlaying(false);
+    if (value) reveal?.();
     show(value);
   };
   const [editing, setEditing] = useState<ReviewItem | null>(null);

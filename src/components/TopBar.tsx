@@ -1,21 +1,12 @@
-import { projectRate } from "../lib/time";
+import type { WorkspaceLayout } from "./useWorkspaceLayout";
+import { DocumentBar } from "./DocumentBar";
+import { useWorkbenchCommands } from "../lib/commands";
 import type { ReviewItem } from "../lib/director";
 import { RenderProgress } from "./RenderProgress";
 import { useState, useEffect } from "react";
 import { ExportReview } from "./ExportReview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import {
-  Clapperboard,
-  Download,
-  FileSpreadsheet,
-  Film,
-  FolderOpen,
-  Redo2,
-  Save,
-  Scissors,
-  Undo2,
-} from "lucide-react";
 import {
   errorMessage,
   isTauriEnv,
@@ -32,11 +23,12 @@ import type { Project } from "../types/vedia";
 import { blankProject, useWorkbenchStore } from "../store/useWorkbenchStore";
 
 interface TopBarProps {
+  layout: WorkspaceLayout;
   inspect: (item: ReviewItem) => void;
   onOpenImportModal: () => void;
 }
 
-export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
+export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   const [job, setJob] = useState<{ id: string; percent: number } | null>(null);
   const [review, setReview] = useState<"mp4" | "jianying" | "fcpxml" | null>(null);
   const project = useWorkbenchStore((s) => s.project);
@@ -49,22 +41,28 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
     useWorkbenchStore.getState().setIsPlaying(false);
     setMenu(true);
   };
+  useEffect(() => {
+    const title = project.name.trim() || "未命名工程";
+    document.title = (dirty ? "● " : "") + title + " · Vedia";
+    if (!isTauriEnv()) return;
+    const timer = window.setTimeout(() => {
+      void getCurrentWindow()
+        .setTitle(title + (dirty ? " — 已编辑" : ""))
+        .catch(() => {});
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [project.name, dirty]);
+
   const projectPath = useWorkbenchStore((s) => s.projectPath);
-  const undoStack = useWorkbenchStore((s) => s.undoStack);
-  const redoStack = useWorkbenchStore((s) => s.redoStack);
-  const toolchain = useWorkbenchStore((s) => s.toolchain);
   const busyLabel = useWorkbenchStore((s) => s.busyLabel);
 
-  const updateProjectMeta = useWorkbenchStore((s) => s.updateProjectMeta);
   const loadProject = useWorkbenchStore((s) => s.loadProject);
   const setProjectPath = useWorkbenchStore((s) => s.setProjectPath);
-  const undo = useWorkbenchStore((s) => s.undo);
-  const redo = useWorkbenchStore((s) => s.redo);
   const showToast = useWorkbenchStore((s) => s.showToast);
   const setBusy = useWorkbenchStore((s) => s.setBusy);
 
   useEffect(() => {
-    if (hasRecovery) showToast("info", "有未保存的本机草稿，点击左上角 VEDIA 恢复。");
+    if (hasRecovery) showToast("info", "有未保存的本机草稿，可从左上角的工程菜单恢复。");
   }, [hasRecovery, showToast]);
   useEffect(() => {
     if (recovery.failed) showToast("error", "本机恢复草稿不可用，请及时手动保存。");
@@ -266,8 +264,25 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
     setReview(kind);
   };
 
+  const importScript = () => {
+    useWorkbenchStore.getState().setIsPlaying(false);
+    onOpenImportModal();
+  };
+  useWorkbenchCommands({
+    "project-menu": showMenu,
+    "project-new": () => void replace(),
+    "project-open": handleOpen,
+    "project-save": () => void handleSave(),
+    "project-save-as": () => void handleSave(true),
+    "export-mp4": () => check("mp4"),
+    "export-jianying": () => check("jianying"),
+    "export-fcpxml": () => check("fcpxml"),
+    "export-srt": () => deliver("srt"),
+    "export-csv": () => deliver("csv"),
+    "import-script": importScript,
+  });
   return (
-    <header className="h-12 bg-surface-900 border-b border-surface-700/80 px-3 flex items-center justify-between gap-3 select-none shrink-0">
+    <header className="doc-toolbar" aria-label="工程工具栏">
       {job && <RenderProgress job={job} />}
       {menu && (
         <ProjectMenu
@@ -283,161 +298,17 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
           restore={(d) => void replace(d)}
         />
       )}
-      {/* Brand + Project Meta */}
-      <div className="flex items-center gap-2.5 min-w-0">
-        <button
-          aria-label="工程管理"
-          disabled={!!busyLabel}
-          onClick={showMenu}
-          title="工程管理 · 新建、另存为与恢复草稿"
-          className="relative flex items-center gap-2 pr-2 border-r border-surface-700/80 hover:text-indigo-300"
-        >
-          {(hasRecovery || recovery.failed) && (
-            <span className="absolute top-0 left-5 w-2 h-2 rounded-full bg-amber-300" />
-          )}
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-sm shadow-indigo-500/30">
-            <Clapperboard className="w-4 h-4 text-white" />
-          </div>
-          <div className="leading-tight">
-            <div className="text-xs font-semibold tracking-wide text-white">VEDIA</div>
-            <div className="text-[10px] text-slate-400">工程管理 ▾</div>
-          </div>
-        </button>
-
-        <input
-          aria-label="工程名称"
-          value={project.name}
-          onChange={(e) => updateProjectMeta({ name: e.target.value })}
-          className="bg-transparent hover:bg-surface-800 focus:bg-surface-800 text-sm font-medium text-slate-100 px-2 py-1 rounded outline-none w-40 transition"
-          placeholder="短剧项目名"
-        />
-
-        <select
-          value={project.settings.aspect}
-          onChange={(e) => updateProjectMeta({ aspect: e.target.value })}
-          className="bg-surface-800 text-xs text-slate-200 px-2 py-1 rounded border border-surface-700 outline-none"
-          title="画幅比例"
-        >
-          <option value="9:16">9:16 竖屏短剧</option>
-          <option value="16:9">16:9 横屏</option>
-          <option value="1:1">1:1 方形</option>
-        </select>
-
-        <select
-          value={projectRate(project.settings.fps)}
-          onChange={(e) => updateProjectMeta({ fps: e.target.value })}
-          className="bg-surface-800 text-xs text-slate-200 px-2 py-1 rounded border border-surface-700 outline-none"
-          title="帧率"
-        >
-          <option value="24000/1001">23.976 fps</option>
-          <option value="24/1">24 fps</option>
-          <option value="25/1">25 fps</option>
-          <option value="30000/1001">29.97 fps</option>
-          <option value="30/1">30 fps</option>
-          <option value="50/1">50 fps</option>
-          <option value="60000/1001">59.94 fps</option>
-          <option value="60/1">60 fps</option>
-        </select>
-
-        {toolchain && (
-          <span
-            className="hidden xl:inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-surface-800 text-slate-400 border border-surface-700"
-            title={toolchain.ffmpeg_path ?? "未检测到 FFmpeg"}
-          >
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                toolchain.ffmpeg_path ? "bg-emerald-400" : "bg-amber-400"
-              }`}
-            />
-            {toolchain.hardware_accelerated ? "VideoToolbox 硬件加速" : toolchain.video_encoder}
-          </span>
-        )}
-      </div>
-
-      {/* Center actions */}
-      <div className="flex items-center gap-1.5">
-        <button
-          onClick={undo}
-          disabled={undoStack.length === 0}
-          className="p-1.5 rounded hover:bg-surface-800 text-slate-300 disabled:opacity-30 transition"
-          title="撤销 (Cmd+Z)"
-        >
-          <Undo2 className="w-4 h-4" />
-        </button>
-        <button
-          onClick={redo}
-          disabled={redoStack.length === 0}
-          className="p-1.5 rounded hover:bg-surface-800 text-slate-300 disabled:opacity-30 transition"
-          title="重做 (Cmd+Shift+Z)"
-        >
-          <Redo2 className="w-4 h-4" />
-        </button>
-
-        <div className="w-px h-4 bg-surface-700 mx-1" />
-
-        <button
-          onClick={() => {
-            useWorkbenchStore.getState().setIsPlaying(false);
-            onOpenImportModal();
-          }}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-surface-800 hover:bg-surface-700 text-slate-200 border border-surface-700 transition"
-        >
-          <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-400" />
-          批量导分镜
-        </button>
-
-        <button
-          disabled={Boolean(busyLabel)}
-          onClick={handleOpen}
-          className="flex items-center gap-1 px-2 py-1.5 rounded text-xs text-slate-300 hover:bg-surface-800 transition"
-          title="打开工程"
-        >
-          <FolderOpen className="w-3.5 h-3.5" />
-          打开
-        </button>
-        <button
-          disabled={Boolean(busyLabel)}
-          onClick={() => void handleSave()}
-          className="flex items-center gap-1 px-2 py-1.5 rounded text-xs text-slate-300 hover:bg-surface-800 transition"
-          title="保存工程 (Cmd+S)"
-        >
-          <Save className="w-3.5 h-3.5" />
-          保存{dirty && <span title="尚未保存" className="h-1.5 w-1.5 rounded-full bg-amber-300" />}
-        </button>
-      </div>
-
-      {/* Right dual-exit export area */}
-      <div className="flex items-center gap-1.5">
-        <button
-          onClick={() => check("jianying")}
-          disabled={Boolean(busyLabel)}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 disabled:opacity-40 transition"
-          title="一键导出剪映草稿文件夹（保留所有轨道、字幕、音量与原片链接）"
-        >
-          <Scissors className="w-3.5 h-3.5" />
-          导出剪映草稿
-        </button>
-
-        <button
-          onClick={() => check("fcpxml")}
-          disabled={Boolean(busyLabel)}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/30 disabled:opacity-40 transition"
-          title="导出标准 FCPXML 1.10（Final Cut Pro / DaVinci Resolve）"
-        >
-          <Film className="w-3.5 h-3.5" />
-          FCPXML
-        </button>
-
-        <button
-          onClick={() => check("mp4")}
-          disabled={Boolean(busyLabel)}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm shadow-indigo-500/25 disabled:opacity-40 transition"
-          title="导出 H.264 MP4 + SRT 字幕"
-        >
-          <Download className="w-3.5 h-3.5" />
-          导出 MP4
-        </button>
-      </div>
+      <DocumentBar
+        layout={layout}
+        dirty={dirty}
+        recovery={hasRecovery || recovery.failed}
+        projectMenu={showMenu}
+        open={handleOpen}
+        save={() => void handleSave()}
+        importScript={importScript}
+        check={check}
+        deliver={deliver}
+      />
       {review && (
         <ExportReview
           mp4={review === "mp4"}

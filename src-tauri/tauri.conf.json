@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Vedia — AI 短剧导演组装台",
+        "title": "Vedia",
         "width": 1440,
         "height": 900,
         "minWidth": 1100,

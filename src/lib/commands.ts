@@ -4,6 +4,17 @@ import { useLayoutEffect, useRef } from "react";
 // mounted view. Commands operate on the current selection, never a captured
 // project snapshot or an element found by its translated label.
 export type WorkbenchCommand =
+  | "project-menu"
+  | "project-new"
+  | "project-open"
+  | "project-save"
+  | "project-save-as"
+  | "export-mp4"
+  | "export-jianying"
+  | "export-fcpxml"
+  | "export-srt"
+  | "export-csv"
+  | "import-script"
   | "search-shots"
   | "locate-shot"
   | "episode-cuts"
@@ -28,19 +39,26 @@ export function runWorkbenchCommand(name: WorkbenchCommand) {
 }
 
 export function useWorkbenchCommand(name: WorkbenchCommand, handler: () => void) {
+  useWorkbenchCommands({ [name]: handler });
+}
+export function useWorkbenchCommands(handler: Partial<Record<WorkbenchCommand, () => void>>) {
   const latest = useRef(handler);
   useLayoutEffect(() => {
     latest.current = handler;
   });
   useLayoutEffect(() => {
     const receive = (event: Event) => {
-      if (event.defaultPrevented || (event as CustomEvent).detail !== name) return;
+      if (event.defaultPrevented) return;
+      const name = (event as CustomEvent<WorkbenchCommand>).detail;
+      if (!Object.prototype.hasOwnProperty.call(latest.current, name)) return;
+      const run = latest.current[name];
+      if (!run) return;
       event.preventDefault();
-      latest.current();
+      run();
     };
     window.addEventListener(commandEvent, receive);
     return () => window.removeEventListener(commandEvent, receive);
-  }, [name]);
+  }, []);
 }
 
 export function requestDeleteShots(ids: string[]) {
