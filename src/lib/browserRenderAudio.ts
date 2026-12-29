@@ -1,0 +1,162 @@
+import type { Asset } from "../types/vedia";
+import type { RenderJob } from "./browserRenderJob";
+import { withMedia } from "./browserRenderMedia";
+import { maxAudioUs, sampleRate, type RenderSound, type RenderTimeline } from "./browserRenderPlan";
+import type { OpusTrack } from "./browserRenderWebm";
+
+const packet = 960; // 20 ms at 48 kHz
+export const opusConfig: AudioEncoderConfig = {
+  codec: "opus",
+  sampleRate,
+  numberOfChannels: 2,
+  bitrate: 160_000,
+};
+
+async function decode(asset: Asset, job: RenderJob, context: OfflineAudioContext) {
+  const label = "「" + asset.file_name + "」";
+  const duration = await withMedia(asset, job, false, async (el) => el.duration);
+  if (duration * 1e6 > maxAudioUs + 1000)
+    throw new Error(label + "音频超过 3 分钟，请缩短原件或使用桌面版。");
+  const bytes = await job.wait(job.source(asset).arrayBuffer(), "无法完整读取" + label + "。");
+  const buffer = await job.wait(
+    context.decodeAudioData(bytes),
+    label + "的声音无法在本机解码，请检查文件或使用桌面版。",
+    45_000,
+  );
+  if (buffer.sampleRate !== sampleRate || !buffer.length || buffer.numberOfChannels > 2)
+    throw new Error(label + "无法转换为单声道或立体声，请使用桌面版。");
+  return buffer;
+}
+
+// Decode each source once, add all its uses to the bounded stereo timeline,
+// then let the decoded buffer go before moving to the next source.
+async function mix(timeline: RenderTimeline, job: RenderJob) {
+  const groups = new Map<string, RenderSound[]>();
+  let work = 0;
+  for (const cue of timeline.sounds) {
+    const key = cue.asset.source_path;
+    const cues = groups.get(key) ?? [];
+    cues.push(cue);
+    groups.set(key, cues);
+    work += cue.samples;
+  }
+  const context = new OfflineAudioContext(2, 1, sampleRate);
+  const left = new Float32Array(timeline.samples);
+  const right = new Float32Array(timeline.samples);
+  let done = 0;
+  for (const cues of groups.values()) {
+    const asset = cues[0].asset;
+    const buffer = await decode(asset, job, context);
+    const mono = buffer.numberOfChannels === 1;
+    const l = buffer.getChannelData(0);
+    const r = mono ? l : buffer.getChannelData(1);
+    for (const cue of cues) {
+      const count = Math.min(cue.samples, buffer.length - cue.from);
+      // Browser resamplers and container padding can differ by a few samples.
+      if (count <= 0 || cue.samples - count > packet)
+        throw new Error("「" + asset.file_name + "」的音频短于所选范围，请检查入点和出点。");
+      // The desktop stereo downmix treats a mono channel as center.
+      const level = cue.volume * (mono ? Math.SQRT1_2 : 1);
+      for (let block = 0; block < count; block += 32_768) {
+        const end = Math.min(block + 32_768, count);
+        for (let i = block; i < end; i++) {
+          const t = cue.elapsed + i;
+          let gain = level;
+          if (t < cue.head) gain *= t / cue.head;
+          else if (cue.tail && t > cue.total - cue.tail)
+            gain *= Math.max(0, (cue.total - t) / cue.tail);
+          left[cue.start + i] += l[cue.from + i] * gain;
+          right[cue.start + i] += r[cue.from + i] * gain;
+        }
+        done += end - block;
+        await job.step(5 + (15 * done) / work);
+      }
+    }
+  }
+  return { left, right };
+}
+
+// Confirm the duration from the Opus TOC (RFC 6716 §3.1) rather than
+// repeating an input timestamp that some encoders attach to multiple outputs.
+function packetSamples(bytes: Uint8Array) {
+  const config = bytes[0] >>> 3;
+  const size =
+    config >= 16
+      ? 120 << (config & 3)
+      : config >= 12
+        ? 480 << (config & 1)
+        : [480, 960, 1920, 2880][config & 3];
+  const code = bytes[0] & 3;
+  return size * (code === 0 ? 1 : code === 3 ? bytes[1] & 63 : 2);
+}
+
+function opusHead(data: AllowSharedBufferSource) {
+  const bytes = ArrayBuffer.isView(data)
+    ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+    : new Uint8Array(data);
+  return bytes.slice();
+}
+
+export async function renderSound(timeline: RenderTimeline, job: RenderJob): Promise<OpusTrack | null> {
+  if (!timeline.plan.hasAudio) return null;
+  const { left, right } = await mix(timeline, job);
+  const message = "浏览器未能完整编码声音，请缩短选段或使用桌面版。";
+  const packets: OpusTrack["packets"] = [];
+  let header = new Uint8Array(0);
+  const encoder = new AudioEncoder({
+    output(chunk, metadata) {
+      const description = metadata?.decoderConfig?.description;
+      if (description && !header.length) header = opusHead(description);
+      const bytes = job.packet(chunk);
+      if (!bytes || packetSamples(bytes) !== packet) job.fail(message);
+      else packets.push(bytes);
+    },
+    error: () => job.fail(message),
+  });
+  try {
+    encoder.configure(opusConfig);
+    // WebKit may flush without producing a delay-compensation packet.
+    // Feed an extra silent packet, then trim to the exact sample clock.
+    const blocks = Math.ceil(left.length / packet) + 1;
+    for (let b = 0; b < blocks; b++) {
+      await job.ready(encoder);
+      const from = b * packet;
+      const data = new Float32Array(packet * 2);
+      for (let i = 0; i < packet && from + i < left.length; i++) {
+        data[i] = Math.min(1, Math.max(-1, left[from + i]));
+        data[packet + i] = Math.min(1, Math.max(-1, right[from + i]));
+      }
+      const frame = new AudioData({
+        format: "f32-planar",
+        numberOfFrames: packet,
+        numberOfChannels: 2,
+        sampleRate,
+        timestamp: b * 20_000,
+        data,
+      });
+      try {
+        encoder.encode(frame);
+      } finally {
+        frame.close();
+      }
+      await job.step(20 + (5 * (b + 1)) / blocks);
+    }
+    await job.wait(encoder.flush(), message);
+  } catch {
+    job.check();
+    throw new Error(message);
+  } finally {
+    if (encoder.state !== "closed") encoder.close();
+  }
+  if (
+    header.length !== 19 ||
+    String.fromCharCode(...header.subarray(0, 8)) !== "OpusHead" ||
+    header[9] !== 2 ||
+    header[18] !== 0
+  )
+    throw new Error(message);
+  const skip = header[10] + header[11] * 256;
+  const need = Math.ceil((left.length + skip) / packet);
+  if (packets.length < need) throw new Error(message);
+  return { header, skip, packets: packets.slice(0, need), discard: need * packet - left.length - skip };
+}

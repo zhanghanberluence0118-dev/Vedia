@@ -1,0 +1,134 @@
+import type { Asset } from "../types/vedia";
+import type { RenderJob } from "./browserRenderJob";
+import { seekFrame, withMedia } from "./browserRenderMedia";
+import { maxSourcePixels, type BrowserRenderPlan, type RenderTimeline } from "./browserRenderPlan";
+import type { PicturePacket } from "./browserRenderWebm";
+
+export function pictureConfig({ width, height, fps }: BrowserRenderPlan): VideoEncoderConfig {
+  return {
+    codec: "vp8",
+    width,
+    height,
+    framerate: fps,
+    latencyMode: "quality",
+    bitrate: Math.round(Math.min(7_000_000, Math.max(500_000, width * height * fps * 0.16))),
+  };
+}
+
+function paint(
+  ctx: CanvasRenderingContext2D,
+  source: HTMLImageElement | HTMLVideoElement,
+  width: number,
+  height: number,
+  verify = false,
+) {
+  if (!width || !height || width * height > maxSourcePixels)
+    throw new Error("画面尺寸无效或分辨率过高，请更换原文件或使用桌面版。");
+  const W = ctx.canvas.width,
+    H = ctx.canvas.height;
+  const scale = Math.min(W / width, H / height);
+  const w = Math.max(2, Math.round((width * scale) / 2) * 2);
+  const h = Math.max(2, Math.round((height * scale) / 2) * 2);
+  ctx.clearRect(0, 0, W, H);
+  ctx.drawImage(source, (W - w) / 2, (H - h) / 2, w, h);
+  // A seek can succeed on WebKit without making a frame available. Refuse
+  // an empty canvas; genuine black frames still have an opaque alpha channel.
+  if (verify && !ctx.getImageData(W / 2, H / 2, 1, 1).data[3]) {
+    const line = ctx.getImageData(0, H / 2, W, 1).data;
+    if (!line.some((v, i) => i % 4 === 3 && v)) throw new Error("浏览器未解出视频画面，请使用桌面版。");
+  }
+  ctx.globalCompositeOperation = "destination-over";
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = "source-over";
+}
+
+async function still(ctx: CanvasRenderingContext2D, asset: Asset, job: RenderJob) {
+  const image = new Image();
+  const url = URL.createObjectURL(job.source(asset));
+  try {
+    image.src = url;
+    await job.wait(image.decode(), "无法解码图片「" + asset.file_name + "」。");
+    paint(ctx, image, image.naturalWidth, image.naturalHeight);
+  } finally {
+    image.removeAttribute("src");
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function renderPictures(timeline: RenderTimeline, job: RenderJob) {
+  const { plan, pictures } = timeline;
+  const { fps, frames, width, height } = plan;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("浏览器无法创建审片画布，请使用桌面版。");
+  ctx.fillStyle = "#000";
+  ctx.imageSmoothingQuality = "high";
+  const message = "浏览器未能完整编码画面，请缩短选段或使用桌面版。";
+  const packets: PicturePacket[] = [];
+  const at = (frame: number) => Math.round((frame * 1e6) / fps);
+  const encoder = new VideoEncoder({
+    output(chunk) {
+      const data = job.packet(chunk);
+      const expected = at(packets.length);
+      if (!data || Math.abs(chunk.timestamp - expected) > 1) job.fail(message);
+      else packets.push({ at: expected, key: chunk.type === "key", data });
+    },
+    error: () => job.fail(message),
+  });
+  let index = 0;
+  const first = plan.hasAudio ? 25 : 5;
+  const keyInterval = Math.max(1, Math.round(fps));
+  async function encode(cut: boolean) {
+    await job.ready(encoder);
+    const timestamp = at(index);
+    const frame = new VideoFrame(canvas, { timestamp, duration: at(index + 1) - timestamp });
+    try {
+      encoder.encode(frame, { keyFrame: cut || index % keyInterval === 0 });
+    } finally {
+      frame.close();
+    }
+    index++;
+    await job.step(first + ((95 - first) * index) / frames);
+  }
+
+  try {
+    encoder.configure(pictureConfig(plan));
+    for (const clip of pictures) {
+      const { asset } = clip;
+      if (asset?.kind === "video") {
+        const message = "无法读取「" + asset.file_name + "」的选定画面，请检查文件或使用桌面版。";
+        await withMedia(asset, job, true, async (video) => {
+          if (video.duration * 1e6 + 1000 < clip.requiredEndUs) throw new Error(message);
+          const stop = Math.min(video.duration, clip.sourceEndUs / 1e6);
+          for (let i = 0; i < clip.frames; i++) {
+            // Sample the CFR cell center from the source origin, matching
+            // the desktop fps filter even when a VFR frame spans the cut.
+            const center = (clip.sourceFrame + i + 0.5) / fps;
+            const target = Math.max(0, Math.min(stop, center) - 0.000001);
+            await seekFrame(video, target, job, message);
+            if (video.readyState < 2 || Math.abs(video.currentTime - target) > 1 / fps)
+              throw new Error(message);
+            paint(ctx, video, video.videoWidth, video.videoHeight, i === 0);
+            await encode(i === 0);
+          }
+        });
+      } else {
+        if (asset) await still(ctx, asset, job);
+        else ctx.fillRect(0, 0, width, height);
+        for (let i = 0; i < clip.frames; i++) await encode(i === 0);
+      }
+    }
+    await job.wait(encoder.flush(), message, 45_000);
+    if (packets.length !== frames) throw new Error(message);
+    return packets;
+  } catch (error) {
+    job.check();
+    if (error instanceof DOMException) throw new Error(message);
+    throw error;
+  } finally {
+    if (encoder.state !== "closed") encoder.close();
+    canvas.width = canvas.height = 0;
+  }
+}

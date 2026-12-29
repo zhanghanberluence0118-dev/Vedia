@@ -1,0 +1,151 @@
+import type { Asset } from "../types/vedia";
+import { mediaSource } from "./browserMediaProbe";
+import type { BrowserRenderRange, RenderTimeline } from "./browserRenderPlan";
+
+export interface BrowserRenderOptions {
+  signal?: AbortSignal;
+  onProgress?: (percent: number) => void;
+  range?: BrowserRenderRange;
+}
+
+export type BrowserRenderResolver = (path: string) => Blob | undefined | Promise<Blob | undefined>;
+
+const MiB = 1024 * 1024;
+const limit = 96 * MiB;
+
+/** No global encoders, object URLs or progress. A cancelled operation may
+ * still receive a late decoder callback, which belongs only to that job. */
+export class RenderJob {
+  private failure?: Error;
+  private bytes = 0;
+  private progress = -1;
+  private nextYield = 0;
+  private files = new Map<string, Blob>();
+  constructor(private options: BrowserRenderOptions) {
+    this.check();
+  }
+
+  fail(message: string) {
+    this.failure ??= new Error(message);
+  }
+
+  check() {
+    if (this.options.signal?.aborted) throw new DOMException("已取消审片导出。", "AbortError");
+    if (this.failure) throw this.failure;
+  }
+
+  async step(percent: number) {
+    this.check();
+    const next = Math.floor(percent);
+    if (next > this.progress) {
+      this.progress = next;
+      this.options.onProgress?.(next);
+      this.check();
+    }
+    // Image sequences and short encodes can otherwise monopolize microtasks.
+    if (performance.now() >= this.nextYield) {
+      await new Promise<void>((done) => setTimeout(done, 0));
+      this.nextYield = performance.now() + 14;
+      this.check();
+    }
+  }
+
+  async wait<T>(promise: Promise<T>, message: string, timeout = 20_000): Promise<T> {
+    const signal = this.options.signal;
+    try {
+      const result = await new Promise<T>((resolve, reject) => {
+        const stop = () => {
+          cleanup();
+          reject(new Error(message));
+        };
+        const timer = setTimeout(stop, timeout);
+        const cleanup = () => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", stop);
+        };
+        signal?.addEventListener("abort", stop, { once: true });
+        promise.then((value) => {
+          cleanup();
+          resolve(value);
+        }, stop);
+        if (signal?.aborted) stop();
+      });
+      this.check();
+      return result;
+    } catch {
+      this.check();
+      throw new Error(message);
+    }
+  }
+
+  // Do not flush mid-stream: that would restart codec priming or insert
+  // extra packets. Bound queued frames even when encoding is slower than JS.
+  async ready(encoder: VideoEncoder | AudioEncoder) {
+    this.check();
+    if (encoder.encodeQueueSize < 6) return;
+    let cleanup = () => {};
+    try {
+      await this.wait(
+        new Promise<void>((done) => {
+          const resume = () => {
+            if (encoder.encodeQueueSize < 4) done();
+          };
+          encoder.addEventListener("dequeue", resume);
+          cleanup = () => encoder.removeEventListener("dequeue", resume);
+          resume();
+        }),
+        "编码器长时间没有响应，请缩短选段后重试。",
+      );
+    } finally {
+      cleanup();
+    }
+  }
+
+  packet(chunk: EncodedVideoChunk | EncodedAudioChunk) {
+    this.bytes += chunk.byteLength;
+    if (!chunk.byteLength || this.bytes > limit) {
+      this.fail("编码内容为空或超过 96 MiB，请缩短选段后重试。");
+      return;
+    }
+    const bytes = new Uint8Array(chunk.byteLength);
+    chunk.copyTo(bytes);
+    return bytes;
+  }
+
+  // Resolve only from the caller's local registry. Never use an asset path
+  // as an element URL. Recheck binary signatures before invoking a decoder.
+  async prepare(timeline: RenderTimeline, resolve: BrowserRenderResolver) {
+    const required = new Map<string, Asset>();
+    for (const { asset } of timeline.pictures) if (asset) required.set(asset.source_path, asset);
+    const audio = new Set<string>();
+    for (const { asset } of timeline.sounds) {
+      required.set(asset.source_path, asset);
+      audio.add(asset.source_path);
+    }
+    for (const [path, asset] of required) {
+      this.check();
+      const label = "「" + asset.file_name + "」";
+      const file = await this.wait(
+        Promise.resolve().then(() => resolve(path)),
+        "无法读取" + label + "，请检查原文件。",
+      );
+      if (!(file instanceof Blob) || !file.size)
+        throw new Error("缺少素材" + label + "，请重新连接原文件。");
+      if (audio.has(path) && file.size > limit)
+        throw new Error(label + "含声音且超过 96 MiB，浏览器无法整段解码，请缩短原件或使用桌面版。");
+      if (asset.kind === "image" && file.size > 32 * MiB)
+        throw new Error(label + "超过 32 MiB，请使用较小的图片或桌面版。");
+      const media = await this.wait(
+        mediaSource(new File([file], asset.file_name, { type: file.type }), asset.kind),
+        label + "的文件内容与素材类型不符，无法导出。",
+      );
+      this.files.set(path, media);
+      await this.step((5 * this.files.size) / required.size);
+    }
+  }
+
+  source(asset: Asset) {
+    this.check();
+    return this.files.get(asset.source_path)!;
+  }
+}
