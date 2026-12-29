@@ -440,3 +440,58 @@ test("传输未结束时只保留剪辑与离线引用，放弃修改后迟到�
   });
   expect(state).toEqual({ offline: true, counts: [0, 0, 0, 0] });
 });
+
+test("清空本机存储或另一页移除副本后，紧急保存会重新核实并补回媒体", async ({ page }) => {
+  await open(page);
+  const result = await page.evaluate(async () => {
+    const { blankProject } = await import("/src/store/useWorkbenchStore.ts");
+    const { BrowserSession } = await import("/src/lib/browserRecovery.ts");
+    const { listDrafts, removeDraft } = await import("/src/lib/browserRecoveryStore.ts");
+    const { restoreDraft } = await import("/src/lib/recovery.ts");
+    const { registerBrowserBlob, getBrowserBlob, releaseBrowserBlobs } =
+      await import("/src/lib/browserMedia.ts");
+    const blob = await new Promise<Blob>((resolve) =>
+      document.createElement("canvas").toBlob((x) => resolve(x!)),
+    );
+    const url = registerBrowserBlob(blob),
+      project: Project = blankProject();
+    project.assets.push({
+      id: "frame",
+      kind: "image",
+      file_name: "图.png",
+      duration_us: 3_000_000,
+      width: 300,
+      height: 150,
+      has_audio: false,
+      source_path: url,
+      thumbnail_path: url,
+    });
+    const restored: boolean[] = [];
+    for (const scenario of ["eviction", "removal"]) {
+      if (scenario === "removal") Object.defineProperty(navigator, "locks", { value: undefined });
+      const session = new BrowserSession();
+      session.begin();
+      await session.save(project, Date.now(), false);
+      if (scenario === "eviction") {
+        await new Promise<void>((resolve, reject) => {
+          const request = indexedDB.deleteDatabase("vedia-browser-recovery");
+          request.onsuccess = () => resolve();
+          request.onerror = () => reject(request.error);
+        });
+        await listDrafts();
+      } else {
+        await removeDraft((await listDrafts())[0]);
+      }
+      await session.save({ ...project, name: "继续剪辑" }, Date.now(), true);
+      session.close();
+      const [draft] = await listDrafts();
+      const pending = await restoreDraft(draft);
+      restored.push(getBrowserBlob(pending.project.assets[0].source_path)?.size === blob.size);
+      pending.release();
+      await removeDraft(draft);
+    }
+    releaseBrowserBlobs([url]);
+    return restored;
+  });
+  expect(result).toEqual([true, true]);
+});

@@ -3,6 +3,7 @@ import { getBrowserBlob, registerBrowserBlob, releaseBrowserBlobs } from "./brow
 import { exampleFiles, examplePath } from "./example";
 import { validateProject } from "./projectValidation";
 import { uid } from "./time";
+import { connectionGeneration } from "./browserRecoveryDatabase";
 import {
   claim,
   clearDraft,
@@ -90,6 +91,8 @@ export function watchDrafts(refresh: () => void) {
 export class BrowserSession {
   private readonly tokens = new WeakMap<Blob, string>();
   private lock?: Promise<(() => void) | undefined>;
+  private exclusive: boolean;
+  private storage = connectionGeneration();
   private known: Set<string> | undefined = new Set();
   private sequence = 0;
   private generation = 0;
@@ -102,6 +105,7 @@ export class BrowserSession {
     private original?: BrowserDraft,
   ) {
     if (release) this.lock = Promise.resolve(release);
+    this.exclusive = !!release;
     this.fresh = !release && !original;
   }
 
@@ -113,7 +117,12 @@ export class BrowserSession {
   begin() {
     // Newly created sessions always use fresh IDs. A restored session only
     // reuses a key when it already holds the corresponding exclusive lock.
-    this.lock ??= claim(this.id).catch(() => undefined);
+    if (this.lock) return;
+    const lock = claim(this.id).catch(() => undefined);
+    this.lock = lock;
+    void lock.then((release) => {
+      if (this.lock === lock) this.exclusive = !!release;
+    });
   }
 
   close() {
@@ -122,6 +131,7 @@ export class BrowserSession {
       notifyDrafts();
     });
     this.lock = undefined;
+    this.exclusive = false;
   }
 
   private async retireOriginal() {
@@ -165,6 +175,11 @@ export class BrowserSession {
       await this.transfer.catch(() => {});
       if (this.sequence !== request) return;
     }
+    if (this.storage !== connectionGeneration()) {
+      this.storage = connectionGeneration();
+      this.fresh = true;
+      this.known = undefined;
+    }
     // Queue the first reservation *before* any Blob request. A browser
     // closing during such a request might never run its failure callback,
     // or any transaction waiting behind it, even if pagehide fires.
@@ -175,7 +190,16 @@ export class BrowserSession {
       !known || known.size !== blobs.size || [...blobs.keys()].some((key) => !known.has(key));
     const generation = this.generation;
     const current = () => generation === this.generation && (changesMedia || request === this.sequence);
-    const operation = writeDraft(draft, copy, blobs, known, urgent, current);
+    // Without a lease another page may already have removed this row.
+    // Recheck its media keys even on an urgent save.
+    const operation = writeDraft(
+      draft,
+      copy,
+      blobs,
+      this.exclusive ? known : undefined,
+      urgent,
+      current,
+    );
     if (changesMedia) {
       this.transfer = operation;
       this.known = undefined;

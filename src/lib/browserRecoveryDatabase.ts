@@ -8,6 +8,8 @@ export const drafts = "drafts",
 export const stores = [drafts, documents, media, chunks];
 let connection: IDBDatabase | undefined;
 let opening: Promise<IDBDatabase> | undefined;
+let generation = 0;
+export const connectionGeneration = () => generation;
 function connect() {
   if (opening) return opening;
   opening = new Promise<IDBDatabase>((resolve, reject) => {
@@ -31,7 +33,10 @@ function connect() {
       const db = request.result;
       if (blocked) return db.close();
       db.onversionchange = db.onclose = () => {
-        if (connection === db) connection = undefined;
+        if (connection === db) {
+          connection = undefined;
+          ++generation;
+        }
         db.close();
       };
       connection = db;
