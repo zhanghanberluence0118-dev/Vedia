@@ -76,8 +76,8 @@ export function resolveLayout(
   const timeline = height >= 540;
   const left = sidebar && !preferences.sidebar.hidden;
   const right = inspector && !preferences.inspector.hidden;
-  const leftSize = preferences.sidebar.size ?? clamp(width * 0.205, 240, 268);
-  const rightSize = preferences.inspector.size ?? clamp(width * 0.245, 288, 328);
+  const leftSize = preferences.sidebar.size ?? clamp(width * 0.17, 218, 286);
+  const rightSize = preferences.inspector.size ?? clamp(width * 0.18, 256, 308);
 
   // The preview keeps a usable minimum width, even with two oversized saved
   // panes. Share a transient reduction in proportion to their spare space.

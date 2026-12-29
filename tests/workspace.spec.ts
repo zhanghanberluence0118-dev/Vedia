@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { readLayout, resolveLayout, resizePanel, layoutKey } from "../src/lib/layout";
+import { defaultLayout, readLayout, resolveLayout, resizePanel, layoutKey } from "../src/lib/layout";
 
 test("异常偏好、极端宽度和窄屏抽屉保持有效尺寸", () => {
   expect(readLayout("{broken")).toEqual({ sidebar: {}, inspector: {}, timeline: {} });
@@ -40,39 +40,40 @@ const button = (page: Page, name: string) => page.getByRole("button", { name, ex
 
 test("分隔线支持鼠标、Esc 取消、双击还原、键盘细调，重启保留偏好且不污染剪辑", async ({ page }) => {
   await load(page);
+  const initial = resolveLayout(defaultLayout(), { width: 1440, height: 900 });
   const left = divider(page, "分镜列表宽度");
   const right = divider(page, "检查器宽度");
   const bottom = divider(page, "时间线高度");
-  await expect(left).toHaveAttribute("aria-valuenow", "268");
+  await expect(left).toHaveAttribute("aria-valuenow", String(initial.sidebar.size));
   const rect = (await left.boundingBox())!;
   const x = rect.x + rect.width / 2,
     y = rect.y + 90;
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x + 56, y + 4, { steps: 3 });
-  await expect(left).toHaveAttribute("aria-valuenow", "324");
+  await expect(left).toHaveAttribute("aria-valuenow", String(initial.sidebar.size + 56));
   await page.keyboard.press("Escape");
   await page.mouse.up();
-  await expect(left).toHaveAttribute("aria-valuenow", "268");
+  await expect(left).toHaveAttribute("aria-valuenow", String(initial.sidebar.size));
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x + 48, y, { steps: 4 });
   await page.mouse.up();
-  await expect(left).toHaveAttribute("aria-valuenow", "316");
+  await expect(left).toHaveAttribute("aria-valuenow", String(initial.sidebar.size + 48));
   await right.press("ArrowLeft");
   await right.press("Alt+ArrowRight");
-  await expect(right).toHaveAttribute("aria-valuenow", "339");
+  await expect(right).toHaveAttribute("aria-valuenow", String(initial.inspector.size + 11));
   await bottom.press("Shift+ArrowUp");
-  await expect(bottom).toHaveAttribute("aria-valuenow", "301");
+  await expect(bottom).toHaveAttribute("aria-valuenow", String(initial.timeline.size + 40));
   await expect(page.getByTitle("撤销 (Cmd+Z)")).toBeDisabled();
   await expect(page.getByTitle("尚未保存")).toHaveCount(0);
   await page.reload();
-  await expect(left).toHaveAttribute("aria-valuenow", "316");
+  await expect(left).toHaveAttribute("aria-valuenow", String(initial.sidebar.size + 48));
   await left.dblclick();
-  await expect(left).toHaveAttribute("aria-valuenow", "268");
+  await expect(left).toHaveAttribute("aria-valuenow", String(initial.sidebar.size));
   await page.keyboard.press("Control+Alt+0");
-  await expect(right).toHaveAttribute("aria-valuenow", "328");
-  await expect(bottom).toHaveAttribute("aria-valuenow", "261");
+  await expect(right).toHaveAttribute("aria-valuenow", String(initial.inspector.size));
+  await expect(bottom).toHaveAttribute("aria-valuenow", String(initial.timeline.size));
   await expect(page.locator("html")).not.toHaveAttribute("data-resizing");
 });
 
@@ -104,6 +105,7 @@ test("隐藏面板后快捷查找会重新展开，字幕和审片都能召回�
 test("窄窗只打开一个抽屉，焦点返回发起按钮，恢复宽度不会覆盖原宽度", async ({ page }) => {
   await load(page, 1440, 900);
   await divider(page, "检查器宽度").press("Shift+ArrowLeft");
+  const resized = await divider(page, "检查器宽度").getAttribute("aria-valuenow");
   await page.setViewportSize({ width: 390, height: 844 });
   const left = button(page, "分镜列表");
   const right = button(page, "检查器");
@@ -120,7 +122,7 @@ test("窄窗只打开一个抽屉，焦点返回发起按钮，恢复宽度不�
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await button(page, "收起分镜列表").click();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(divider(page, "检查器宽度")).toHaveAttribute("aria-valuenow", "368");
+  await expect(divider(page, "检查器宽度")).toHaveAttribute("aria-valuenow", resized!);
   await expect(page.locator("[inert]")).toHaveCount(0);
 });
 

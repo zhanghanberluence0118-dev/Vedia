@@ -1,3 +1,144 @@
+/* One visual column for shot numbers, a second for framing. The narrow
+   search icon is the actual input, so Cmd+F and tab enter it directly. */
+.lib-panel.shot-sidebar {
+  --shot-surface: var(--canvas);
+  --shot-inset: clamp(10px, 6.5cqw, 20px);
+  --shot-row: #232326;
+  background: var(--shot-surface);
+}
+[data-workbench-drawer] .shot-sidebar {
+  --shot-surface: var(--panel);
+}
+.shot-sidebar .lib-action {
+  color: var(--muted);
+  border-radius: 7px;
+}
+.shot-head,
+.shot-episode-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.shot-head {
+  gap: 4px;
+  min-width: 0;
+  height: 52px;
+  padding: 0 4px 0 calc(var(--shot-inset) + 8px);
+  color: var(--ink);
+}
+.shot-head h2 {
+  margin-right: auto;
+  font-size: 15px;
+  font-weight: 580;
+  letter-spacing: 0.015em;
+  white-space: nowrap;
+}
+.shot-head .lib-action {
+  min-width: 29px;
+  height: 29px;
+}
+.shot-find,
+.shot-filter {
+  flex: 0 0 29px;
+  height: 29px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  color: var(--muted);
+  border-radius: 8px;
+  min-width: 0;
+}
+.shot-filter svg,
+.shot-find svg {
+  pointer-events: none;
+}
+.shot-filter select,
+.shot-find input {
+  position: absolute;
+  inset: 0;
+  color: transparent;
+  appearance: none;
+  cursor: pointer;
+  background: transparent;
+  height: 100%;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  border: 0;
+  border-radius: inherit;
+}
+.shot-filter select option {
+  background: var(--panel);
+  color: var(--ink);
+}
+.shot-filter[data-active],
+.shot-filter:hover,
+.shot-find:hover {
+  background: var(--raised);
+  color: var(--ink);
+}
+.shot-find input::placeholder {
+  color: transparent;
+}
+.shot-head:has(.shot-find:is(:focus-within, [data-expanded])) h2 {
+  display: none;
+}
+.shot-head:has(.shot-find:is(:focus-within, [data-expanded])) {
+  padding-left: var(--shot-inset);
+}
+.shot-find:is(:focus-within, [data-expanded]) {
+  flex: 1;
+  background: var(--raised);
+  color: var(--muted);
+  justify-content: flex-start;
+  gap: 4px;
+  padding-inline: 8px 1px;
+}
+.shot-find:is(:focus-within, [data-expanded]) input {
+  position: static;
+  flex: 1;
+  color: var(--ink);
+  cursor: text;
+}
+.shot-find:is(:focus-within, [data-expanded]) input::placeholder {
+  color: var(--muted);
+}
+.shot-find:focus-within {
+  box-shadow: 0 0 0 1.5px var(--focus);
+}
+.shot-find input:focus-visible {
+  outline: none;
+}
+.shot-find .lib-action {
+  min-width: 24px;
+  height: 24px;
+}
+.shot-episode-bar {
+  min-width: 0;
+  padding: 1px 4px 4px var(--shot-inset);
+  font-size: 12px;
+  height: 34px;
+  gap: 4px;
+}
+.shot-footer .shot-episode-bar {
+  padding: 0;
+  flex: 1;
+  gap: 0;
+}
+.shot-footer .shot-episodes {
+  justify-content: flex-end;
+}
+.shot-episode-bar .shot-name {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 450;
+  padding-inline: 4px;
+}
+.shot-footer .shot-name svg {
+  display: none;
+}
 .shot-episodes {
   display: flex;
   align-items: center;
@@ -48,22 +189,17 @@
 .shot-name:focus-visible svg {
   opacity: 1;
 }
-.shot-episodes .shot-name {
-  font-size: 15px;
-  color: var(--ink);
-  font-weight: 600;
-}
 .shot-rename {
   flex: 1;
   min-width: 0;
   width: 100%;
   height: 26px;
   padding: 4px 6px;
-  background: var(--canvas);
+  background: var(--raised);
   border-radius: 5px;
 }
 .shot-episodes .shot-rename {
-  width: 9em;
+  width: 100%;
 }
 .shot-locate {
   gap: 6px;
@@ -75,7 +211,8 @@
   align-items: center;
   flex: none;
   gap: 4px;
-  padding: 0 8px 4px 12px;
+  padding: 0 6px 4px calc(var(--shot-inset) + 4px);
+  font-size: 12px;
   color: var(--secondary);
 }
 .shot-info span {
@@ -87,6 +224,11 @@
 .shot-info .lib-action {
   color: var(--accent-ink);
 }
+.shot-info strong {
+  color: var(--ink);
+  font-weight: 500;
+  margin-right: 4px;
+}
 .shot-selection {
   color: var(--ink);
 }
@@ -94,10 +236,10 @@
   flex: 1;
   overflow: hidden auto;
   min-height: 0;
-  padding: 0 8px 8px;
-  scroll-padding-top: 36px;
+  padding: 0 2px 8px var(--shot-inset);
+  scroll-padding-top: 44px;
   border-radius: 0;
-  border-top: 1px solid var(--line);
+
   overflow-anchor: none;
   overscroll-behavior: contain;
 }
@@ -113,117 +255,139 @@
   position: absolute;
   inset-inline: 0;
 }
+
 .shot-scene-heading {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 5px;
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--panel);
+  color: var(--muted);
+  background: var(--shot-surface);
+  padding: 0 2px 6px 0;
+  font-size: 12px;
+}
+.shot-scene-heading .lib-action {
+  min-width: 26px;
+  height: 26px;
 }
 .shot-scene-heading > :last-child {
   margin-left: auto;
 }
-.shot-scene-heading > :first-child.shot-name {
-  padding-left: 4px;
+.shot-scene-heading > .scene-index:first-child {
+  margin-left: 8px;
 }
-.shot-scene-heading .lib-action {
-  min-width: 24px;
-  height: 24px;
+.scene-index {
+  font-size: 11px;
+}
+.shot-scene-heading .shot-name {
+  padding-inline: 4px;
+  font-weight: 450;
+  color: var(--muted);
+}
+.shot-scene-heading .shot-name:hover {
+  color: var(--ink);
 }
 .shot-row {
   display: flex;
-  gap: 8px;
   align-items: center;
-  padding: 8px;
+  gap: 10px;
+  padding: 8px 10px;
   cursor: default;
-  border-radius: 8px;
-  transition: background-color 0.14s var(--ease);
+  border-radius: 11px;
+  background: var(--shot-surface);
+  transition: background-color var(--quick) var(--ease);
 }
 .shot-row:hover {
-  background: var(--raised);
+  background: var(--layer);
 }
 .shot-row[data-selected] {
-  background: var(--tint);
+  background: var(--raised);
 }
 .shot-row[aria-current] {
-  background: color-mix(in srgb, var(--accent) 28%, var(--panel));
+  background: var(--shot-row);
 }
 .shot-row[data-contextual],
 .shot-row[aria-current]:not([data-selected]) {
   box-shadow: inset 0 0 0 1px var(--focus);
 }
-.shot-still {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.shot-row[data-selected]:not([aria-current]) {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.shot-index {
+  color: var(--muted);
+  font-size: 11px;
   flex: none;
-  width: 76px;
-  height: 52px;
-  border-radius: 5px;
-  background: var(--canvas);
+  max-width: 30px;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+.shot-still {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: clamp(62px, 33cqw, 98px);
+  aspect-ratio: 16/9;
+  border-radius: 6px;
+  background: var(--raised);
   color: var(--muted);
   overflow: hidden;
 }
 .shot-still img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
+.shot-still .lucide-star {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  color: var(--media-ink);
+  filter: drop-shadow(0 1px 2px #0009);
+}
 .shot-still[data-format="portrait"] {
+  width: 41px;
   height: 60px;
-  width: 44px;
 }
 .shot-copy {
-  flex: 1;
   min-width: 0;
-}
-.shot-copy p {
-  color: var(--secondary);
+  flex: 1;
 }
 .shot-title,
-.shot-meta,
-.shot-sources,
-.shot-sources > span {
+.shot-meta {
   display: flex;
   align-items: center;
+  gap: 5px;
 }
 .shot-title {
-  font-weight: 600;
-  gap: 4px;
-  margin-bottom: 2px;
-}
-.shot-title svg {
-  color: var(--accent-ink);
-  margin-left: auto;
+  font-size: 13px;
+  font-weight: 520;
+  line-height: 20px;
 }
 .shot-meta {
-  gap: 8px;
   margin-top: 4px;
   color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
+  font-size: 12px;
+  line-height: 18px;
 }
-.shot-row[data-selected] :is(.shot-meta, p) {
-  color: var(--ink);
-  opacity: 0.82;
-}
-.shot-sources {
-  margin-left: auto;
-  gap: 6px;
-}
-.shot-sources > span {
-  gap: 4px;
+.shot-row[data-selected] .shot-meta {
+  color: var(--secondary);
 }
 .shot-actions {
   position: absolute;
-  bottom: 4px;
   right: 6px;
+  bottom: 6px;
   display: flex;
+  background: var(--layer);
+  border-radius: 7px;
   opacity: 0;
 }
 .shot-actions .lib-action {
+  width: 24px;
   min-width: 24px;
   height: 24px;
 }
@@ -232,6 +396,12 @@
 }
 .shot-row:is(:hover, :focus-within) .shot-meta {
   visibility: hidden;
+}
+.shot-row[aria-current] .shot-actions {
+  background: var(--shot-row);
+}
+.shot-row[data-selected]:not([aria-current]) .shot-actions {
+  background: var(--raised);
 }
 .shot-scroll[data-reordering] {
   cursor: grabbing;
@@ -277,58 +447,69 @@
   align-items: center;
   justify-content: space-between;
   flex: none;
-  padding: 8px;
+  padding: 7px 4px 10px var(--shot-inset);
+  min-height: 56px;
   gap: 4px;
-  border-top: 1px solid var(--line);
 }
 .shot-footer .lib-action {
-  height: 28px;
-  padding: 0 6px;
+  height: 29px;
+  padding-inline: 6px;
+  gap: 7px;
+  font-size: 12px;
 }
-
-@container (width < 252px) {
-  .shot-sidebar .lib-search-row {
+.shot-footer .lib-action:first-child {
+  color: var(--secondary);
+}
+@container (width < 242px) {
+  .shot-row {
+    gap: 7px;
     padding-inline: 8px;
   }
-  .shot-still {
-    width: 52px;
-    height: 48px;
-  }
-  .shot-time {
-    display: none;
-  }
-  .shot-footer {
-    padding-inline: 6px;
-  }
   .shot-footer .lib-action {
-    padding: 0 4px;
+    gap: 4px;
+    padding-inline: 4px;
+  }
+  .shot-head {
+    gap: 1px;
+    padding-left: 16px;
+  }
+  .shot-episodes .shot-name {
+    font-size: 11px;
+  }
+  .shot-meta {
+    font-size: 11px;
+  }
+  .shot-head .shot-locate {
+    min-width: 24px;
+  }
+  .shot-episode-bar {
+    gap: 2px;
   }
 }
 @container (width < 222px) {
-  .shot-footer svg {
-    display: none;
-  }
-  .shot-sources {
-    gap: 4px;
-  }
   .shot-row {
-    padding-inline: 6px;
     gap: 6px;
+    padding-inline: 6px;
   }
-  .shot-locate span {
+  .shot-actions {
+    right: 3px;
+    bottom: 5px;
+  }
+  .shot-actions .lib-action {
+    min-width: 22px;
+    width: 22px;
+  }
+  .shot-footer {
+    padding-left: 8px;
+  }
+  .shot-footer .lib-action:first-child svg {
     display: none;
   }
-}
-@container (width >= 320px) {
-  .shot-still {
-    width: 96px;
-    height: 56px;
+  .shot-name svg {
+    display: none;
   }
-  .shot-still[data-format="portrait"] {
-    width: 52px;
-  }
-  .shot-row {
-    gap: 12px;
+  .shot-still:not([data-format="portrait"]) {
+    width: 56px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

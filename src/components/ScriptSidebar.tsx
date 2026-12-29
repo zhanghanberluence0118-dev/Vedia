@@ -19,6 +19,8 @@ import {
   Copy,
   History,
   LocateFixed,
+  ListFilter,
+  FilePlus2,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -37,7 +39,7 @@ import { useShotReorder } from "./useShotReorder";
 import "./sidebar.css";
 
 const INSET = 8;
-const HEADER = 32;
+const HEADER = 42;
 const PITCH = CARD_HEIGHT + 4;
 const SECTION_GAP = 8;
 const OVERSCAN = PITCH * 3;
@@ -217,19 +219,7 @@ function SectionName({
   );
 }
 
-function EpisodeBar({
-  episodes,
-  current,
-  ready,
-  total,
-  locate,
-}: {
-  episodes: Episode[];
-  current: Episode;
-  ready: number;
-  total: number;
-  locate: () => void;
-}) {
+function EpisodeBar({ episodes, current }: { episodes: Episode[]; current: Episode }) {
   const { selectEpisode, addEpisode } = useWorkbenchStore.getState();
   const [menu, setMenu] = useState<MenuPosition | null>(null);
   const tabs = useRef<HTMLDivElement>(null);
@@ -238,7 +228,7 @@ function EpisodeBar({
     active?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [current.id, current.title]);
   return (
-    <div className="lib-heading">
+    <div className="shot-episode-bar">
       <div className="shot-episodes" ref={tabs} aria-label="分集" role="group">
         {episodes.map((ep) =>
           ep.id === current.id ? (
@@ -280,22 +270,8 @@ function EpisodeBar({
           }))}
         />
       )}
-      <button
-        className="lib-action shot-locate"
-        aria-label="定位当前镜头"
-        title={`已选画面 ${ready} / ${total} · 定位当前镜头`}
-        onClick={locate}
-        disabled={!total}
-      >
-        {episodes.length === 1 && (
-          <span>
-            画面 {ready} / {total}
-          </span>
-        )}
-        <LocateFixed size={15} />
-      </button>
-      <button className="lib-action" title="新建一集" onClick={addEpisode}>
-        <Plus size={17} />
+      <button className="lib-action" aria-label="新建一集" title="新建一集" onClick={addEpisode}>
+        <FilePlus2 size={16} />
       </button>
     </div>
   );
@@ -607,21 +583,28 @@ export function ScriptSidebar() {
   const menuName = menuCount > 1 ? ` ${menuCount} 个镜头` : "镜头";
   return (
     <aside className="lib-panel shot-sidebar" aria-label="分镜">
-      <EpisodeBar
-        episodes={project.episodes}
-        current={activeEp}
-        ready={ready}
-        total={total}
-        locate={locate}
-      />
-      <div className="lib-search-row">
-        <div className="lib-search">
+      <div className="shot-head" data-active={filtering || undefined}>
+        <h2 title={"已选画面 " + ready + " / " + total}>分镜</h2>
+        {(totalHeight > height || folded.size > 0 || filtering) && (
+          <button
+            className="lib-action shot-locate"
+            aria-label="定位当前镜头"
+            title={`已选画面 ${ready} / ${total} · 定位当前镜头`}
+            onClick={locate}
+            disabled={!total}
+          >
+            <LocateFixed size={15} />
+          </button>
+        )}
+        <div className="shot-find" data-expanded={!!query || undefined}>
           <Search size={15} />
           <input
             ref={search}
             type="text"
             aria-label="查找分镜"
-            placeholder={width < 244 ? "搜索分镜" : "搜索或 #镜号"}
+            placeholder={width < 244 ? "搜索" : "搜索或 #镜号"}
+            autoComplete="off"
+            aria-keyshortcuts="Meta+F Control+F"
             title="搜索镜头、台词、批注、素材名或备注。用 #120 或 #3/5 定位，↑ ↓ 选镜。"
             value={query}
             onFocus={() => {
@@ -646,8 +629,10 @@ export function ScriptSidebar() {
             </button>
           )}
         </div>
-        <div className="lib-filter" data-active={filter !== "all" || undefined}>
+        <div className="shot-filter" data-active={filter !== "all" || undefined}>
+          <ListFilter size={16} />
           <select
+            title="筛选镜头"
             aria-label="筛选镜头"
             value={filter}
             onChange={(e) => {
@@ -660,11 +645,25 @@ export function ScriptSidebar() {
             <option value="voice">待配音</option>
             <option value="star">有星标</option>
           </select>
-          <ChevronDown size={14} />
         </div>
+        <button
+          className="lib-action"
+          title="新建场次"
+          aria-label="新建场次"
+          onClick={() => {
+            reset();
+            addScene();
+          }}
+        >
+          <Plus size={17} />
+        </button>
       </div>
+      {project.episodes.length > 1 && <EpisodeBar episodes={project.episodes} current={activeEp} />}
       {filtering && (
         <div className="shot-info">
+          {filter !== "all" && (
+            <strong>{{ picture: "缺画面", voice: "待配音", star: "有星标" }[filter]}</strong>
+          )}
           <span role="status">{shown.length ? `找到 ${shown.length} 镜` : "没有匹配的镜头"}</span>
           <button
             className="lib-action"
@@ -743,6 +742,9 @@ export function ScriptSidebar() {
                       {scene.collapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
                     </button>
                   )}
+                  <span className="scene-index" title="场次">
+                    {String(scene.number).padStart(2, "0")}
+                  </span>
                   <SectionName
                     id={scene.id}
                     title={scene.title}
@@ -790,16 +792,7 @@ export function ScriptSidebar() {
           <History size={15} />
           剪辑方案 {activeEp.cuts?.length ?? 0}
         </button>
-        <button
-          className="lib-action"
-          onClick={() => {
-            reset();
-            addScene();
-          }}
-        >
-          <Plus size={16} />
-          新建场次
-        </button>
+        {project.episodes.length === 1 && <EpisodeBar episodes={project.episodes} current={activeEp} />}
       </div>
       {cutsOpen && (
         <EpisodeCuts

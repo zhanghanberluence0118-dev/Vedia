@@ -1,8 +1,8 @@
 import { memo, type MouseEvent } from "react";
-import { ArrowDown, ArrowUp, Copy, Layers, Mic, Star, Trash2, Video } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy, Mic, Star, Trash2, Video } from "lucide-react";
 import { toPlayableUrl } from "../lib/api";
 import { shotLength } from "../lib/cuts";
-import { formatSec } from "../lib/time";
+
 import type { Asset, Shot } from "../types/vedia";
 import { LibraryThumbnail } from "./LibraryControls";
 
@@ -53,7 +53,9 @@ export const SidebarShotCard = memo(function SidebarShotCard({
     shot.picture_takes.some((t) => t.rating === "starred") ||
     shot.voice_takes.some((t) => t.rating === "starred");
   const line = shot.dialogue_text.trim() || shot.picture_description.trim();
-  const address = String(sceneNumber).padStart(2, "0") + " / " + String(shot.number).padStart(2, "0");
+  const index = String(shot.number).padStart(2, "0");
+  const address = String(sceneNumber).padStart(2, "0") + " / " + index;
+  const duration = (shotLength(shot, picture, voice) / 1_000_000).toFixed(2) + "s";
   const format =
     asset && asset.height && asset.width && asset.height > asset.width ? "portrait" : "wide";
 
@@ -61,6 +63,9 @@ export const SidebarShotCard = memo(function SidebarShotCard({
     <div
       role="group"
       aria-label={`第 ${sceneNumber} 场 · ${shot.title}${inSelection && !isSelected ? " · 已选" : ""}`}
+      aria-description={[address, line, duration, shot.picture_takes.length + " 个画面版本"]
+        .filter(Boolean)
+        .join(" · ")}
       aria-current={isSelected || undefined}
       style={{ top, height: CARD_HEIGHT }}
       data-shot-drop={shot.id}
@@ -72,34 +77,30 @@ export const SidebarShotCard = memo(function SidebarShotCard({
         if (!(e.target as HTMLElement).closest("button")) onSelect(shot.id, e);
       }}
     >
-      <span className="shot-still" data-format={format}>
+      <span className="shot-index" title={"场次 / 镜号 · " + address}>
+        <span className="sr-only">{String(sceneNumber).padStart(2, "0")} / </span>
+        {index}
+      </span>
+      <span className="shot-still" data-format={format} title={line || "拖入画面或配音"}>
         <LibraryThumbnail
           url={thumbnail}
           fallback={<Video size={18} aria-label={picture ? "暂无缩略图" : "缺画面"} />}
         />
+        {starred && <Star size={11} fill="currentColor" aria-label="有星标" />}
       </span>
       <div className="shot-copy">
         <div className="shot-title">
           <span className="truncate" title={shot.title}>
             {shot.title}
           </span>
-          {starred && <Star size={13} fill="currentColor" aria-label="有星标" />}
         </div>
-        <p className="truncate" title={line}>
-          {line || "拖入画面或配音"}
-        </p>
-        <div className="shot-meta">
-          <span title="场次 / 镜号">{address}</span>
-          {picture && <span className="shot-time">{formatSec(shotLength(shot, picture, voice))}</span>}
-          <span className="shot-sources">
-            {shot.picture_takes.length > 1 && (
-              <span aria-label={`${shot.picture_takes.length} 个画面版本`}>
-                <Layers size={13} />
-                {shot.picture_takes.length}
-              </span>
-            )}
-            {voice && <Mic size={13} aria-label="已有配音" />}
-          </span>
+        <div className="shot-meta" title={line || shot.picture_takes.length + " 个画面版本"}>
+          {picture || voice ? (
+            <span>{duration}</span>
+          ) : (
+            <span className="truncate">{line || "待选画面"}</span>
+          )}
+          {voice && <Mic size={12} aria-label="已有配音" />}
         </div>
       </div>
       <div className="shot-actions">
