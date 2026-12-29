@@ -10,7 +10,7 @@ import {
   SquareSplitHorizontal,
   X,
 } from "lucide-react";
-import { formatTimecode, frameUs } from "../lib/time";
+import { formatTimecode, frameUs, nearestFrame } from "../lib/time";
 import type { Asset, Take } from "../types/vedia";
 import { Modal } from "./Modal";
 import { PreviewChoice, SourceMedia, useSourceMedia } from "./SourceMedia";
@@ -84,9 +84,11 @@ export function TakeComparison({
   const [failed, fail] = useState(false);
   const step = frameUs(fps);
   const duration = Math.min(...[current, other].map(({ take }) => take.trim_out_us - take.trim_in_us));
-  const last = Math.max(0, Math.ceil(duration / step) - 1);
+  // Both out points are exclusive. Count frames like the source monitor,
+  // even if rounding the stored duration added a fraction of a microsecond.
+  const last = Math.max(0, nearestFrame(duration, step) - 1);
   const [index, display] = useState(() =>
-    Math.min(last, Math.max(0, Math.round(initialOffset / step))),
+    Math.min(last, Math.max(0, nearestFrame(initialOffset, step))),
   );
   const frame = Math.min(last, index);
   // A lazy dialog can receive a key before React has replayed its mount
@@ -149,7 +151,7 @@ export function TakeComparison({
         Math.abs(second.el.currentTime * 1e6 - second.start - us) > step * 1.5
       )
         second.el.currentTime = (second.start + us) / 1e6;
-      requested.current = Math.min(last, Math.round(us / step));
+      requested.current = Math.min(last, nearestFrame(us, step));
       display(requested.current);
       raf = requestAnimationFrame(tick);
     }
@@ -163,7 +165,7 @@ export function TakeComparison({
         fail(true);
       });
     const hide = () => {
-      if (document.hidden) seek(Math.round((master.el.currentTime * 1e6 - master.start) / step));
+      if (document.hidden) seek(nearestFrame(master.el.currentTime * 1e6 - master.start, step));
     };
     document.addEventListener("visibilitychange", hide);
     return () => {
