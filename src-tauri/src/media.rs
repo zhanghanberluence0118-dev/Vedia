@@ -3,6 +3,7 @@ mod details;
 mod encoder;
 pub(crate) mod geometry;
 mod graph;
+pub(crate) mod interchange;
 mod sources;
 
 pub(crate) use encoder::{with_encoder, H264Encoder};

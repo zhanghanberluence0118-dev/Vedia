@@ -1,4 +1,5 @@
 use crate::error::VediaError;
+use crate::media::interchange;
 use crate::model::{AssetKind, Project};
 use crate::timeutil::{new_id, parse_fps};
 use serde::Serialize;
@@ -22,17 +23,12 @@ pub fn export_jianying_draft(
     project: &Project,
     parent_dir: &Path,
 ) -> Result<JianyingExportResult, VediaError> {
-    let assembled = project.assemble_active_episode();
+    let empty = || VediaError::new("empty_episode", "当前集没有镜头，无法导出剪映草稿。");
+    let ep = project.active_episode().ok_or_else(empty)?;
+    let assembled = interchange::timeline(project, ep)?;
     if assembled.is_empty() {
-        return Err(VediaError::new(
-            "empty_episode",
-            "当前集没有镜头，无法导出剪映草稿。",
-        ));
+        return Err(empty());
     }
-
-    let ep = project
-        .active_episode()
-        .ok_or_else(|| VediaError::new("no_episode", "找不到当前集"))?;
     let draft_name = format!(
         "{}_{}",
         sanitize_name(&project.name),
@@ -116,9 +112,9 @@ pub fn export_jianying_draft(
         if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
             let mat_id = new_id().to_uppercase();
             let seg_id = new_id().to_uppercase();
-            let vdur = (vtake.trim_out_us - vtake.trim_in_us)
-                .max(100_000)
-                .min(shot.duration_us);
+            // Splitting a shot can leave a short voice tail. The minimum
+            // shot length doesn't extend the chosen audio past its out-point.
+            let vdur = (vtake.trim_out_us - vtake.trim_in_us).min(shot.duration_us);
             audios_mat.push(json!({
                 "id": mat_id,
                 "type": "extract_music",

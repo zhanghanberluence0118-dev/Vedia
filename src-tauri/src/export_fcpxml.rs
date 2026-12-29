@@ -1,5 +1,6 @@
 use crate::error::VediaError;
-use crate::model::{Asset, AssetKind, Episode, Project, Take};
+use crate::media::interchange;
+use crate::model::{Asset, AssetKind, Project, Take};
 use crate::timeutil::{linear_to_db, parse_fps};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -66,57 +67,12 @@ fn invalid_clip(label: &str) -> VediaError {
     )
 }
 
-fn valid_gain(gain: f32) -> bool {
-    gain.is_finite() && gain >= 0.0
-}
-
 fn gain(take: &Take) -> f32 {
     if take.muted {
         0.0
     } else {
         take.volume
     }
-}
-
-fn usable_audio(asset: &Asset, out: i64) -> bool {
-    asset.has_audio && asset.kind != AssetKind::Image && out <= asset.duration_us
-}
-
-// The project may have been edited outside Vedia. Validate selected takes
-// before assembly so a broken pointer cannot silently turn into a gap and
-// malicious lengths cannot overflow the sequence cursor.
-fn check_episode(ep: &Episode, clock: &Clock) -> Result<(), VediaError> {
-    let limit = i128::from(i64::MAX) / 2;
-    let mut end = 0;
-    for shot in ep.scenes.iter().flat_map(|s| &s.shots) {
-        let mut length = None;
-        for (active, takes) in [
-            (&shot.active_picture_id, &shot.picture_takes),
-            (&shot.active_voice_id, &shot.voice_takes),
-        ] {
-            let Some(id) = active else { continue };
-            let t = takes
-                .iter()
-                .find(|t| t.id == *id)
-                .ok_or_else(|| invalid_clip(&shot.title))?;
-            if t.trim_in_us < 0
-                || t.trim_out_us <= t.trim_in_us
-                || clock.ticks(t.trim_out_us) > limit
-                || !valid_gain(t.volume)
-            {
-                return Err(invalid_clip(&shot.title));
-            }
-            length.get_or_insert((t.trim_out_us - t.trim_in_us).max(100_000));
-        }
-        end += clock.ticks(length.unwrap_or_else(|| shot.fallback_duration_us.max(500_000)));
-        if end + clock.frame > limit {
-            return Err(VediaError::new(
-                "invalid_duration",
-                "本集时长超出 FCPXML 时间范围。",
-            ));
-        }
-    }
-    Ok(())
 }
 
 #[derive(Default)]
@@ -197,10 +153,23 @@ pub fn export_fcpxml(
     let (fps_n, fps_d) = parse_fps(&project.settings.fps);
     let clock = Clock::new(fps_n, fps_d)?;
     let rate = audio_rate(project.settings.audio_sample_rate)?;
-    check_episode(ep, &clock)?;
-    let assembled = project.assemble_active_episode();
+    let assembled = interchange::timeline(project, ep)?;
     let last = assembled.last().ok_or_else(empty)?;
     let nominal = last.timeline_start_us + last.duration_us;
+    // Leave room for a connected clip's offset on its parent's source clock.
+    let limit = i128::from(i64::MAX) / 2;
+    if clock.ticks(nominal) + clock.frame > limit
+        || assembled
+            .iter()
+            .flat_map(|s| [s.picture_take.as_ref(), s.voice_take.as_ref()])
+            .flatten()
+            .any(|take| clock.ticks(take.trim_out_us) > limit)
+    {
+        return Err(VediaError::new(
+            "invalid_duration",
+            "本集时长超出 FCPXML 时间范围。",
+        ));
+    }
     let total = clock.boundary(nominal);
     let total_duration_us = ((total + clock.per_us / 2) / clock.per_us) as i64;
     // As in MP4, round absolute cut positions so adjacent clips always
@@ -225,13 +194,6 @@ pub fn export_fcpxml(
         if clip.muted || onset >= total || clip.timeline_start_us >= nominal {
             continue;
         }
-        if onset < 0
-            || clip.trim_in_us < 0
-            || clip.trim_out_us <= clip.trim_in_us
-            || !valid_gain(clip.volume)
-        {
-            return Err(invalid_clip(&clip.label));
-        }
         let parent = cuts.partition_point(|&cut| cut <= onset) - 1;
         let duration = clock.ticks(clip.duration_us(nominal)).min(total - onset);
         music[parent].push((index + 2, clip, onset - cuts[parent], duration));
@@ -250,11 +212,6 @@ pub fn export_fcpxml(
             let asset = shot
                 .picture_asset
                 .as_ref()
-                .filter(|a| match a.kind {
-                    AssetKind::Video => take.trim_out_us <= a.duration_us,
-                    AssetKind::Image => true,
-                    AssetKind::Audio => false,
-                })
                 .ok_or_else(|| invalid_clip(&shot.title))?;
             let pref = resources.register(asset)?;
             let enable = if asset.has_audio && gain(take) > 0.0 {
@@ -288,7 +245,6 @@ pub fn export_fcpxml(
         for &(lane, clip, local, length) in &music[index] {
             let asset = project
                 .asset(&clip.asset_id)
-                .filter(|a| usable_audio(a, clip.trim_out_us))
                 .ok_or_else(|| invalid_clip(&clip.label))?;
             let bref = resources.register(asset)?;
             let fades = clip.fades((length / clock.per_us) as i64);
@@ -306,7 +262,6 @@ pub fn export_fcpxml(
             let asset = shot
                 .voice_asset
                 .as_ref()
-                .filter(|a| usable_audio(a, take.trim_out_us))
                 .ok_or_else(|| invalid_clip(&shot.title))?;
             let vref = resources.register(asset)?;
             let length = (take.trim_out_us - take.trim_in_us).min(shot.duration_us);
