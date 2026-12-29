@@ -1,12 +1,12 @@
 //! Build every render from the same absolute cut and sample clocks. Batches
 //! only change the origin of a local delay, never which frames get selected.
-use super::{require_audio, RenderRange};
+use super::{sources::Sources, RenderRange};
 use crate::{
     error::VediaError,
     model::{AssembledShot, Asset, AssetKind, BgmClip, Project, ProjectSettings, Take},
     timeutil::{ffmpeg_rate, parse_fps, us_to_ffmpeg},
 };
-use std::{ops::Range, path::Path};
+use std::ops::Range;
 
 pub(super) const INPUT_LIMIT: usize = 16;
 const SHOT_LIMIT: usize = 32;
@@ -28,6 +28,7 @@ pub(super) struct Plan<'a> {
     pub rate: String,
     pub frames: i128,
     pub range: RenderRange,
+    pub sources: Sources,
 }
 
 impl<'a> Plan<'a> {
@@ -61,6 +62,7 @@ impl<'a> Plan<'a> {
         shots.retain(|s| {
             s.timeline_start_us < end_us && s.timeline_start_us + s.duration_us > start_us
         });
+        let mut sources = Sources::default();
         let mut clips = Vec::with_capacity(shots.len());
         for shot in &mut shots {
             let source_start = shot.timeline_start_us;
@@ -89,7 +91,7 @@ impl<'a> Plan<'a> {
                 let asset = shot.picture_asset.as_ref().ok_or_else(|| {
                     VediaError::new("missing_file", format!("「{}」画面引用无效", shot.title))
                 })?;
-                if !Path::new(&asset.source_path).is_file() {
+                if !sources.include(asset) {
                     return Err(VediaError::new(
                         "missing_file",
                         format!(
@@ -104,7 +106,7 @@ impl<'a> Plan<'a> {
             };
             let voice = shot.voice_take.as_ref().filter(|take| audible(take));
             if let Some(take) = voice {
-                require_audio(project, &take.asset_id, &shot.title)?;
+                sources.audio(project, &take.asset_id, &shot.title)?;
             }
             clips.push(Clip {
                 offset,
@@ -124,7 +126,7 @@ impl<'a> Plan<'a> {
                     && bgm.timeline_start_us < end_us
                     && bgm.timeline_start_us + duration > start_us
                 {
-                    let asset = require_audio(project, &bgm.asset_id, &bgm.label)?;
+                    let asset = sources.audio(project, &bgm.asset_id, &bgm.label)?;
                     music.push((bgm, asset, duration));
                 }
             }
@@ -137,6 +139,7 @@ impl<'a> Plan<'a> {
             rate: ffmpeg_rate(&settings.fps),
             frames,
             range,
+            sources,
         })
     }
 

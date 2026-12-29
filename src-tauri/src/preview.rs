@@ -2,7 +2,10 @@
 //! to refer to the original; no cache paths are written into a project.
 use crate::{
     error::VediaError,
-    media::{infer_kind, inspect_mp4, resolve_binary, run_encoder, with_encoder, H264Encoder},
+    media::{
+        infer_kind, inspect_mp4, resolve_binary, run_encoder, source_stamp, with_encoder,
+        H264Encoder,
+    },
     model::AssetKind,
     relink::{is_media, link},
     timeutil::new_id,
@@ -11,7 +14,6 @@ use serde::Serialize;
 use std::{
     collections::HashMap,
     fs,
-    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -79,16 +81,7 @@ fn source_key(path: &Path) -> Result<u64, VediaError> {
     if !meta.is_file() || meta.len() == 0 {
         return Err(failed());
     }
-    let mut key = DefaultHasher::new();
-    path.canonicalize().map_err(|_| missing())?.hash(&mut key);
-    meta.len().hash(&mut key);
-    meta.modified().map_err(|_| missing())?.hash(&mut key);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()).hash(&mut key);
-    }
-    Ok(key.finish())
+    source_stamp(path, &meta).map_err(|_| missing())
 }
 
 struct Entry {

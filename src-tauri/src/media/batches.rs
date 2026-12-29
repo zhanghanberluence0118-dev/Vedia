@@ -224,6 +224,14 @@ impl Renderer<'_> {
         let mut feed = |pipe: &ChildStdin| {
             for (index, batch) in batches.iter().enumerate() {
                 self.check()?;
+                // Stop before reopening changed takes, without rescanning an
+                // entire feature-length project before every small batch.
+                if index > 0 {
+                    let inputs = plan.shots[batch.clone()]
+                        .iter()
+                        .flat_map(|shot| shot.picture_asset.iter().chain(&shot.voice_asset));
+                    plan.sources.verify_inputs(inputs)?;
+                }
                 let mut graph = plan.pictures(batch.clone());
                 if has_clip_audio {
                     plan.finish_audio(&mut graph, plan.batch_samples(batch), None);
@@ -320,6 +328,8 @@ impl Renderer<'_> {
             };
             let start = group * (INPUT_LIMIT - 2);
             let end = ((group + 1) * (INPUT_LIMIT - 2)).min(plan.music.len());
+            plan.sources
+                .verify_inputs(plan.music[start..end].iter().map(|&(_, asset, _)| asset))?;
             plan.add_music(&mut graph, start..end);
             plan.finish_audio(&mut graph, plan.samples(), base);
             let mut args = defaults(true);

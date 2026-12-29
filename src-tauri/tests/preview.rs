@@ -652,3 +652,44 @@ fn cancelling_both_picture_and_music_passes_keeps_delivery_and_cleans_scratch() 
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), before);
     }
 }
+
+#[test]
+fn replacing_a_source_during_export_never_publishes_a_mixed_revision() {
+    use std::sync::atomic::Ordering;
+    let temp = Temp::new();
+    let (_, project) = dense_edit(&temp.0);
+    let source = Path::new(&project.assets[0].source_path);
+    let replacement = temp.0.join("新原片.mkv");
+    fs::copy(source, &replacement).unwrap();
+    // On macOS the identity check also covers replacements that preserve
+    // both the original file length and its modification time.
+    #[cfg(unix)]
+    let modified = source.metadata().unwrap().modified().unwrap();
+    #[cfg(not(unix))]
+    let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let output = temp.0.join("定稿.mp4");
+    fs::write(&output, b"approved").unwrap();
+    let replaced = AtomicBool::new(false);
+    let result = render_mp4_range(&project, &output, None, &AtomicBool::new(false), |pct| {
+        if pct >= 75 && !replaced.swap(true, Ordering::Relaxed) {
+            fs::rename(&replacement, source).unwrap();
+        }
+    });
+    assert!(replaced.load(Ordering::Relaxed));
+    let error = result.unwrap_err();
+    assert_eq!(error.code, "source_changed");
+    assert!(error.message.contains("灰阶 测试.mkv"));
+    assert_eq!(fs::read(&output).unwrap(), b"approved");
+    assert!(!output.with_extension("srt").exists());
+    assert!(!fs::read_dir(&temp.0).unwrap().any(|d| d
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".vedia-")));
+}

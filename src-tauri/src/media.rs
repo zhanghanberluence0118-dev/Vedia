@@ -1,8 +1,10 @@
 mod batches;
 mod encoder;
 mod graph;
+mod sources;
 
 pub(crate) use encoder::{with_encoder, H264Encoder};
+pub(crate) use sources::source_stamp;
 
 use crate::error::VediaError;
 use crate::model::{Asset, AssetKind, Project};
@@ -338,18 +340,6 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
     })
 }
 
-fn require_audio<'a>(project: &'a Project, id: &str, label: &str) -> Result<&'a Asset, VediaError> {
-    project
-        .asset(id)
-        .filter(|a| a.has_audio && Path::new(&a.source_path).is_file())
-        .ok_or_else(|| {
-            VediaError::new(
-                "missing_audio",
-                format!("「{label}」找不到音频，请重新指定素材。"),
-            )
-        })
-}
-
 /// Export active episode directly to H.264 MP4 (+ sidecar SRT subtitles).
 /// Uses Apple VideoToolbox hardware acceleration on macOS when available.
 pub fn export_mp4(project: &Project, output_path: &Path) -> Result<Mp4ExportResult, VediaError> {
@@ -437,6 +427,8 @@ pub fn render_mp4_range(
             .open(&stage)
             .and_then(|file| file.sync_all())
             .map_err(batches::scratch_error)?;
+        render.check()?;
+        plan.sources.verify()?;
         render.check()
     })?;
     if let Err(err) = fs::rename(&stage, output_path) {
