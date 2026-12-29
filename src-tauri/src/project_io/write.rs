@@ -38,8 +38,11 @@ fn failed(e: io::Error) -> VediaError {
     VediaError::new("io_error", message)
 }
 
-fn references(project: &Project, path: &Path, target: Option<&Metadata>) -> bool {
+// Shared by project saves and exports. A source is protected even when
+// offline, when reached through another folder, or when it is a thumbnail.
+pub(crate) fn references(project: &Project, path: &Path, target: Option<&Metadata>) -> bool {
     let absolute = std::path::absolute(path).ok();
+    let mut checked = std::collections::HashSet::new();
     project
         .assets
         .iter()
@@ -63,6 +66,11 @@ fn references(project: &Project, path: &Path, target: Option<&Metadata>) -> bool
                             Some(parent) == path.parent().and_then(|p| p.canonicalize().ok())
                         });
             };
+            // Images reuse their path as the thumbnail. Repeated takes
+            // can reference the same file hundreds of times.
+            if !checked.insert(value) {
+                return false;
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;

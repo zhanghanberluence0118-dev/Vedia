@@ -6,6 +6,7 @@ mod write;
 use crate::model::{Scene, Shot};
 use crate::timeutil::new_id;
 pub use storage::{load_project_file, save_project_file};
+pub(crate) use write::references;
 
 /// Parse pasted storyboard script text (TSV, CSV, Markdown table, or plain lines)
 /// into a list of Scenes & Shots.

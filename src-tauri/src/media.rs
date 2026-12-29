@@ -1,4 +1,5 @@
 mod batches;
+mod delivery;
 mod details;
 mod encoder;
 pub(crate) mod geometry;
@@ -6,6 +7,7 @@ mod graph;
 pub(crate) mod interchange;
 mod sources;
 
+pub(crate) use delivery::publish_new;
 pub(crate) use encoder::{with_encoder, H264Encoder};
 pub(crate) use sources::source_stamp;
 
@@ -386,8 +388,8 @@ pub fn render_mp4_range(
     let ffmpeg = resolve_binary("ffmpeg").ok_or_else(|| {
         VediaError::new("ffmpeg_missing", "找不到内置或系统 FFmpeg，无法导出 MP4。")
     })?;
+    let target = delivery::Target::prepare(project, output_path)?;
     let mut plan = graph::Plan::new(project, range)?;
-    crate::documents::protect_sources(project, output_path)?;
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent).map_err(|e| VediaError::io("创建导出目录", e))?;
     }
@@ -433,15 +435,16 @@ pub fn render_mp4_range(
             .and_then(|file| file.sync_all())
             .map_err(batches::scratch_error)?;
         render.check()?;
-        plan.sources.verify()?;
-        render.check()
+        plan.sources.verify(cancel)?;
+        target.check(cancel)
     })?;
-    if let Err(err) = fs::rename(&stage, output_path) {
+    let sidecar = crate::documents::with_sidecar(output_path, &plan.shots, Some(project), || {
+        target.publish(&stage, cancel)
+    });
+    if sidecar.is_err() {
         let _ = fs::remove_file(&stage);
-        return Err(VediaError::io("保存导出视频", err));
     }
-
-    let srt_path = crate::documents::sidecar(output_path, &plan.shots)?;
+    let srt_path = sidecar?;
     progress(100);
     Ok(Mp4ExportResult {
         output_path: output_path.to_string_lossy().into_owned(),

@@ -193,8 +193,11 @@ impl Sources {
         Ok(())
     }
 
-    pub(super) fn verify(&self) -> Result<(), VediaError> {
+    pub(super) fn verify(&self, cancel: &AtomicBool) -> Result<(), VediaError> {
         for (path, usage) in &self.0 {
+            if cancel.load(Ordering::Acquire) {
+                return Err(cancelled());
+            }
             Self::check(path, usage.stamp)?;
         }
         Ok(())
