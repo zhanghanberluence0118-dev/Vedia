@@ -217,7 +217,7 @@ test("连续输入整段撤销，模态分镜导入不泄漏快捷键", async ({
   await page.getByRole("button", { name: "台词", exact: true }).click();
   const title = page.locator("aside").last().locator("input").first();
   await title.pressSequentially("abcdefghijklmnopqrstuvwxyz");
-  await page.getByTitle("撤销 (Cmd+Z)").click();
+  await page.getByRole("button", {name:/^撤销/}).click();
   await expect(title).toHaveValue("镜头 1");
   await page.getByText("批量导分镜").click();
   await page.keyboard.press("Control+f");
@@ -374,7 +374,7 @@ test("撤销到干净状态后不残留恢复项", async ({ page }) => {
   await menu.click();
   await expect(page.getByText(/本次编辑最近备份于/)).toBeVisible();
   await page.keyboard.press("Escape");
-  await page.getByTitle("撤销 (Cmd+Z)").click();
+  await page.getByRole("button", {name:/^撤销/}).click();
   await menu.click();
   await expect(page.getByText(/本次编辑最近备份于/)).toHaveCount(0);
   await page.reload();

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { LucideIcon } from "lucide-react";
+import { shortcutText } from "../lib/keys";
 import "./library.css";
 
 export function usePanelSize(ref: RefObject<HTMLElement>) {
@@ -150,7 +151,7 @@ export function LibraryMenu({
         >
           <Icon size={15} />
           <span className="truncate">{label}</span>
-          {hint && <kbd>{hint}</kbd>}
+          {hint && <kbd>{shortcutText(hint)}</kbd>}
         </button>
       ))}
     </div>,

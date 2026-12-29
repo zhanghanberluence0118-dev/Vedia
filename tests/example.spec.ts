@@ -97,7 +97,7 @@ test("示例加载缺少文件时保留当前工程、历史和选择", async ({
   await page.getByRole("button", { name: "打开示例《末班车》" }).click();
   await expect(page.getByRole("alert")).toContainText("示例打开失败");
   await expect(page.getByLabel("工程名称")).toHaveValue("正在剪辑");
-  await page.getByTitle("撤销 (Cmd+Z)").click();
+  await page.getByRole("button", {name:/^撤销/}).click();
   await expect(page.getByLabel("工程名称")).toHaveValue("未命名工程");
 });
 

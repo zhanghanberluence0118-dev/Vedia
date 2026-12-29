@@ -1,0 +1,206 @@
+import { test, expect, type Page } from "@playwright/test";
+import {
+  searchCommands,
+  searchShots,
+  searchPosition,
+  type SearchCommand,
+} from "../src/lib/commandSearch";
+import { shortcutText } from "../src/lib/keys";
+import type { AssembledShot } from "../src/types/vedia";
+
+test("全角输入、英文关键词、快捷键和不同制式的相对位置使用同一时钟", () => {
+  const rows: SearchCommand[] = [
+    { command: "trim", label: "精修剪切点", aliases: "roll trim", group: "剪辑", keys: "T" },
+    { command: "split", label: "分割镜头", aliases: "blade split", group: "剪辑", keys: "⌘B" },
+    { command: "compare", label: "对照", aliases: "compare", group: "版本" },
+  ];
+  const search = (input: string, shortcuts = false) =>
+    searchCommands(rows, input, ["compare"], shortcuts).map((r) => r.item.command);
+  expect(search("")).toEqual(["compare", "trim", "split"]);
+  expect(search("", true)).toEqual(["trim", "split"]);
+  expect(search("剪辑　ＳＰＬＩＴ")).toEqual(["split"]);
+  expect(search("ctrl + b")).toEqual(["split"]);
+  expect(search("⌘B")).toEqual(["split"]);
+  expect(shortcutText("⌥ ←")).toBe("Alt+←");
+  expect(shortcutText("⇧⌘Z")).toBe("Ctrl+Shift+Z");
+  expect(searchPosition("＠００：０３。２", "25", 0, 4000000)).toEqual({ time: 3200000 });
+  expect(searchPosition("+5f", "25", 1000000, 4000000)).toEqual({ time: 1200000 });
+  expect(searchPosition("00:01:00;02", "30000/1001", 0, 65000000)).toEqual({ time: 60060000 });
+  expect(searchPosition("@00:01:00;01", "30000/1001", 0, 65000000)).toHaveProperty("error");
+  expect(searchPosition("-3", "25", 1000000, 4000000)).toHaveProperty("error");
+  expect(searchPosition("2:00", "25", 0, 4000000)).toHaveProperty("error");
+  expect(searchPosition("添加 4 镜", "25", 0, 4000000)).toBe(null);
+});
+
+test("分镜编号依照本集顺序并限制缩略图数量，大工程仍可直达末镜", () => {
+  const shots = Array.from(
+    { length: 20000 },
+    (_, i) =>
+      ({
+        shot_id: "s" + i,
+        shot_number: 1,
+        title: "镜头" + i,
+        dialogue_text: "回到海上",
+      }) as AssembledShot,
+  );
+  expect(searchShots(shots, "#").hits).toHaveLength(24);
+  expect(searchShots(shots, "回到 海上").more).toBe(true);
+  expect(searchShots(shots, "＃２００００").hits).toEqual([{ shot: shots[19999], number: 20000 }]);
+  expect(searchShots(shots, "#0").hits).toEqual([]);
+  expect(searchShots(shots, "#20001").hits).toEqual([]);
+  expect(searchShots(shots, "镜头19999 海上").hits).toHaveLength(1);
+});
+
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const palette = (page: Page) => page.getByRole("dialog", { name: "命令搜索", exact: true });
+const field = (page: Page) => palette(page).getByRole("combobox");
+async function open(page: Page) {
+  await page.keyboard.press("Control+k");
+  await expect(field(page)).toBeFocused();
+}
+async function load(page: Page) {
+  await page.goto("/?example=late-tide");
+  await expect(page.getByLabel("工程名称")).toHaveValue("晚潮");
+}
+async function action(page: Page, text: string) {
+  await open(page);
+  await field(page).fill(text);
+  await field(page).press("Enter");
+  await expect(palette(page)).toHaveCount(0);
+}
+async function state(page: Page) {
+  return await page.evaluate(async () => {
+    // @ts-expect-error Browser-resolved module
+    const { useWorkbenchStore, assembleEpisode } = await import("/src/store/useWorkbenchStore.ts");
+    const s = useWorkbenchStore.getState();
+    const shots = assembleEpisode(s.project);
+    return {
+      title: shots.find((shot: AssembledShot) => shot.shot_id === s.selectedShotId)?.title,
+      time: s.playheadUs,
+      undo: s.undoStack.length,
+      shots: shots.length,
+    };
+  });
+}
+
+test("按台词、编号和时间跳转，方向键只移动焦点，越界与中文组词不能误执行", async ({ page }) => {
+  await load(page);
+  const before = await state(page);
+  await open(page);
+  const input = field(page),
+    dialog = palette(page);
+  await input.fill("#");
+  await expect(dialog.getByRole("option")).toHaveCount(4);
+  await input.press("ArrowDown");
+  const selected = dialog.getByRole("option", { selected: true });
+  await expect(selected).toContainText("车窗倒影");
+  await expect(input).toHaveAttribute("aria-activedescendant", (await selected.getAttribute("id"))!);
+  expect(await state(page)).toEqual(before);
+  await input.fill("还记得那扇窗");
+  await expect(selected).toContainText("车窗倒影");
+  await input.dispatchEvent("compositionstart");
+  await input.press("Enter");
+  await input.dispatchEvent("compositionend");
+  await expect(dialog).toBeVisible();
+  await input.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  expect(await state(page)).toMatchObject({ title: "车窗倒影", time: 4000000, undo: 0 });
+  await action(page, "+5f");
+  expect(await state(page)).toMatchObject({ time: 4200000 });
+  await action(page, "#04");
+  expect(await state(page)).toMatchObject({ time: 12000000, title: "海边车站" });
+  await action(page, "00:00.8");
+  expect(await state(page)).toMatchObject({ time: 800000, title: "沿海列车" });
+  await open(page);
+  await input.fill("@999");
+  await expect(dialog.getByRole("option")).toHaveCount(0);
+  await expect(dialog.getByRole("status")).toContainText("超出");
+  await input.press("Enter");
+  await expect(dialog).toBeVisible();
+  await input.press("Escape");
+  expect(await state(page)).toEqual({ ...before, time: 800000 });
+});
+
+test("快捷键和命令共享分割与撤销，禁用状态、文件选择和嵌套窗口互不穿透", async ({ page }) => {
+  await load(page);
+  await open(page);
+  await field(page).fill("split");
+  const choice = palette(page).getByRole("option", { name: /分割镜头/ });
+  await expect(choice).toHaveAttribute("aria-disabled", "true");
+  await field(page).press("Enter");
+  await expect(palette(page)).toBeVisible();
+  await field(page).fill("@2");
+  await field(page).press("Enter");
+  await action(page, "blade");
+  expect(await state(page)).toMatchObject({ shots: 5, undo: 1 });
+  await page.keyboard.press("Control+z");
+  expect(await state(page)).toMatchObject({ shots: 4, undo: 0 });
+  await page.keyboard.press("Control+b");
+  expect(await state(page)).toMatchObject({ shots: 5, undo: 1 });
+  await action(page, "撤销");
+  expect(await state(page)).toMatchObject({ shots: 4, undo: 0 });
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), action(page, "添加画面版本")]);
+  expect(chooser.isMultiple()).toBe(true);
+  await chooser.setFiles([]);
+  await action(page, "MP4");
+  const review = page.getByRole("dialog", { name: "出片检查" });
+  await expect(review).toBeVisible();
+  await page.keyboard.press("Control+k");
+  await expect(palette(page)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(review).toHaveCount(0);
+  await open(page);
+  await expect(palette(page).getByRole("option").first()).toContainText("导出 WebM 或 MP4");
+  await expect(palette(page).getByText("最近使用")).toBeVisible();
+});
+
+test("触发按钮、帮助视图、文本输入与窄窗面板能正确交还焦点", async ({ page }) => {
+  await load(page);
+  const trigger = button(page, "命令搜索");
+  await trigger.focus();
+  await trigger.press("Enter");
+  await expect(field(page)).toBeFocused();
+  await field(page).press("Escape");
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press("Shift+/");
+  const help = page.getByRole("dialog", { name: "键盘快捷键" });
+  await expect(help).toBeVisible();
+  await help.getByRole("combobox").fill("2");
+  await expect(help.getByRole("option", { selected: true })).toContainText("全景");
+
+  await help.getByRole("combobox").fill("Ctrl+B");
+  await expect(help.getByRole("option", { selected: true })).toContainText("分割镜头");
+  await page.keyboard.press("Escape");
+  const name = page.getByLabel("工程名称");
+  await name.focus();
+  await name.press("Shift+/");
+  await expect(help).toHaveCount(0);
+  await name.press("Escape");
+  await page.setViewportSize({ width: 390, height: 740 });
+  await button(page, "更多操作").click();
+  await page.getByRole("menuitem", { name: "命令搜索" }).click();
+  await expect(field(page)).toBeFocused();
+  await field(page).fill("台词与字幕");
+  await field(page).press("Enter");
+  await expect(page.getByLabel("查找台词")).toBeVisible();
+  await action(page, "对比画面");
+  await expect(page.getByRole("dialog", { name: "版本对照" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "检查器" })).toBeVisible();
+  await action(page, "查找分镜");
+  await expect(page.getByLabel("查找分镜")).toBeFocused();
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+});
+
+test("使用键盘或命令切换到同一画面版本，一次撤销即可返回", async ({ page }) => {
+  await load(page);
+  await action(page, "全景");
+  const current = page.getByRole("button", { name: /^当前 全景/ }).first();
+  await expect(current).toBeVisible();
+  await page.keyboard.press("1");
+  await expect(current).toHaveCount(0);
+  await page.keyboard.press("Control+z");
+  await expect(current).toBeVisible();
+  await page.keyboard.press("Control+z");
+  expect(await state(page)).toMatchObject({ time: 0, undo: 0, shots: 4 });
+});

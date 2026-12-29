@@ -65,7 +65,7 @@ test("分隔线支持鼠标、Esc 取消、双击还原、键盘细调，重启�
   await expect(right).toHaveAttribute("aria-valuenow", String(initial.inspector.size + 11));
   await bottom.press("Shift+ArrowUp");
   await expect(bottom).toHaveAttribute("aria-valuenow", String(initial.timeline.size + 40));
-  await expect(page.getByTitle("撤销 (Cmd+Z)")).toBeDisabled();
+  await expect(page.getByRole("button", {name:/^撤销/})).toBeDisabled();
   await expect(page.getByTitle("尚未保存")).toHaveCount(0);
   await page.reload();
   await expect(left).toHaveAttribute("aria-valuenow", String(initial.sidebar.size + 48));

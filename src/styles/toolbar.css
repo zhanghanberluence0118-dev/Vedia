@@ -269,6 +269,11 @@
   box-shadow: var(--float-shadow);
   animation: vd-fade var(--quick) var(--ease) 0.58s both;
 }
+@media (max-width: 1060px) {
+  .doc-right .doc-find {
+    display: none;
+  }
+}
 @media (max-width: 1020px) {
   .doc-toolbar {
     --middle: 234px;

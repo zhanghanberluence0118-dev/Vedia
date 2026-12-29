@@ -40,7 +40,7 @@ type Action = (action: TakeAction, take: Take) => void;
 type Props = {
   slot: TakeSlot;
   takes: Take[];
-  assets: Map<string, Asset>;
+  assets: ReadonlyMap<string, Asset>;
   active: Take | undefined;
   list: boolean;
   selecting: boolean;

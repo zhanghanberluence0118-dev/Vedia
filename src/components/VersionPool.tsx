@@ -13,7 +13,8 @@ import {
 } from "lucide-react";
 import { importShotMedia } from "../lib/drop";
 import { useWorkbenchCommand } from "../lib/commands";
-import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
+import { selectedShot } from "../lib/shotSelection";
+import { assembleEpisode, indexAssets, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Shot, Take } from "../types/vedia";
 import { hasBlockingModal } from "./Modal";
 import { DeferredDialog } from "./DeferredDialog";
@@ -82,15 +83,8 @@ export function VersionPool({ selecting = false }: { selecting?: boolean }) {
   const id = useWorkbenchStore((s) => s.selectedShotId);
   const busy = useWorkbenchStore((s) => !!s.busyLabel);
   const { showToast, updateTake, activateTake } = useWorkbenchStore.getState();
-  const episode =
-    project.episodes.find((ep) => ep.id === project.active_episode_id) ?? project.episodes[0];
-  const shot = useMemo(() => {
-    for (const scene of episode?.scenes ?? []) {
-      const found = scene.shots.find((s) => s.id === id);
-      if (found) return found;
-    }
-  }, [episode?.scenes, id]);
-  const assets = useMemo(() => new Map(project.assets.map((a) => [a.id, a])), [project.assets]);
+  const shot = useMemo(() => selectedShot(project, id), [project, id]);
+  const assets = indexAssets(project.assets);
   const [tab, setTab] = useState<Tab>("picture");
   const [session, setSession] = useState<Session | null>(null);
   const [list, setList] = useState(false);
@@ -187,8 +181,16 @@ export function VersionPool({ selecting = false }: { selecting?: boolean }) {
   }
 
   function inspect(kind: "source" | "note") {
-    if (active) act(kind, active);
-    else showToast("info", slot === "voice" ? "本镜还未选用配音。" : "本镜还未选用画面。");
+    if (active) return act(kind, active);
+    const other = slot === "picture" ? "voice" : "picture";
+    const choice =
+      other === "voice"
+        ? shot?.voice_takes.find((t) => t.id === shot.active_voice_id)
+        : shot?.picture_takes.find((t) => t.id === shot.active_picture_id);
+    if (choice) {
+      setTab(other);
+      act(kind, choice, other);
+    } else showToast("info", "本镜还未选用画面或配音。");
   }
   function compare() {
     const candidates = shot?.picture_takes.filter(

@@ -1,5 +1,15 @@
-import type { AssembledShot, Scene, Shot } from "../types/vedia";
+import type { AssembledShot, Project, Scene, Shot } from "../types/vedia";
 import { uid } from "./time";
+
+export function selectedShot(project: Project, id: string | null): Shot | undefined {
+  if (!id) return;
+  const episode =
+    project.episodes.find((e) => e.id === project.active_episode_id) ?? project.episodes[0];
+  for (const scene of episode?.scenes ?? []) {
+    const shot = scene.shots.find((s) => s.id === id);
+    if (shot) return shot;
+  }
+}
 
 export interface ShotSelection {
   selectedShotId: string | null;

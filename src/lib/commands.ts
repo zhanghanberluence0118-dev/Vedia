@@ -1,9 +1,22 @@
+import type { EditAction } from "./editActions";
 import { useLayoutEffect, useRef } from "react";
 
 // Native menus, the command search and visible controls act on the same
 // mounted view. Commands operate on the current selection, never a captured
 // project snapshot or an element found by its translated label.
 export type WorkbenchCommand =
+  | EditAction
+  | "palette"
+  | "shortcuts"
+  | "review-note"
+  | "review-list"
+  | "transcript"
+  | "toggle-sidebar"
+  | "toggle-inspector"
+  | "toggle-timeline"
+  | "add-picture"
+  | "add-voice"
+  | "add-music"
   | "workspace-cut"
   | "workspace-select"
   | "workspace-review"

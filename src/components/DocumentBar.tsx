@@ -14,12 +14,16 @@ import {
   Redo2,
   RotateCcw,
   Save,
+  Search,
+  Keyboard,
   Scissors,
   Share,
   Subtitles,
   Undo2,
   type LucideIcon,
 } from "lucide-react";
+import { shortcutText } from "../lib/keys";
+import { runWorkbenchCommand } from "../lib/commands";
 import icon from "../assets/mark.svg?inline";
 import { panelNames, studioModes, studioModeNames, type StudioMode, type Panel } from "../lib/layout";
 import type { DeliveryFormat } from "../lib/delivery";
@@ -176,7 +180,7 @@ function PanelToggle({
       aria-pressed={selected}
       aria-controls={"workspace-" + panel}
       className={"vd-icon doc-toggle is-" + panel}
-      title={(selected ? "隐藏" : "显示") + label + "  ⌥⌘" + number}
+      title={(selected ? "隐藏" : "显示") + label + "  " + shortcutText("⌥⌘" + number)}
       onClick={() => layout.toggle(panel)}
     >
       <Icon size={17} />
@@ -231,7 +235,7 @@ function WorkspaceModes({ layout, disabled }: { layout: WorkspaceLayout; disable
             role="radio"
             aria-checked={selected}
             aria-label={label}
-            title={label + "工作区 (⇧" + (i + 1) + ")"}
+            title={label + "工作区 (" + shortcutText("⇧" + (i + 1)) + ")"}
             aria-keyshortcuts={"Shift+" + (i + 1)}
             tabIndex={selected ? 0 : -1}
             onClick={(e) => {
@@ -296,6 +300,14 @@ export function DocumentBar({
       separator: true,
     },
     { label: "还原工作区", icon: RotateCcw, run: layout.reset },
+    {
+      label: "命令搜索",
+      icon: Search,
+      run: () => runWorkbenchCommand("palette"),
+      hint: "⌘K",
+      separator: true,
+    },
+    { label: "键盘快捷键", icon: Keyboard, run: () => runWorkbenchCommand("shortcuts"), hint: "?" },
   ];
   const isExport = menu?.kind === "export";
   return (
@@ -322,13 +334,24 @@ export function DocumentBar({
       />
       <WorkspaceModes layout={layout} disabled={busy} />
       <div className="doc-right">
+        <button
+          className="vd-icon doc-find"
+          title={"命令搜索 (" + shortcutText("⌘K") + ")"}
+          aria-label="命令搜索"
+          aria-haspopup="dialog"
+          aria-keyshortcuts="Meta+K Control+K"
+          disabled={busy}
+          onClick={() => runWorkbenchCommand("palette")}
+        >
+          <Search size={17} />
+        </button>
         <div className="doc-group doc-history">
           <button
             onClick={undo}
             disabled={busy || !undoLabel}
             className="vd-icon"
             aria-label={undoName}
-            title="撤销 (Cmd+Z)"
+            title={"撤销 (" + shortcutText("⌘Z") + ")"}
             data-label={undoName}
           >
             <Undo2 size={17} />
@@ -338,7 +361,7 @@ export function DocumentBar({
             disabled={busy || !redoLabel}
             className="vd-icon"
             aria-label={redoName}
-            title="重做 (Cmd+Shift+Z)"
+            title={"重做 (" + shortcutText("⇧⌘Z") + ")"}
             data-label={redoName}
           >
             <Redo2 size={17} />
