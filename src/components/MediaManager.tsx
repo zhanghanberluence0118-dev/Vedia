@@ -1,87 +1,167 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
-import { invoke } from "@tauri-apps/api/core";
-import { Film, ImageIcon, Link2, Music, RefreshCw, Search } from "lucide-react";
-import { errorMessage, isTauriEnv, probePaths } from "../lib/api";
-import { offlineIds } from "../lib/projectMedia";
-import { reviewLocalFiles, verifyLocalFiles, type StagedLinks } from "../lib/browserRelink";
-import { formatTimecode } from "../lib/time";
-import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  kinds,
-  matchLinks,
-  mediaIndex,
-  replacementFor,
-  replacementIssue,
-  sameMedia,
-  type LinkRow,
-  type Usage,
-} from "../lib/mediaManager";
-import { action, field, MediaPanel, primary, useMediaTask, type MediaPanelProps } from "./MediaPanel";
-import type { Asset, Project } from "../types/vedia";
+  ArrowUpDown,
+  ChevronLeft,
+  ChevronRight,
+  CornerDownRight,
+  FolderOpen,
+  LayoutGrid,
+  List,
+  Link2,
+  LocateFixed,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
+import { MediaCover, MediaMonitor, dimensions } from "./MediaMonitor";
+import { MediaRelinkReview } from "./MediaRelinkReview";
+import { Modal } from "./Modal";
+import {
+  libraryMatches,
+  reuseSelection,
+  type LibraryFilter,
+  type LibrarySort,
+} from "../lib/mediaLibrary";
+import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
+import { MediaPanel, type MediaPanelProps } from "./MediaPanel";
+import { kinds, mediaIndex, type Usage } from "../lib/mediaManager";
+import { useMediaRelink } from "./useMediaRelink";
+import type { Project } from "../types/vedia";
 
-const icons = { video: Film, audio: Music, image: ImageIcon };
-const dimensions = (a: Asset) =>
-  [
-    kinds[a.kind],
-    a.width && a.height ? a.width + " × " + a.height : null,
-    formatTimecode(a.duration_us),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-const missingIds = (project: Project) => invoke<string[]>("missing_assets", { project });
 const PAGE = 100;
+const viewKey = "vedia.mediaView.v1";
+function gridPreference(project: Project) {
+  try {
+    const preference = localStorage.getItem(viewKey);
+    if (preference === "grid" || preference === "list") return preference === "grid";
+  } catch {
+    /* Choose from available posters. */
+  }
+  return project.assets.filter((asset) => asset.thumbnail_path && asset.kind !== "audio").length >= 4;
+}
 
 export function MediaManager(props: MediaPanelProps) {
   const project = useWorkbenchStore((s) => s.project);
-  const desktop = isTauriEnv();
-  const [missing, setMissing] = useState<Set<string> | null>(null);
+  const [grid, setGrid] = useState(() => gridPreference(project));
+  function changeView(asGrid: boolean) {
+    setGrid(asGrid);
+    try {
+      localStorage.setItem(viewKey, asGrid ? "grid" : "list");
+    } catch {
+      /* This window remains usable without storage. */
+    }
+  }
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState<LibraryFilter>("all");
+  const [sort, setSort] = useState<LibrarySort>("imported");
+  const [removing, setRemoving] = useState<{ ids: string[]; project: Project }>();
+  const selectedIds = useWorkbenchStore((s) => s.selectedShotIds);
+  const search = useRef<HTMLInputElement>(null);
+  const focusItem = useRef(false);
+  const detail = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState("");
   const [page, setPage] = useState(0);
-  const [preview, setPreview] = useState<LinkRow[] | null>(null);
-  const staged = useRef<StagedLinks>();
-  const reviewProject = useRef<Project>();
-  const discard = () => {
-    staged.current?.release();
-    staged.current = undefined;
-    reviewProject.current = undefined;
-  };
-  useEffect(() => discard, []);
-  const { busy, run, status, setError } = useMediaTask();
   const list = useRef<HTMLDivElement>(null);
   const index = useMemo(() => mediaIndex(project), [project]);
-  const matches = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    return project.assets.filter((a) => {
-      const usage = index.get(a.id) ?? [];
-      if (filter === "offline" && !missing?.has(a.id)) return false;
-      if (filter === "unused" && usage.length) return false;
-      if (filter === "live" && !usage.some((u) => !u.cut && u.active)) return false;
-      if (["video", "image", "audio"].includes(filter) && filter !== a.kind) return false;
-      return (
-        !term ||
-        [a.file_name, a.source_path, ...usage.map((u) => u.label + " " + u.detail)].some((s) =>
-          s.toLowerCase().includes(term),
-        )
-      );
-    });
-  }, [project, index, filter, query, missing]);
+  const {
+    preview,
+    setPreview,
+    apply,
+    backToList,
+    refresh,
+    stage,
+    missing,
+    desktop,
+    busy,
+    status,
+    setError,
+  } = useMediaRelink(project, index, props.close);
+  const matches = useMemo(
+    () => libraryMatches(project.assets, index, missing, query, filter, sort),
+    [project, index, missing, query, filter, sort],
+  );
   const currentPage = Math.max(0, Math.min(page, Math.ceil(matches.length / PAGE) - 1));
   const visible = matches.slice(currentPage * PAGE, (currentPage + 1) * PAGE);
   const asset = visible.find((a) => a.id === selected) ?? visible[0];
   const usage = asset ? (index.get(asset.id) ?? []) : [];
-  const refresh = () =>
-    run("检查本地文件…", async (active) => {
-      setMissing(null);
-      const ids = desktop ? await missingIds(project) : offlineIds(project);
-      if (active()) setMissing(new Set(ids));
-    });
-  useEffect(() => {
-    if (desktop) void refresh();
-    else setMissing(new Set(offlineIds(project)));
-  }, [project, desktop]);
+  const unused = useMemo(() => project.assets.filter((a) => !index.has(a.id)), [project, index]);
+  const reuse = useMemo(
+    () => (asset ? reuseSelection(project, selectedIds, asset) : undefined),
+    [project, asset, selectedIds],
+  );
+  const totalPages = Math.ceil(matches.length / PAGE);
+
+  useLayoutEffect(() => {
+    if (focusItem.current) {
+      const current = list.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+      current?.focus({ preventScroll: true });
+      current?.scrollIntoView({ block: "nearest" });
+      focusItem.current = false;
+    }
+    detail.current?.scrollTo(0, 0);
+  }, [asset, currentPage, preview]);
+  useLayoutEffect(() => {
+    list.current
+      ?.querySelector<HTMLElement>('[aria-selected="true"]')
+      ?.scrollIntoView({ block: "nearest" });
+  }, [grid]);
+  function resetList() {
+    setSelected("");
+    setPage(0);
+    list.current?.scrollTo(0, 0);
+  }
+  function locate(n: number) {
+    const item = matches[n];
+    if (!item) return;
+    focusItem.current = true;
+    setPage(Math.floor(n / PAGE));
+    setSelected(item.id);
+    if (item === asset) {
+      list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+      focusItem.current = false;
+    }
+  }
+  function useHere(music = false) {
+    const state = useWorkbenchStore.getState();
+    if (
+      !asset ||
+      state.project !== project ||
+      state.busyLabel ||
+      busy ||
+      !missing ||
+      missing.has(asset.id) ||
+      state.selectedShotIds !== selectedIds
+    )
+      return;
+    if (music) {
+      if (asset.kind !== "audio") return;
+      state.addBgmAssets([asset]);
+      state.showToast("success", "已加入本集配乐 · 可撤销");
+    } else {
+      const n = state.reuseAsset(asset.id);
+      if (!n) return;
+      state.showToast(
+        "success",
+        "已加入 " +
+          n +
+          " 镜" +
+          (reuse?.already ? "，跳过 " + reuse.already + " 镜重复项" : "") +
+          " · 可撤销",
+      );
+    }
+    props.close();
+  }
+  function remove() {
+    if (!removing) return;
+    setRemoving(undefined);
+    const state = useWorkbenchStore.getState();
+    if (state.project !== removing.project) return setError("工程已变化，请重新核对未引用的素材。");
+    const n = state.forgetUnused(removing.ids);
+    if (!n) return setError("未移除任何素材，请重新检查引用。");
+    state.showToast("success", "已从工程移除 " + n + " 项，原件已保留 · 可撤销");
+    props.close();
+  }
   const jump = (use: Usage) => {
     if (use.cut) return;
     const s = useWorkbenchStore.getState();
@@ -100,204 +180,100 @@ export function MediaManager(props: MediaPanelProps) {
     }
     props.close();
   };
-  const stage = (only?: Asset) =>
-    run(only ? "选择重连文件…" : "查找离线素材…", async (active, report, signal) => {
-      discard();
-      reviewProject.current = project;
-      if (!desktop) {
-        const draft = await reviewLocalFiles(
-          project,
-          missing ?? new Set(),
-          index,
-          only,
-          signal,
-          report,
-        );
-        if (!draft) return;
-        if (!active() || useWorkbenchStore.getState().project !== project) {
-          draft.release();
-          if (active()) throw Error("工程已变化，请重新打开素材管理。");
-          return;
-        }
-        staged.current = draft;
-        setPreview(draft.rows);
-        return;
-      }
-      let rows: LinkRow[];
-      if (only) {
-        const path = await open({ multiple: false, title: "重新指定 " + only.file_name });
-        if (!active() || !path || typeof path !== "string") return;
-        rows = [{ original: only, path, selected: false }];
-      } else {
-        if (!missing?.size) return;
-        const folder = await open({
-          directory: true,
-          multiple: false,
-          title: "选择包含离线素材的目录",
-        });
-        if (!active() || !folder || typeof folder !== "string") return;
-        report("正在查找同名文件…");
-        const names = [
-          ...new Set(project.assets.filter((a) => missing.has(a.id)).map((a) => a.file_name)),
-        ];
-        const paths = await invoke<string[]>("find_relink_files", { folder, names });
-        if (!active()) return;
-        rows = matchLinks(project, missing, paths);
-      }
-      const probed = new Map<string, Asset>();
-      for (const [i, row] of rows.entries()) {
-        if (!active()) return;
-        if (row.issue || !row.path) continue;
-        report("核对素材 " + (i + 1) + " / " + rows.length + " · " + row.original.file_name);
-        try {
-          const a = probed.get(row.path) ?? (await probePaths([row.path]))[0];
-          if (!a || a.source_path !== row.path) throw Error("无法确认候选路径");
-          probed.set(row.path, a);
-          row.candidate = replacementFor(row.original, a);
-          row.issue = replacementIssue(row.original, row.candidate, index.get(row.original.id) ?? []);
-          row.selected = !row.issue;
-        } catch (e) {
-          row.issue = errorMessage(e);
-        }
-      }
-      if (active()) setPreview(rows);
-    });
-  const selectedRows = preview?.filter((row) => row.candidate && !row.issue && row.selected) ?? [];
-  const apply = () =>
-    run("正在重新核对候选文件…", async (active, report, signal) => {
-      if (!selectedRows.length) return;
-      if (reviewProject.current !== project) throw Error("工程已变化，请重新打开素材管理。");
-      const replacements = selectedRows.map((row) => row.candidate!);
-      if (!desktop) await verifyLocalFiles(replacements, signal);
-      else {
-        const ids = await missingIds({ ...project, assets: replacements });
-        if (!active()) return;
-        if (ids.length) throw Error("候选文件已丢失，整批未修改。请返回后重新扫描。");
-        const fresh = new Map<string, Asset>();
-        for (const [i, asset] of replacements.entries()) {
-          if (!active()) return;
-          report("最终检查 " + (i + 1) + " / " + replacements.length + " · " + asset.file_name);
-          const path = asset.source_path;
-          const candidate = fresh.get(path) ?? (await probePaths([path]))[0];
-          if (!candidate || !sameMedia(asset, replacementFor(asset, candidate)))
-            throw Error("候选素材已发生变化，整批未修改。请重新扫描。");
-          fresh.set(path, candidate);
-        }
-      }
-      if (!active()) return;
-      const state = useWorkbenchStore.getState();
-      if (state.project !== project) throw Error("工程已变化，请重新打开素材管理。");
-      state.relinkAssets(replacements);
-      staged.current?.release(replacements);
-      staged.current = undefined;
-      state.showToast("success", "已重连 " + replacements.length + " 项素材，可一次撤销");
-      props.close();
-    });
-
+  const offline = !!asset && !!missing?.has(asset.id);
+  const canUse = !!asset && !!missing && !offline && !busy;
+  const targetCount = reuse ? reuse.jobs.length + reuse.already : 0;
+  const removeIds = filter === "unused" ? matches : unused;
   return (
     <MediaPanel
       {...props}
       title="素材管理"
-      description="查看全工程的素材引用。重连会同步更新所有分集、候选版本、配乐和已保存的剪辑方案。"
+      summary={
+        <>
+          {project.assets.length} 项素材
+          {missing &&
+            (missing.size ? (
+              <span className="media-warning"> · {missing.size} 离线</span>
+            ) : (
+              !!project.assets.length && " · 全部在线"
+            ))}
+        </>
+      }
     >
       {status}
       {preview ? (
-        <div className="min-h-0 flex flex-col">
-          <div className="flex justify-between items-center gap-2 px-5 py-3">
-            <h3 className="text-sm font-medium">
-              重连预检 · 已选 {selectedRows.length} / {preview.length}
-            </h3>
-            <button
-              className={action}
-              disabled={!!busy}
-              onClick={() =>
-                setPreview(preview.map((r) => ({ ...r, selected: !r.issue && !selectedRows.length })))
-              }
-            >
-              {selectedRows.length ? "取消全选" : "选择可用项"}
-            </button>
-          </div>
-          <p className="text-slate-400 px-5 pb-3">
-            请确认同名文件的实际内容。重连保留原裁剪和评分，文件内容和画幅可能不同。
-          </p>
-          <div className="overflow-auto border-y bg-surface-950">
-            {preview.map((row) => (
-              <label
-                key={row.original.id}
-                className="flex gap-3 items-start px-5 py-3 border-b hover:bg-surface-800"
-              >
-                <input
-                  className="mt-1 accent-indigo-500"
-                  type="checkbox"
-                  aria-label={"重连 " + row.original.file_name}
-                  checked={row.selected}
-                  disabled={!!busy || !!row.issue}
-                  onChange={() =>
-                    setPreview(
-                      preview.map((item) =>
-                        item === row ? { ...row, selected: !row.selected } : item,
-                      ),
-                    )
-                  }
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="font-medium break-all">
-                    {row.original.file_name}{" "}
-                    <span className="text-slate-400 ml-1">{dimensions(row.original)}</span>
-                  </div>
-                  <div className="mt-1 text-slate-400 break-all">
-                    原片 · {desktop ? row.original.source_path : row.original.file_name}
-                  </div>
-                  {row.path && (
-                    <div className="mt-1 text-indigo-200 break-all">
-                      候选 · {row.path} {row.candidate && " · " + dimensions(row.candidate)}
-                    </div>
-                  )}
-                  {row.issue && <div className="text-amber-300 mt-1">{row.issue}</div>}
-                </div>
-              </label>
-            ))}
-          </div>
-          <div className="flex justify-end gap-2 p-4">
-            <button
-              disabled={!!busy}
-              onClick={() => {
-                setError("");
-                discard();
-                setPreview(null);
-              }}
-              className={action}
-            >
-              返回素材列表
-            </button>
-            <button disabled={!!busy || !selectedRows.length} className={primary} onClick={apply}>
-              确认重连 {selectedRows.length} 项
-            </button>
-          </div>
-        </div>
+        <MediaRelinkReview
+          rows={preview}
+          update={setPreview}
+          busy={!!busy}
+          desktop={desktop}
+          apply={apply}
+          close={backToList}
+        />
       ) : (
-        <>
-          <div className="flex flex-wrap px-5 py-3 gap-2 items-center">
-            <div className="relative flex-1 min-w-[180px]">
-              <Search size={14} className="absolute left-2 top-2.5 text-slate-500" />
+        <div
+          className="media-library"
+          onKeyDown={(event) => {
+            if (!event.currentTarget.contains(event.target as Node)) return;
+            if (
+              (event.metaKey || event.ctrlKey) &&
+              event.key.toLowerCase() === "f" &&
+              !event.nativeEvent.isComposing
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+              search.current?.select();
+            }
+          }}
+        >
+          <div className="media-tools">
+            <div className="media-search">
+              <Search size={14} />
               <input
+                type="search"
                 aria-label="搜索素材"
-                className={field + " w-full pl-7"}
-                placeholder="文件名、路径、镜头或方案"
+                ref={search}
                 value={query}
+                placeholder="文件名、路径、镜头或方案"
                 onChange={(e) => {
-                  setPage(0);
+                  resetList();
                   setQuery(e.target.value);
                 }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Escape" && query) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    resetList();
+                    setQuery("");
+                  }
+                  if ((e.key === "ArrowDown" || e.key === "Enter") && matches.length) {
+                    e.preventDefault();
+                    locate(0);
+                  }
+                }}
               />
+              {query && (
+                <button
+                  className="vd-icon"
+                  aria-label="清空素材搜索"
+                  onClick={() => {
+                    resetList();
+                    setQuery("");
+                    search.current?.focus();
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              )}
             </div>
             <select
+              className="media-field"
               aria-label="筛选素材"
-              className={field}
               value={filter}
               onChange={(e) => {
-                setPage(0);
-                setFilter(e.target.value);
+                resetList();
+                setFilter(e.target.value as LibraryFilter);
               }}
             >
               <option value="all">全部素材 · {project.assets.length}</option>
@@ -305,155 +281,317 @@ export function MediaManager(props: MediaPanelProps) {
                 离线 · {missing?.size ?? "未检查"}
               </option>
               <option value="live">当前选用</option>
-              <option value="unused">未引用</option>
-              {Object.entries(kinds).map(([key, label]) => (
+              <option value="unused">未引用 · {unused.length}</option>
+              {Object.entries(kinds).map(([key, name]) => (
                 <option key={key} value={key}>
-                  {label}
+                  {name}
                 </option>
               ))}
             </select>
-            <button onClick={refresh} disabled={!!busy} className={action}>
-              <RefreshCw size={13} />
-              检查离线
+            <label className="media-sort" title="素材排序">
+              <ArrowUpDown size={14} />
+              <select
+                aria-label="素材排序"
+                value={sort}
+                onChange={(e) => {
+                  resetList();
+                  setSort(e.target.value as LibrarySort);
+                }}
+              >
+                <option value="imported">导入顺序</option>
+                <option value="name">文件名</option>
+                <option value="duration">时长优先</option>
+                <option value="usage">引用最多</option>
+              </select>
+            </label>
+            <button
+              className="vd-button media-refresh"
+              aria-label="检查离线"
+              title="检查离线"
+              disabled={!!busy}
+              onClick={refresh}
+            >
+              <RefreshCw size={14} />
+              <span>检查离线</span>
             </button>
-            <button onClick={() => stage()} disabled={!!busy || !missing?.size} className={primary}>
-              <Link2 size={14} />
+            <button
+              className={"vd-button" + (missing?.size ? " is-primary" : "")}
+              onClick={() => stage()}
+              disabled={!!busy || !missing?.size}
+            >
+              <Link2 size={15} />
               批量重连
             </button>
           </div>
-          <div className="grid grid-cols-[46%_54%] min-h-0 h-[min(52vh,465px)] border-y">
-            <div
-              className="bg-surface-950 border-r overflow-auto"
-              ref={list}
-              role="listbox"
-              aria-label="素材列表"
-              onKeyDown={(e) => {
-                if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
-                e.preventDefault();
-                const idx = matches.indexOf(asset);
-                const n =
-                  e.key === "Home"
-                    ? 0
-                    : e.key === "End"
-                      ? matches.length - 1
-                      : idx + (e.key === "ArrowDown" ? 1 : -1);
-                if (!matches[n]) return;
-                setPage(Math.floor(n / PAGE));
-                setSelected(matches[n].id);
-                requestAnimationFrame(() =>
-                  list.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus(),
-                );
-              }}
-            >
-              {!visible.length && (
-                <p className="p-8 text-center text-slate-400">
-                  {project.assets.length ? "没有符合条件的素材" : "导入画面或音频后会在这里显示"}
-                </p>
-              )}
-              {visible.map((a) => {
-                const Icon = icons[a.kind];
-                const offline = missing?.has(a.id);
-                return (
-                  <button
-                    key={a.id}
-                    className={
-                      "text-left w-full p-3 border-b flex items-center gap-3 " +
-                      (asset === a ? "bg-indigo-500/20" : "hover:bg-surface-800")
+          {asset ? (
+            <div className="media-split">
+              <div className="media-items">
+                <div
+                  role="listbox"
+                  aria-label="素材列表"
+                  ref={list}
+                  className={"media-list" + (grid ? " is-grid" : "")}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === " " || e.key === "Enter") {
+                      e.preventDefault();
+                      if (!e.repeat)
+                        detail.current
+                          ?.querySelector<HTMLButtonElement>(".media-start, .media-player button")
+                          ?.click();
+                      return;
                     }
-                    role="option"
-                    title={a.source_path}
-                    aria-selected={asset === a}
-                    tabIndex={asset === a ? 0 : -1}
-                    onClick={() => setSelected(a.id)}
-                  >
-                    <Icon size={16} className={offline ? "text-amber-300" : "text-slate-400"} />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate">{a.file_name}</div>
-                      <div className="truncate mt-1 text-slate-500">{dimensions(a)}</div>
-                    </div>
-                    <div className={offline ? "text-amber-300" : "text-slate-400"}>
-                      {offline ? "离线" : (index.get(a.id)?.length ?? 0) + " 处"}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-            {asset ? (
-              <div className="overflow-auto p-4">
-                <div className="flex gap-2 items-start">
-                  <h3 className="flex-1 text-sm font-medium break-all">{asset.file_name}</h3>
-                  <button disabled={!!busy} className={action} onClick={() => stage(asset)}>
-                    重新指定
-                  </button>
-                </div>
-                <p className="my-1 text-slate-400">
-                  {dimensions(asset)} ·{" "}
-                  {missing ? (missing.has(asset.id) ? "离线" : "在线") : "尚未检查"}
-                </p>
-                <p className="bg-surface-950 p-2 rounded text-slate-300 select-text break-all mb-4 leading-relaxed">
-                  {desktop
-                    ? asset.source_path
-                    : missing?.has(asset.id)
-                      ? "未连接原件，所有剪点已保留。"
-                      : "已连接到本地文件。保存工程包可保留原件。"}
-                </p>
-                <h4 className="font-medium text-slate-200 mb-2">引用位置 · {usage.length}</h4>
-                {!usage.length && <p className="text-slate-400">所有分集和方案均未引用。</p>}
-                {usage.map((use, i) => (
-                  <div key={i} className="flex gap-2 items-center border-t py-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="break-all text-slate-400">{use.label}</p>
-                      <p className="mt-1 break-all">
-                        {use.detail} · {use.active ? "选用" : use.shot ? "候选" : "已静音"}
-                      </p>
-                    </div>
-                    {use.cut ? (
-                      <span className="text-slate-500">方案只读</span>
-                    ) : (
-                      <button className="text-indigo-300 hover:text-white" onClick={() => jump(use)}>
-                        {use.shot ? "定位镜头" : "定位配乐"}
+                    const index = matches.indexOf(asset);
+                    const columns = grid
+                      ? Number(getComputedStyle(e.currentTarget).getPropertyValue("--media-columns")) ||
+                        1
+                      : 1;
+                    const n: Record<string, number> = {
+                      ArrowDown: index + columns,
+                      ArrowUp: index - columns,
+                      ArrowRight: index + 1,
+                      ArrowLeft: index - 1,
+                      Home: 0,
+                      End: matches.length - 1,
+                      PageDown: index + PAGE,
+                      PageUp: index - PAGE,
+                    };
+                    if (typeof n[e.key] !== "number") return;
+                    e.preventDefault();
+                    locate(Math.max(0, Math.min(n[e.key], matches.length - 1)));
+                  }}
+                >
+                  {visible.map((item, i) => {
+                    const missingItem = missing?.has(item.id);
+                    const references = index.get(item.id)?.length ?? 0;
+                    return (
+                      <button
+                        role="option"
+                        key={item.id}
+                        aria-selected={item === asset}
+                        tabIndex={item === asset ? 0 : -1}
+                        aria-setsize={matches.length}
+                        aria-posinset={currentPage * PAGE + i + 1}
+                        onClick={() => setSelected(item.id)}
+                        onDoubleClick={() =>
+                          detail.current?.querySelector<HTMLButtonElement>(".media-start")?.click()
+                        }
+                        title={item.file_name + " · " + dimensions(item)}
+                        aria-keyshortcuts="Enter Space"
+                      >
+                        <MediaCover asset={item} offline={!!missingItem} />
+                        <span className="media-name">
+                          <strong title={item.file_name}>{item.file_name}</strong>
+                          <span>{dimensions(item)}</span>
+                        </span>
+                        <span className={missingItem ? "media-warning" : ""}>
+                          {missingItem ? "离线" : references ? references + " 处" : "未引用"}
+                        </span>
                       </button>
-                    )}
+                    );
+                  })}
+                </div>
+                {totalPages > 1 && (
+                  <div className="media-pagination">
+                    <button
+                      className="vd-icon"
+                      aria-label="上一页"
+                      disabled={!currentPage}
+                      onClick={() => locate((currentPage - 1) * PAGE)}
+                    >
+                      <ChevronLeft size={15} />
+                    </button>
+                    {currentPage + 1} / {totalPages}
+                    <button
+                      className="vd-icon"
+                      aria-label="下一页"
+                      disabled={currentPage + 1 >= totalPages}
+                      onClick={() => locate((currentPage + 1) * PAGE)}
+                    >
+                      <ChevronRight size={15} />
+                    </button>
                   </div>
-                ))}
+                )}
               </div>
-            ) : (
-              <div />
-            )}
-          </div>
-          <div className="flex gap-3 px-5 py-3 items-center text-slate-400">
-            <span className="flex-1">
-              {desktop
-                ? "按完整文件名匹配，包括扩展名和大小写。同名冲突请逐项指定。"
-                : "可同时选择多份本地文件，按完整文件名匹配。同名冲突请逐项指定。"}
+              <div className="media-detail" ref={detail}>
+                <MediaMonitor key={asset.id} asset={asset} offline={offline} />
+                <div className="media-meta">
+                  <div>
+                    <h3 data-selectable>{asset.file_name}</h3>
+                    <button className="vd-button" disabled={!!busy} onClick={() => stage(asset)}>
+                      重新指定
+                    </button>
+                  </div>
+                  <p>
+                    {dimensions(asset)} · {missing ? (offline ? "离线" : "在线") : "尚未检查"}
+                  </p>
+                  {desktop ? (
+                    <p data-selectable className="media-path">
+                      {asset.source_path}
+                    </p>
+                  ) : (
+                    offline && (
+                      <p className="media-warning">原有剪点已保留，重新指定本地文件即可恢复。</p>
+                    )
+                  )}
+                </div>
+                {canUse && reuse && (targetCount > 0 || asset.kind === "audio") && (
+                  <div className="media-reuse">
+                    {!!targetCount && (
+                      <div>
+                        <strong>
+                          {targetCount === 1 ? reuse.title : "已选 " + targetCount + " 镜"}
+                        </strong>
+                        <span>
+                          {!reuse.jobs.length
+                            ? "已在候选中"
+                            : reuse.filled === reuse.jobs.length
+                              ? "空版本池将直接选用"
+                              : "已有选片保持不变"}
+                          {!!reuse.jobs.length && !!reuse.already && " · 跳过 " + reuse.already + " 镜"}
+                        </span>
+                      </div>
+                    )}
+                    <div className="media-actions">
+                      {asset.kind === "audio" && (
+                        <button className="vd-button" onClick={() => useHere(true)}>
+                          加入配乐
+                        </button>
+                      )}
+                      {!!reuse.jobs.length && (
+                        <button className="vd-button is-primary" onClick={() => useHere()}>
+                          <CornerDownRight size={14} />
+                          {reuse.slot === "voice" ? "加入配音" : "加入画面"}
+                          {targetCount > 1 ? " · " + reuse.jobs.length + " 镜" : ""}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+                <div className="media-usage">
+                  <h4>引用位置 · {usage.length}</h4>
+                  {!usage.length && <p>所有分集和方案均未引用。</p>}
+                  {usage.map((use, i) => (
+                    <div key={i}>
+                      <div>
+                        <span>{use.label}</span>
+                        <p>
+                          {use.detail} · {use.active ? "选用" : use.shot ? "候选" : "已静音"}
+                        </p>
+                      </div>
+                      {use.cut ? (
+                        <span>方案只读</span>
+                      ) : (
+                        <button className="vd-button is-quiet" onClick={() => jump(use)}>
+                          <LocateFixed size={13} />
+                          {use.shot ? "定位镜头" : "定位配乐"}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="media-blank">
+              <FolderOpen size={30} strokeWidth={1.4} />
+              {project.assets.length ? (
+                <>
+                  <h3>没有匹配的素材</h3>
+                  <button
+                    className="vd-button"
+                    onClick={() => {
+                      resetList();
+                      setQuery("");
+                      setFilter("all");
+                    }}
+                  >
+                    显示全部素材
+                  </button>
+                </>
+              ) : (
+                <>
+                  <h3>还没有素材</h3>
+                  <p>导入画面、配音或配乐后，可以在这里预览和复用原片。</p>
+                </>
+              )}
+            </div>
+          )}
+          <footer className="media-footer">
+            <div className="media-modes" role="group" aria-label="素材视图">
+              <button
+                className="vd-icon"
+                title="列表视图"
+                aria-label="列表视图"
+                aria-pressed={!grid}
+                onClick={() => changeView(false)}
+              >
+                <List size={15} />
+              </button>
+              <button
+                className="vd-icon"
+                title="网格视图"
+                aria-label="网格视图"
+                aria-pressed={grid}
+                onClick={() => changeView(true)}
+              >
+                <LayoutGrid size={14} />
+              </button>
+            </div>
+            <span>
+              {filter !== "all" || query ? (
+                matches.length + " 项匹配"
+              ) : missing?.size ? (
+                "同名匹配包含扩展名和大小写。"
+              ) : project.assets.length > 0 ? (
+                <span className="media-key-help">方向键选择 · 空格预览</span>
+              ) : null}
             </span>
-            {matches.length > PAGE && (
-              <>
+            {unused.length > 0 &&
+              (filter === "unused" ? (
                 <button
-                  disabled={!currentPage}
-                  onClick={() => {
-                    setPage(currentPage - 1);
-                    list.current?.scrollTo(0, 0);
-                  }}
-                  className={action}
+                  className="vd-button is-quiet"
+                  disabled={!!busy || !removeIds.length}
+                  onClick={() => setRemoving({ ids: removeIds.map((item) => item.id), project })}
                 >
-                  上一页
+                  <Trash2 size={14} />
+                  移除未引用 · {removeIds.length}
                 </button>
-                {currentPage + 1} / {Math.ceil(matches.length / PAGE)}
+              ) : (
                 <button
-                  disabled={(currentPage + 1) * PAGE >= matches.length}
+                  className="vd-button is-quiet"
+                  disabled={!!busy}
                   onClick={() => {
-                    setPage(currentPage + 1);
-                    list.current?.scrollTo(0, 0);
+                    resetList();
+                    setQuery("");
+                    setFilter("unused");
                   }}
-                  className={action}
                 >
-                  下一页
+                  查看未引用 · {unused.length}
+                  <ChevronRight size={13} />
                 </button>
-              </>
-            )}
-          </div>
-        </>
+              ))}
+          </footer>
+          {removing && (
+            <Modal label="移除未引用素材" className="vd-confirm" close={() => setRemoving(undefined)}>
+              <div className="vd-confirm-heading">
+                <Trash2 size={17} />
+                <h2>从工程中移除 {removing.ids.length} 项未引用素材？</h2>
+              </div>
+              <p>
+                仅移除当前筛选出的工程记录。磁盘原件会保留，所有分集和方案引用的素材都不会移除。可一次撤销。
+              </p>
+              <div className="vd-modal-actions">
+                <button className="vd-button" onClick={() => setRemoving(undefined)}>
+                  取消
+                </button>
+                <button className="vd-button is-danger" onClick={remove}>
+                  确认移除
+                </button>
+              </div>
+            </Modal>
+          )}
+        </div>
       )}
     </MediaPanel>
   );

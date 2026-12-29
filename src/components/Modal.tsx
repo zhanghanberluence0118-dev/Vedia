@@ -48,6 +48,9 @@ export function Modal({
       aria-label={label}
       aria-describedby={describedBy}
       onCancel={(e) => {
+        // React propagates cancel through portals. Escape belongs to the
+        // topmost dialog, even when both are mounted by the same component.
+        e.stopPropagation();
         e.preventDefault();
         close?.();
       }}

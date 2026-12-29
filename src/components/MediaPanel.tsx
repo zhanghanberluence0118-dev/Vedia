@@ -1,18 +1,17 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, LoaderCircle, X } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronLeft, LoaderCircle, X } from "lucide-react";
 import { errorMessage } from "../lib/api";
+import { Modal } from "./Modal";
+import "../styles/media.css";
 
 export interface MediaPanelProps {
   close: () => void;
   back: () => void;
 }
 
-export const action =
-  "inline-flex items-center justify-center gap-1.5 rounded-md bg-surface-800 px-3 py-2 text-xs text-slate-100 hover:bg-surface-700 disabled:opacity-40 disabled:cursor-not-allowed";
-export const primary =
-  "inline-flex items-center justify-center gap-1.5 rounded-md bg-indigo-600 px-3 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed";
-export const field =
-  "rounded-md border border-surface-700 bg-surface-950 px-3 py-2 text-slate-100 outline-none focus:border-indigo-400";
+export const action = "vd-button";
+export const primary = "vd-button is-primary";
+export const field = "media-field";
 
 export function MediaPanel({
   title,
@@ -21,54 +20,43 @@ export function MediaPanel({
   back,
   children,
   locked = false,
+  summary,
 }: MediaPanelProps & {
   title: string;
-  description: string;
+  description?: string;
   children: ReactNode;
+  summary?: ReactNode;
   locked?: boolean;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const el = ref.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
   return (
-    <dialog
-      ref={ref}
-      aria-label={title}
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!locked) close();
-      }}
-      className="w-[950px] max-w-[96vw] max-h-[94vh] text-xs whitespace-normal bg-surface-900 text-slate-100 rounded-xl border border-surface-700 p-0 backdrop:bg-black/75"
-    >
-      <div className="flex flex-col max-h-[92vh]">
-        <div className="flex gap-3 px-5 py-4 border-b items-start">
+    <Modal label={title} close={locked ? undefined : close} className="media-window">
+      <div className="media-shell">
+        <header className="media-header">
           <button
+            className="vd-icon"
             disabled={locked}
             onClick={back}
+            aria-label="返回工程管理"
             title="返回工程管理"
-            className="p-1 rounded hover:bg-surface-700 disabled:opacity-30"
           >
-            <ArrowLeft size={16} />
+            <ChevronLeft size={17} />
           </button>
-          <div className="flex-1 min-w-0">
-            <h2 className="text-base font-semibold">{title}</h2>
-            <p className="mt-1 text-slate-400 leading-relaxed">{description}</p>
-          </div>
+          <h2>{title}</h2>
+          <div className="media-summary">{summary}</div>
           <button
+            className="vd-icon"
             disabled={locked}
             onClick={close}
+            aria-label={"关闭" + title}
             title={"关闭" + title}
-            className="p-1 rounded hover:bg-surface-700 disabled:opacity-30"
           >
             <X size={16} />
           </button>
-        </div>
+        </header>
+        {description && <p className="media-description">{description}</p>}
         {children}
       </div>
-    </dialog>
+    </Modal>
   );
 }
 
@@ -78,7 +66,7 @@ export function useMediaTask() {
   const pending = useRef<AbortController>();
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  useEffect(
+  useLayoutEffect(
     () => () => {
       pending.current?.abort();
     },
@@ -113,17 +101,17 @@ export function useMediaTask() {
     }
   };
   const status = busy ? (
-    <div role="status" className="flex gap-2 items-center bg-indigo-500/10 text-indigo-200 px-5 py-2">
+    <div role="status" className="media-status">
       <LoaderCircle size={14} className="shrink-0 animate-spin" />
       <span className="flex-1 min-w-0 truncate" title={busy}>
         {busy}
       </span>
-      <button className="hover:text-white" onClick={cancel}>
+      <button className="vd-button is-quiet" onClick={cancel}>
         取消操作
       </button>
     </div>
   ) : error ? (
-    <p role="alert" className="px-5 py-2 bg-rose-500/10 text-rose-300 break-all">
+    <p role="alert" className="media-status is-error">
       {error}
     </p>
   ) : null;
