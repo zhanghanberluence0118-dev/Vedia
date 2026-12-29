@@ -119,6 +119,8 @@ export function useTimelineView(total: number, sample: boolean) {
         const offset = e.clientX - el.getBoundingClientRect().left;
         setZoom(zoom * Math.exp(Math.max(-1, Math.min(1, -y * 0.005))), offset);
       } else if (!e.deltaX && el.scrollWidth > el.clientWidth) {
+        const stack = e.target instanceof Element && e.target.closest(".vtl-music");
+        if (!e.shiftKey && stack && stack.scrollHeight > stack.clientHeight) return;
         e.preventDefault();
         el.scrollLeft += y;
       }

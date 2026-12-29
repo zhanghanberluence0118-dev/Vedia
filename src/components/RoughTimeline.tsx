@@ -12,7 +12,6 @@ import {
   Magnet,
   Mic,
   Minus,
-  Music2,
   PencilLine,
   Plus,
   Scaling,
@@ -34,7 +33,7 @@ import { LibraryMenu, menuBelow, type MenuAction, type MenuPosition } from "./Li
 import { RangeControls } from "./RangeControls";
 import { SplitButton } from "./SplitButton";
 import { TrimEditor } from "./TrimEditor";
-import { TimelineMusic } from "./TimelineMusic";
+import { MusicRail, TimelineMusic, type MusicChoice } from "./TimelineMusic";
 import { TimelineFeedback, TimelinePlayhead, TimelineRuler } from "./TimelineRuler";
 import { TimelineTracks } from "./TimelineTracks";
 import { useTimelineDrag } from "./useTimelineDrag";
@@ -71,7 +70,7 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
   const { origin, width, zoom, px } = view;
   const span = useMemo(() => trackWindow(shots, origin, width, zoom), [shots, origin, width, zoom]);
   const [film, setFilm] = useState<boolean | null>(null);
-  const [musicId, setMusicId] = useState("");
+  const [choice, choose] = useState<MusicChoice>({ id: "" });
   const [at, setAt] = useState<MenuPosition | null>(null);
   const { selectShot, setSelectedShots, moveShots, duplicateShots, showToast } =
     useWorkbenchStore.getState();
@@ -103,7 +102,9 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
       e.defaultPrevented ||
       e.nativeEvent.isComposing ||
       (e.target instanceof Element &&
-        e.target.closest("input,select,textarea,dialog,[role=slider],[role=menu]"))
+        e.target.closest(
+          "input,select,textarea,dialog,[role=slider],[role=menu],.vtl-music,.vtl-music-tools",
+        ))
     )
       return;
     if (e.ctrlKey || e.metaKey) {
@@ -211,14 +212,20 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
       else {
         state.addBgmAssets(assets);
         const next = useWorkbenchStore.getState().project.episodes.find((e) => e.id === ep?.id);
-        setMusicId(next?.bgm_clips.slice(-1)[0]?.id ?? "");
+        choose({ id: next?.bgm_clips.slice(-1)[0]?.id ?? "" });
       }
     } catch (err) {
       showToast("error", errorMessage(err));
     }
   }
 
-  const guide = drag?.kind === "move" ? drag.drop?.at : drag?.kind === "trim" ? drag.time : undefined;
+  const music = { tracks: ep?.bgm_clips ?? [], choice, choose, busy, addMusic: () => addSound(false) };
+  const guide =
+    drag?.kind === "move"
+      ? drag.drop?.at
+      : drag?.kind === "trim" || drag?.kind === "music"
+        ? drag.time
+        : undefined;
   // The last shot can grow beyond the original scroll area. Reserve just
   // enough space while dragging to allow autoscroll to reach the source tail.
   const extension =
@@ -232,7 +239,12 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
         )
       : 0;
   return (
-    <section className="vtl" aria-label="粗剪时间线" onKeyDown={key}>
+    <section
+      className="vtl"
+      aria-label="粗剪时间线"
+      onKeyDown={key}
+      data-music={Math.min(3, music.tracks.length)}
+    >
       <div className="vtl-tools" role="group" aria-label="时间线工具">
         <div className="vtl-heading">
           <h2>时间线</h2>
@@ -377,21 +389,7 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
               </button>
             )}
           </div>
-          <div>
-            <Music2 size={16} />
-            <span>配乐</span>
-            {!!ep?.bgm_clips.length && (
-              <button
-                className="vd-icon"
-                title="添加配乐"
-                aria-label="添加配乐"
-                disabled={busy}
-                onClick={() => addSound(false)}
-              >
-                <Plus size={16} />
-              </button>
-            )}
-          </div>
+          <MusicRail {...music} />
           <div>
             <Captions size={16} />
             <span>字幕</span>
@@ -421,14 +419,7 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
                 film={film ?? sample}
                 addVoice={() => addSound(true)}
               >
-                <TimelineMusic
-                  shots={shots}
-                  view={view}
-                  musicId={musicId}
-                  tracks={ep?.bgm_clips ?? []}
-                  choose={setMusicId}
-                  addMusic={() => addSound(false)}
-                />
+                <TimelineMusic {...music} {...{ shots, view, gesture }} />
               </TimelineTracks>
               <TimelinePlayhead view={view} />
               {guide != null && (

@@ -287,12 +287,19 @@ export function TimelineFeedback({
   drag: TimelineDrag;
   total: number;
 }) {
-  const x = LEAD + view.px(drag.time) - (view.scroll.current?.scrollLeft ?? 0);
-  const left = Math.min(Math.max(0, x - 112), Math.max(0, view.width - 224));
+  // The dock scrolls internally. Keep the HUD in viewport coordinates so
+  // its source preview can extend above the visible timeline.
+  const el = view.scroll.current;
+  if (!el) return null;
+  const rect = el.getBoundingClientRect();
+  const x = LEAD + view.px(drag.time) - el.scrollLeft;
+  const left = rect.left + Math.min(Math.max(0, x - 112), Math.max(0, view.width - 224));
+  const bottom = rect.top > 84 ? innerHeight - rect.top + 4 : 4;
   const snap = drag.kind !== "move" && drag.snap;
   return (
-    <div className="vtl-feedback" role="status" style={{ left }}>
-      {drag.kind === "trim" && <EdgeFrame drag={drag} />}
+    <div className="vtl-feedback" role="status" style={{ left, bottom }}>
+      {drag.kind === "trim" && rect.top >= 180 && <EdgeFrame drag={drag} />}
+      {drag.kind === "music" && <div>{drag.clip.label}</div>}
       <div>
         {drag.kind === "trim" ? (
           <>
@@ -307,6 +314,8 @@ export function TimelineFeedback({
           </>
         ) : drag.kind === "move" ? (
           <strong>移动 {drag.moving.size} 镜</strong>
+        ) : drag.kind === "music" ? (
+          <strong>起点 {formatTimecode(drag.time)}</strong>
         ) : (
           <strong>{formatTimecode(drag.time)}</strong>
         )}

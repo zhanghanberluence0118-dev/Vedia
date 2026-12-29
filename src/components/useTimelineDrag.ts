@@ -9,19 +9,21 @@ import { frameUs, nearestFrame } from "../lib/time";
 import { dropPosition, rulerPoint, shotAt, trimEdge, type TrimEdge } from "../lib/timeline";
 import { episodeLength, markFrame, type Marks } from "../lib/transport";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
-import type { AssembledShot } from "../types/vedia";
+import type { AssembledShot, BgmClip } from "../types/vedia";
 import { LEAD, type TimelineView } from "./useTimelineView";
 
 type Request =
   | { kind: "scrub" }
   | { kind: "range"; edge: "in" | "out" | "both" }
   | { kind: "move"; shot: AssembledShot }
+  | { kind: "music"; clip: BgmClip }
   | { kind: "trim"; shot: AssembledShot; edge: TrimEdge };
 
 type EdgeChange = NonNullable<ReturnType<typeof trimEdge>>;
 export type TimelineDrag =
   | { kind: "scrub"; time: number; snap: string }
   | { kind: "range"; time: number; snap: string; marks: Marks }
+  | { kind: "music"; clip: BgmClip; time: number; snap: string }
   | { kind: "move"; moving: Set<string>; drop: ReturnType<typeof dropPosition>; time: number }
   | {
       kind: "trim";
@@ -75,11 +77,8 @@ export function useTimelineDrag(view: TimelineView, shots: AssembledShot[]) {
     if (!el || busy || cancel.current || !total || !e.isPrimary || e.button !== 0) return;
     const viewport = el;
     // Keep native horizontal touch scrolling and modified selection clicks.
-    if (
-      request.kind === "move" &&
-      (e.pointerType === "touch" || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)
-    )
-      return;
+    const tap = request.kind === "move" || request.kind === "music";
+    if (tap && (e.pointerType === "touch" || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)) return;
     const initial = useWorkbenchStore.getState();
     const moving = new Set(
       request.kind !== "move"
@@ -124,6 +123,21 @@ export function useTimelineDrag(view: TimelineView, shots: AssembledShot[]) {
           moving,
           time: raw,
           drop: inside ? dropPosition(shots, raw, moving) : null,
+        };
+      }
+      if (request.kind === "music") {
+        const at = request.clip.timeline_start_us + ((pos - startX) * 1e6) / zoom;
+        const point = rulerPoint(shots, at, total, frame, zoom, snap, [initial.playheadUs, ...marks]);
+        const time = Math.min(beforeEnd(total, frame), point.time);
+        return {
+          ...request,
+          time,
+          snap:
+            time !== point.time
+              ? ""
+              : point.snap === "标记" && time === initial.playheadUs
+                ? "播放头"
+                : point.snap,
         };
       }
       if (request.kind === "trim") {
@@ -219,7 +233,7 @@ export function useTimelineDrag(view: TimelineView, shots: AssembledShot[]) {
       x = event.clientX;
       y = event.clientY;
       alt = event.altKey;
-      moved ||= Math.hypot(x - x0, y - y0) >= (request.kind === "move" ? 5 : 2);
+      moved ||= tap ? Math.abs(x - x0) >= 5 : Math.hypot(x - x0, y - y0) >= 2;
       if (moved && !active) activate();
       if (active) event.preventDefault();
       queue();
@@ -262,6 +276,9 @@ export function useTimelineDrag(view: TimelineView, shots: AssembledShot[]) {
         if (drop) state.moveShots([...moving], drop.target.shot_id, drop.side);
       } else if (final.kind === "trim") {
         commitTrim(final.shot, final.edge, final.change, frame);
+      } else if (final.kind === "music") {
+        if (final.time !== final.clip.timeline_start_us)
+          state.updateBgm(final.clip.id, { timeline_start_us: final.time });
       } else {
         if (final.kind === "range") {
           if (final.marks.startUs != null) {
@@ -299,7 +316,7 @@ export function useTimelineDrag(view: TimelineView, shots: AssembledShot[]) {
     window.addEventListener("blur", abort, { signal: controller.signal });
     viewport.addEventListener("lostpointercapture", end, options);
     viewport.addEventListener("scroll", queue, options);
-    if (request.kind !== "move") {
+    if (!tap) {
       e.preventDefault();
       activate();
       preview(viewport.getBoundingClientRect());
