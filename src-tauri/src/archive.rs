@@ -1,5 +1,7 @@
 //! Consolidate media into a fresh directory. The project is data supplied by
 //! the user, not an authorization to read arbitrary source or cache paths.
+pub mod browser;
+
 use crate::error::VediaError;
 use crate::model::{Asset, AssetKind, Project};
 use crate::relink::{hidden, is_media, link};
@@ -97,7 +99,7 @@ fn file_name(asset: &Asset) -> String {
     portable_name(file)
 }
 
-fn destination(parent: &Path, project_name: &str) -> Result<PathBuf, VediaError> {
+fn destination(parent: &Path, project_name: &str, suffix: &str) -> Result<PathBuf, VediaError> {
     let stem = format!("Vedia - {}", portable_name(project_name));
     for n in 1..=10000 {
         let name = if n == 1 {
@@ -105,7 +107,7 @@ fn destination(parent: &Path, project_name: &str) -> Result<PathBuf, VediaError>
         } else {
             format!("{stem} ({n})")
         };
-        let path = parent.join(name);
+        let path = parent.join(format!("{name}{suffix}"));
         match fs::symlink_metadata(&path) {
             Ok(_) => continue,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(path),
@@ -184,7 +186,10 @@ fn references(project: &Project) -> HashSet<&str> {
 }
 
 fn actual_dir(path: &Path) -> Result<PathBuf, VediaError> {
-    let meta = fs::symlink_metadata(path).map_err(|e| VediaError::io("读取已选目录", e))?;
+    // On Unix, symlink_metadata("alias/") follows the final link. Check
+    // the selected directory itself even if a picker appended "/" or "/.".
+    let path: PathBuf = path.components().collect();
+    let meta = fs::symlink_metadata(&path).map_err(|e| VediaError::io("读取已选目录", e))?;
     if !path.is_absolute() || !meta.is_dir() || link(&meta) {
         return Err(invalid("请选择实际目录，不能使用符号链接。"));
     }
@@ -269,7 +274,7 @@ fn source_roots(folders: &[PathBuf]) -> Result<Vec<SourceRoot>, VediaError> {
 
 fn prepare(project: &Project, roots: &[SourceRoot], parent: &Path) -> Result<Prepared, VediaError> {
     actual_dir(parent)?;
-    let folder = destination(parent, &project.name)?;
+    let folder = destination(parent, &project.name, "")?;
     let referenced = references(project);
     let mut portable = project.clone();
     portable
@@ -538,30 +543,42 @@ pub async fn write_archive(
     progress: tauri::ipc::Channel<Progress>,
     jobs: tauri::State<'_, ArchiveJobs>,
 ) -> Result<PathBuf, VediaError> {
-    let flag = Arc::new(AtomicBool::new(false));
-    {
-        let mut active = jobs.0.lock().map_err(|_| invalid("无法读取整理任务。"))?;
-        if active.is_some() {
-            return Err(invalid("已有整理任务正在运行。"));
-        }
-        *active = Some((job_id, flag.clone()));
-    }
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    jobs.run(job_id, move |flag| {
         write(
             &project,
             &folders,
             &parent,
             &reviewed,
             allow_offline,
-            &flag,
+            flag,
             |event| {
                 let _ = progress.send(event);
             },
         )
     })
-    .await;
-    if let Ok(mut active) = jobs.0.lock() {
-        *active = None;
+    .await
+}
+
+// Share one cancellable job slot across folder and browser transfers.
+#[cfg(feature = "desktop")]
+impl ArchiveJobs {
+    async fn run<T: Send + 'static>(
+        &self,
+        job_id: String,
+        task: impl FnOnce(&AtomicBool) -> Result<T, VediaError> + Send + 'static,
+    ) -> Result<T, VediaError> {
+        let flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut active = self.0.lock().map_err(|_| invalid("无法读取整理任务。"))?;
+            if active.is_some() {
+                return Err(invalid("已有整理任务正在运行。"));
+            }
+            *active = Some((job_id, flag.clone()));
+        }
+        let result = tauri::async_runtime::spawn_blocking(move || task(&flag)).await;
+        if let Ok(mut active) = self.0.lock() {
+            *active = None;
+        }
+        result.map_err(|e| invalid(e.to_string()))?
     }
-    result.map_err(|e| invalid(e.to_string()))?
 }

@@ -19,7 +19,11 @@ fn invalid(place: &str, reason: &str) -> VediaError {
 }
 
 fn id(value: &str) -> bool {
-    !value.trim().is_empty() && !value.chars().any(char::is_control)
+    // JavaScript trim() also treats a byte-order mark as whitespace.
+    !value
+        .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+        .is_empty()
+        && !value.chars().any(char::is_control)
 }
 
 fn unique<'a>(seen: &mut HashSet<&'a str>, value: &'a str, place: &str) -> Result<(), VediaError> {
@@ -57,7 +61,7 @@ pub(super) fn unsupported(version: u32) -> VediaError {
     )
 }
 
-pub(super) fn project(p: &Project) -> Result<(), VediaError> {
+pub(crate) fn project(p: &Project) -> Result<(), VediaError> {
     if p.schema_version != SCHEMA_VERSION {
         return Err(unsupported(p.schema_version));
     }

@@ -26,7 +26,7 @@ fn unreadable(error: io::Error) -> VediaError {
 fn wrong_type() -> VediaError {
     VediaError::new(
         "invalid_project",
-        "请选择 Vedia 工程文件。便携工程需先解压，再打开其中的 project.vedia.json。",
+        "请选择 Vedia 工程文件或原始的 .vedia.zip 便携工程包。",
     )
 }
 
@@ -42,7 +42,7 @@ pub(super) fn bytes(path: &Path) -> Result<Vec<u8>, VediaError> {
     if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
         return Err(VediaError::new(
             "packed_project",
-            "请先解压便携工程包，再打开其中的 project.vedia.json，并保留旁边的 media 文件夹。",
+            "请从「打开工程」选择原始 .vedia.zip 文件，或打开已解压目录中的 project.vedia.json。",
         ));
     }
     if head.is_empty() {
@@ -70,7 +70,7 @@ pub(super) fn bytes(path: &Path) -> Result<Vec<u8>, VediaError> {
     Ok(data)
 }
 
-pub(super) fn decode(data: &[u8]) -> Result<Project, VediaError> {
+pub(crate) fn decode(data: &[u8]) -> Result<Project, VediaError> {
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     let project: Project = serde_json::from_slice(data).map_err(|error| {
         if error.is_data() {
@@ -133,6 +133,13 @@ fn remember(versions: &mut Versions, path: &Path, data: &[u8]) {
         versions.pop_front();
     }
     versions.push_back((key, write::version(data)));
+}
+
+// A validated portable manifest has just been published at a new path.
+// Track the exact extracted bytes without reopening an externally mutable path.
+pub(crate) fn remember_import(path: &Path, data: &[u8]) {
+    let mut versions = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+    remember(&mut versions, path, data);
 }
 
 pub fn load_project_file(path: &Path) -> Result<Project, VediaError> {
