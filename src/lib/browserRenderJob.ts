@@ -199,10 +199,13 @@ export class RenderJob {
       );
       if (coverage === "missing")
         throw new Error(label + "尚未复制完整，所选位置缺少画面或声音。请重新复制原件，或缩短选段。");
-      if (coverage === "covered" && need.sound != null)
+      if (coverage !== "intact" && need.sound != null)
         this.partial.set(path, Math.round(need.sound * sampleRate));
       // Keep the native File or original Blob for random access where possible.
-      this.files.set(path, media.type === file.type ? file : media);
+      this.files.set(
+        path,
+        coverage instanceof Blob ? coverage : media.type === file.type ? file : media,
+      );
       await this.step((5 * this.files.size) / required.size);
     }
   }

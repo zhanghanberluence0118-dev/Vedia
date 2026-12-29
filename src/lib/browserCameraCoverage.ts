@@ -1,3 +1,4 @@
+import { webmCoverage } from "./browserWebmCoverage";
 import { children, duration, trackSpan } from "./browserRenderTiming";
 
 type View = DataView<ArrayBuffer>;
@@ -162,6 +163,7 @@ function covers(movie: View, limit: number, need: RequiredMedia) {
 }
 
 export async function cameraCoverage(file: Blob, need: RequiredMedia) {
+  if (file.type === "video/webm" || file.type === "video/x-matroska") return webmCoverage(file, need);
   if (!["video/mp4", "video/quicktime", "audio/mp4"].includes(file.type)) return "intact";
   const movie = await shortMovie(file);
   if (movie === undefined) return "intact";

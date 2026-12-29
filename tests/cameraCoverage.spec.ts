@@ -98,3 +98,80 @@ test("只把有明确长度且超出文件末尾的 mdat 判为缺失，普通�
   }
   expect(reads).toEqual([16, 16, 16, 16]);
 });
+
+test("WebM 索引随片尾丢失时只按完整块定位可读片头，未知长度的流保持原样", async ({}, info) => {
+  for (const codec of ["libopus", "libvorbis"]) {
+    const path = info.outputPath(codec + ".webm");
+    execFileSync("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=s=160x90:r=25:d=2",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=r=48000:d=2",
+      "-threads",
+      "1",
+      "-g",
+      "8",
+      "-c:v",
+      "libvpx",
+      "-c:a",
+      codec,
+      "-y",
+      path,
+    ]);
+    const bytes = readFileSync(path);
+    const table = packets(path);
+    const target = table.find((p) => p.codec_type === "video" && Number(p.pts_time) >= 1.25)!;
+    const full = new Blob([bytes], { type: "video/webm" });
+    const partial = full.slice(0, Number(target.pos) + 7, full.type);
+    const expected = Buffer.from(await partial.arrayBuffer());
+    expect(await cameraCoverage(full, { picture: 1.7, sound: 1.72 })).toBe("intact");
+    expect(await cameraCoverage(partial, { picture: 1.72 })).toBe("missing");
+    expect(await cameraCoverage(partial, { sound: 1.7 })).toBe("missing");
+    const result = await cameraCoverage(partial, { picture: 0.799999, sound: 0.8 });
+    if (!(result instanceof Blob)) throw Error("可读片头未保留");
+    expect(Buffer.from(await partial.arrayBuffer()).equals(expected)).toBe(true);
+    const render = (media: Buffer) =>
+      execFileSync(
+        "ffmpeg",
+        [
+          "-v",
+          "error",
+          "-threads",
+          "1",
+          "-i",
+          "pipe:0",
+          "-t",
+          "0.8",
+          "-map",
+          "0:v:0",
+          "-map",
+          "0:a:0",
+          "-threads",
+          "1",
+          "-f",
+          "framemd5",
+          "pipe:1",
+        ],
+        { input: media },
+      )
+        .toString()
+        .split("\n")
+        .filter((row) => row && !row.startsWith("#"));
+    const reference = render(bytes);
+    expect(reference.length).toBeGreaterThan(40);
+    expect(render(Buffer.from(await result.arrayBuffer()))).toEqual(reference);
+    // All size bits set is an open-ended Segment. It carries no promise
+    // that a later packet exists.
+    const at = expected.indexOf(Buffer.from([0x18, 0x53, 0x80, 0x67])) + 4;
+    expect(expected[at]).toBe(1);
+    expected.fill(255, at + 1, at + 8);
+    const live = new Blob([expected], { type: "video/webm" });
+    expect(await cameraCoverage(live, { picture: 1.72 })).toBe("intact");
+  }
+});

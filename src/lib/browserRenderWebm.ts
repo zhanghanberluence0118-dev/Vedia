@@ -198,17 +198,7 @@ export async function webm(
   // Keep the seek index ahead of the media. Streaming readers can then
   // seek immediately, without scanning for keyframes at the end of a Blob.
   // Fixed-width offsets let us measure Cues before writing its final values.
-  const cues = (base: number) =>
-    element(
-      CUES,
-      ...keys.map(({ at, offset }) =>
-        element(
-          0xbb,
-          number(0xb3, at),
-          element(0xb7, number(0xf7, 1), element(0xf1, uint(base + offset, 4))),
-        ),
-      ),
-    );
+  const cues = (base: number) => webmIndex(keys, base);
   const index = cues(cuesStart + cues(0).length);
   return new Blob(
     [
@@ -221,5 +211,18 @@ export async function webm(
       ...clusters,
     ],
     { type: "video/webm" },
+  );
+}
+
+export function webmIndex(keys: { at: number; offset: number }[], base = 0, track = 1) {
+  return element(
+    CUES,
+    ...keys.map(({ at, offset }) =>
+      element(
+        0xbb,
+        number(0xb3, at),
+        element(0xb7, number(0xf7, track), element(0xf1, uint(base + offset, 4))),
+      ),
+    ),
   );
 }

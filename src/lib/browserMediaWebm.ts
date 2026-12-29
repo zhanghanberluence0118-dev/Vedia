@@ -25,8 +25,9 @@ function* elements(view: DataView, range: Range) {
     const start = i + sizeBytes;
     if (sizeBytes > 8 || start > range.end) return;
     const size = uint(view, i, start, 255 >> sizeBytes);
-    const end = size === 2 ** (7 * sizeBytes) - 1 ? range.end : Math.min(range.end, start + size);
-    if (end > start) yield { id, offset, start, end };
+    const declared = size === 2 ** (7 * sizeBytes) - 1 ? undefined : start + size;
+    const end = Math.min(range.end, declared ?? range.end);
+    if (end > start) yield { id, offset, start, end, declared };
     i = end;
   }
 }
