@@ -23,10 +23,23 @@ export function Timecode({ shots }: { shots: AssembledShot[] }) {
     if (state.busyLabel || !dialog.current || document.querySelector("dialog[open], [role=dialog]"))
       return;
     state.setIsPlaying(false);
-    setQuery(formatTimecode(state.playheadUs));
+    const current = formatTimecode(state.playheadUs);
+    setQuery(current);
     dialog.current.showModal();
     input.current?.focus();
-    requestAnimationFrame(() => input.current?.select());
+    requestAnimationFrame(() => {
+      const field = input.current;
+      if (dialog.current?.open && field && document.activeElement === field && field.value === current)
+        field.select();
+    });
+  }
+  function close() {
+    const modal = dialog.current;
+    if (!modal?.open) return;
+    modal.close();
+    // WebKit may still route the next shortcut to the now-hidden input.
+    const focus = document.activeElement;
+    if (focus instanceof HTMLElement && modal.contains(focus)) focus.blur();
   }
   useWorkbenchCommand("timecode", open);
   useEffect(() => {
@@ -58,6 +71,10 @@ export function Timecode({ shots }: { shots: AssembledShot[] }) {
       </button>
       <dialog
         ref={dialog}
+        onCancel={(e) => {
+          e.preventDefault();
+          close();
+        }}
         aria-label="跳转时间码"
         className="w-[430px] rounded-xl text-slate-200 border border-surface-700 bg-surface-900 backdrop:bg-black/65"
       >
@@ -69,7 +86,7 @@ export function Timecode({ shots }: { shots: AssembledShot[] }) {
             const s = useWorkbenchStore.getState();
             s.selectShot(shot.shot_id, false);
             s.setPlayheadUs(next);
-            dialog.current?.close();
+            close();
           }}
         >
           <h2 className="font-semibold text-base">跳转时间码</h2>
@@ -95,7 +112,7 @@ export function Timecode({ shots }: { shots: AssembledShot[] }) {
             </p>
           )}
           <div className="flex justify-end gap-4">
-            <button type="button" onClick={() => dialog.current?.close()}>
+            <button type="button" onClick={close}>
               取消
             </button>
             <button
