@@ -1,5 +1,8 @@
 mod batches;
+mod encoder;
 mod graph;
+
+pub(crate) use encoder::{with_encoder, H264Encoder};
 
 use crate::error::VediaError;
 use crate::model::{Asset, AssetKind, Project};
@@ -156,34 +159,15 @@ pub fn resolve_binary(name: &str) -> Option<PathBuf> {
 pub fn detect_toolchain() -> ToolchainStatus {
     let ffmpeg = resolve_binary("ffmpeg");
     let ffprobe = resolve_binary("ffprobe");
-    let (encoder, hw) = ffmpeg
+    let encoder = ffmpeg
         .as_deref()
-        .map(pick_best_h264_encoder)
-        .unwrap_or_else(|| ("libx264".to_string(), false));
+        .and_then(|ffmpeg| encoder::available(ffmpeg).into_iter().next());
     ToolchainStatus {
         ffmpeg_path: ffmpeg.map(|p| p.to_string_lossy().into_owned()),
         ffprobe_path: ffprobe.map(|p| p.to_string_lossy().into_owned()),
-        video_encoder: encoder,
-        hardware_accelerated: hw,
+        video_encoder: encoder.map_or("不可用", H264Encoder::name).to_owned(),
+        hardware_accelerated: encoder == Some(H264Encoder::VideoToolbox),
     }
-}
-
-pub(crate) fn pick_best_h264_encoder(ffmpeg: &Path) -> (String, bool) {
-    let out = Command::new(ffmpeg)
-        .args(["-hide_banner", "-encoders"])
-        .stdin(Stdio::null())
-        .output();
-    if let Ok(out) = out {
-        let text = String::from_utf8_lossy(&out.stdout);
-        #[cfg(target_os = "macos")]
-        if text.contains("h264_videotoolbox") {
-            return ("h264_videotoolbox".to_string(), true);
-        }
-        if text.contains("libx264") {
-            return ("libx264".to_string(), false);
-        }
-    }
-    ("libx264".to_string(), false)
 }
 
 pub fn infer_kind(path: &Path) -> AssetKind {
@@ -416,22 +400,23 @@ pub fn render_mp4_range(
         fs::create_dir_all(parent).map_err(|e| VediaError::io("创建导出目录", e))?;
     }
     let stage = output_path.with_file_name(format!(".vedia-{}.mp4", new_id()));
-    let (encoder, _) = pick_best_h264_encoder(&ffmpeg);
     let reported = AtomicU8::new(0);
     let report = |pct| {
         if reported.fetch_max(pct, Ordering::Relaxed) < pct {
             progress(pct);
         }
     };
-    let render = batches::Renderer {
-        plan: &plan,
-        ffmpeg: &ffmpeg,
-        stage: &stage,
-        encoder: &encoder,
-        cancel,
-        progress: &report,
-    };
-    let result = render.run().and_then(|()| {
+    let encoder = with_encoder(&ffmpeg, &stage, |encoder| {
+        let render = batches::Renderer {
+            plan: &plan,
+            ffmpeg: &ffmpeg,
+            stage: &stage,
+            encoder,
+            cancel,
+            progress: &report,
+        };
+        render.check()?;
+        render.run()?;
         render.check()?;
         let encoded = inspect_mp4(&stage)?;
         // Allow one AAC packet plus rounding to the MP4 movie timescale.
@@ -453,11 +438,7 @@ pub fn render_mp4_range(
             .and_then(|file| file.sync_all())
             .map_err(batches::scratch_error)?;
         render.check()
-    });
-    if let Err(error) = result {
-        let _ = fs::remove_file(&stage);
-        return Err(error);
-    }
+    })?;
     if let Err(err) = fs::rename(&stage, output_path) {
         let _ = fs::remove_file(&stage);
         return Err(VediaError::io("保存导出视频", err));
@@ -468,7 +449,7 @@ pub fn render_mp4_range(
     Ok(Mp4ExportResult {
         output_path: output_path.to_string_lossy().into_owned(),
         srt_path,
-        encoder_used: encoder,
+        encoder_used: encoder.name().to_owned(),
         duration_us: plan.duration(),
     })
 }
@@ -597,10 +578,24 @@ fn run_process(
         }
     });
     let message = String::from_utf8_lossy(&errors);
+    // In the two-process path a dead receiver can surface first as a
+    // producer's broken pipe. Preserve cancellation and prefer the actual
+    // disk or encoder diagnostic from the receiver when available.
+    if result.as_ref().is_err_and(|e| e.code != "export_failed") {
+        return result.map(|_| ());
+    }
     if message.contains("No space left on device") || message.contains("Disk quota exceeded") {
         return Err(no_space());
     }
-    if !result?.success() {
+    if !result.as_ref().is_ok_and(|status| status.success()) {
+        if encoder::encoder_error(&message) {
+            return Err(encoder::unavailable());
+        }
+        if let Err(error) = result {
+            if !error.message.contains("Broken pipe") || message.trim().is_empty() {
+                return Err(error);
+            }
+        }
         return Err(VediaError::new(
             "export_failed",
             format!("FFmpeg 导出失败：{}", message.trim()),

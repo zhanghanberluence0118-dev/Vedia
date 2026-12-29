@@ -2,7 +2,7 @@
 //! to refer to the original; no cache paths are written into a project.
 use crate::{
     error::VediaError,
-    media::{infer_kind, inspect_mp4, pick_best_h264_encoder, resolve_binary, run_encoder},
+    media::{infer_kind, inspect_mp4, resolve_binary, run_encoder, with_encoder, H264Encoder},
     model::AssetKind,
     relink::{is_media, link},
     timeutil::new_id,
@@ -202,7 +202,27 @@ impl Drop for Staged {
 fn encode(source: &Path, stage: &Path, cancel: &AtomicBool) -> Result<(), VediaError> {
     let ffmpeg = resolve_binary("ffmpeg")
         .ok_or_else(|| VediaError::new("ffmpeg_missing", "找不到预览工具，请检查桌面版安装。"))?;
-    let (encoder, _) = pick_best_h264_encoder(&ffmpeg);
+    with_encoder(&ffmpeg, stage, |encoder| {
+        check_cancel(cancel)?;
+        encode_once(&ffmpeg, encoder, source, stage, cancel)
+    })
+    .map(|_| ())
+    .map_err(|error| {
+        if error.code == "cancelled" || error.code.starts_with("preview_") {
+            error
+        } else {
+            failed()
+        }
+    })
+}
+
+fn encode_once(
+    ffmpeg: &Path,
+    encoder: H264Encoder,
+    source: &Path,
+    stage: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), VediaError> {
     let scale = format!(
         "scale='min({LONG_EDGE},iw)':'min({LONG_EDGE},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=sar:max=1000,format=yuv420p"
     );
@@ -239,14 +259,15 @@ fn encode(source: &Path, stage: &Path, cancel: &AtomicBool) -> Result<(), VediaE
         "-enc_time_base:v",
         "-1",
         "-c:v",
-        &encoder,
+        encoder.name(),
         "-g:v",
         "12",
         "-bf:v",
         "0",
     ];
-    if encoder == "h264_videotoolbox" {
-        args.extend(["-allow_sw", "1", "-b:v", "1600k"]);
+    if encoder != H264Encoder::X264 {
+        args.extend_from_slice(encoder.acceleration());
+        args.extend(["-b:v", "1600k"]);
     } else {
         args.extend(["-threads:v", "2", "-preset", "veryfast", "-crf", "24"]);
     }
@@ -285,13 +306,7 @@ fn encode(source: &Path, stage: &Path, cancel: &AtomicBool) -> Result<(), VediaE
         }
         Ok(())
     };
-    run_encoder(&ffmpeg, &args, None, 0, check, &|_| {}).map_err(|error| {
-        if error.code == "cancelled" || error.code.starts_with("preview_") {
-            error
-        } else {
-            failed()
-        }
-    })
+    run_encoder(ffmpeg, &args, None, 0, check, &|_| {})
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<(), VediaError> {

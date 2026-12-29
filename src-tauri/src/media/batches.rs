@@ -4,7 +4,7 @@
 use super::{
     cancelled,
     graph::{Graph, Plan, INPUT_LIMIT},
-    incomplete_video, inspect_mp4, no_space, run_encoder, run_process, FramePipe,
+    incomplete_video, inspect_mp4, no_space, run_encoder, run_process, FramePipe, H264Encoder,
 };
 use crate::{archive::available_bytes, error::VediaError, timeutil::new_id};
 use std::{
@@ -19,7 +19,7 @@ pub(super) struct Renderer<'a> {
     pub plan: &'a Plan<'a>,
     pub ffmpeg: &'a Path,
     pub stage: &'a Path,
-    pub encoder: &'a str,
+    pub encoder: H264Encoder,
     pub cancel: &'a AtomicBool,
     pub progress: &'a (dyn Fn(u8) + Sync),
 }
@@ -120,14 +120,15 @@ impl Renderer<'_> {
                 "-fps_mode:v",
                 "cfr",
                 "-c:v",
-                self.encoder,
+                self.encoder.name(),
                 "-pix_fmt",
                 "yuv420p",
             ],
         );
-        if self.encoder == "h264_videotoolbox" {
+        if self.encoder != H264Encoder::X264 {
             // Avoid reordered timestamps clipping the last frame on macOS.
-            add(args, &["-bf:v", "0", "-allow_sw", "1", "-b:v", "8M"]);
+            add(args, self.encoder.acceleration());
+            add(args, &["-bf:v", "0", "-b:v", "8M"]);
         } else {
             add(args, &["-preset", "veryfast", "-crf", "20"]);
         }
