@@ -9,6 +9,7 @@ pub mod filmstrip;
 pub mod import_folders;
 pub mod media;
 pub mod model;
+pub mod preview;
 pub mod project_io;
 pub mod relink;
 pub mod timeutil;
@@ -19,6 +20,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(commands::ExportJob::default())
         .manage(archive::ArchiveJobs::default())
+        .manage(preview::PreviewJobs::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
@@ -32,6 +34,10 @@ pub fn run() {
             commands::export_document_cmd,
             commands::probe_local_files,
             filmstrip::preview_sheet,
+            preview::prepare_preview_proxy_cmd,
+            preview::cancel_preview_proxy_cmd,
+            preview::preview_cache_status_cmd,
+            preview::clear_preview_cache_cmd,
             commands::missing_assets,
             relink::find_relink_files,
             import_folders::list_shot_folders,

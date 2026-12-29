@@ -4,10 +4,12 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::AtomicBool,
+    time::{Duration, SystemTime},
 };
 use vedia_lib::{
     media::{export_mp4, probe_asset, render_mp4_range, resolve_binary, RenderRange},
     model::{Project, Shot, Take, TakeRating},
+    preview::{cache_status, PreviewJobs},
     timeutil::new_id,
 };
 
@@ -31,6 +33,20 @@ fn ffmpeg() -> Command {
     let mut cmd = Command::new(resolve_binary("ffmpeg").expect("requires FFmpeg on PATH"));
     cmd.args(["-nostdin", "-v", "error", "-y", "-filter_threads", "1"]);
     cmd
+}
+
+fn probe(path: &Path) -> serde_json::Value {
+    let result = Command::new(resolve_binary("ffprobe").unwrap())
+        .args([
+            "-v", "error", "-show_entries",
+            "stream=codec_name,pix_fmt,width,height,has_b_frames,channels:frame=media_type,best_effort_timestamp_time",
+            "-of", "json",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    serde_json::from_slice(&result.stdout).unwrap()
 }
 
 fn ramp(path: &Path, seconds: u8) {
@@ -123,7 +139,7 @@ fn marked_frames_match_the_full_render_across_a_fractional_cut() {
     assert_eq!(all.len(), 39);
     assert!(all[18] + 20 < all[19]);
     for (start, end) in [(16, 23), (19, 20)] {
-        let at = |frame: usize| ((frame * 1_001_000_000 + 15_000) / 30_000) as i64;
+        let at = |frame: usize| (frame as i64 * 1_001_000_000 + 15_000) / 30_000;
         let file = temp.0.join(format!("选段 {start}.mp4"));
         render_mp4_range(
             &project,
@@ -158,4 +174,249 @@ fn shortened_source_never_replaces_a_good_delivery_with_an_incomplete_movie() {
     assert_eq!(error.code, "incomplete_video", "{error}");
     assert_eq!(fs::read(&file).unwrap(), b"approved");
     assert_eq!(fs::read_dir(&temp.0).unwrap().count(), before);
+}
+
+#[test]
+fn portrait_proxy_keeps_audio_and_is_reused_by_concurrent_requests() {
+    let temp = Temp::new();
+    let path = temp.0.join("竖版 第一镜.mkv");
+    let dir = temp.0.join("轻量预览");
+    assert!(ffmpeg()
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=1080x1920:d=0.56:r=25",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=500:d=0.56:r=48000",
+            "-c:v",
+            "mpeg4",
+            "-threads:v",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success());
+    let original = fs::read(&path).unwrap();
+    let jobs = PreviewJobs::default();
+    let first = jobs.begin(new_id()).unwrap();
+    let second = jobs.begin(new_id()).unwrap();
+    let (a, b) = std::thread::scope(|scope| {
+        let left = scope.spawn(|| first.prepare(&path, &dir, false).unwrap());
+        let right = second.prepare(&path, &dir, false).unwrap();
+        (left.join().unwrap(), right)
+    });
+    assert_ne!(a.reused, b.reused);
+    assert_eq!(a.preview_path, b.preview_path);
+    assert_eq!(a.source_path, path);
+    assert_ne!(a.preview_path, path);
+    let cache = cache_status(&dir).unwrap();
+    assert_eq!(cache.files, 1);
+    assert_eq!(cache.bytes, a.bytes);
+    let info = probe(&a.preview_path);
+    let video = &info["streams"][0];
+    assert_eq!(video["codec_name"], "h264");
+    assert_eq!(video["pix_fmt"], "yuv420p");
+    assert_eq!(video["width"], 540);
+    assert_eq!(video["height"], 960);
+    assert_eq!(video["has_b_frames"], 0);
+    assert_eq!(info["streams"][1]["codec_name"], "aac");
+    assert_eq!(info["streams"][1]["channels"], 2);
+    assert_eq!(decode_luma(&a.preview_path).len(), 14);
+    let audio = ffmpeg()
+        .arg("-i")
+        .arg(&a.preview_path)
+        .args(["-vn", "-ar", "8000", "-ac", "1", "-f", "s16le", "-"])
+        .output()
+        .unwrap();
+    assert!(audio.status.success());
+    let (samples, _) = audio.stdout.as_chunks::<2>();
+    assert!(samples
+        .iter()
+        .any(|&s| i16::from_le_bytes(s).unsigned_abs() > 1000));
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[test]
+fn silent_odd_sized_variable_rate_source_keeps_its_presentation_clock() {
+    let temp = Temp::new();
+    let path = temp.0.join("变帧率.MKV");
+    let dir = temp.0.join("cache");
+    assert!(ffmpeg()
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=s=641x359:r=25:d=0.6,select='not(eq(n,2)+between(n,6,8))',format=yuv444p",
+            "-fps_mode",
+            "passthrough",
+            "-c:v",
+            "ffv1",
+            "-threads:v",
+            "1",
+        ])
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success());
+    let result = PreviewJobs::default()
+        .begin(new_id())
+        .unwrap()
+        .prepare(&path, &dir, false)
+        .unwrap();
+    let info = probe(&result.preview_path);
+    assert_eq!(info["streams"].as_array().unwrap().len(), 1);
+    assert_eq!(info["streams"][0]["width"], 640);
+    assert_eq!(info["streams"][0]["height"], 358);
+    let times = |probe: &serde_json::Value| {
+        probe["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                f["best_effort_timestamp_time"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = times(&probe(&path));
+    let actual = times(&info);
+    assert_eq!(expected.len(), 11);
+    assert_eq!(actual.len(), expected.len());
+    for (a, b) in actual.iter().zip(&expected) {
+        assert!((a - b).abs() < 0.001, "{actual:?} vs {expected:?}");
+    }
+}
+
+#[test]
+fn corrupt_hits_refresh_and_source_changes_cannot_reuse_stale_movies() {
+    let temp = Temp::new();
+    let path = temp.0.join("同名源片.mkv");
+    ramp(&path, 1);
+    let dir = temp.0.join("cache");
+    let jobs = PreviewJobs::default();
+    let prepare = |refresh| {
+        jobs.begin(new_id())
+            .unwrap()
+            .prepare(&path, &dir, refresh)
+            .unwrap()
+    };
+    let touch = |milliseconds| {
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_millis(milliseconds);
+        fs::File::open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    };
+    touch(1_700_000_000_100);
+    let first = prepare(false);
+    fs::write(&first.preview_path, b"truncated").unwrap();
+    let replaced = prepare(false);
+    assert!(!replaced.reused);
+    assert!(!first.preview_path.exists());
+    assert!(replaced.preview_path.is_file());
+    let refreshed = prepare(true);
+    assert!(!refreshed.reused);
+    assert_ne!(refreshed.preview_path, replaced.preview_path);
+    assert_eq!(cache_status(&dir).unwrap().files, 1);
+    // Same location, same size and same second. Modification time alone at
+    // second resolution would falsely return the old proxy.
+    touch(1_700_000_000_600);
+    let changed = prepare(false);
+    assert!(!changed.reused);
+    assert_ne!(changed.preview_path, refreshed.preview_path);
+    assert_eq!(cache_status(&dir).unwrap().files, 2);
+    let other = dir.join("请保留.mp4");
+    fs::write(&other, b"foreign").unwrap();
+    #[cfg(unix)]
+    let link = {
+        let name = dir.join(format!("vedia-v1-0123456789abcdef-7-{}.mp4", new_id()));
+        std::os::unix::fs::symlink(&other, &name).unwrap();
+        name
+    };
+    assert_eq!(jobs.clear(&dir).unwrap().files, 0);
+    assert!(!changed.preview_path.exists());
+    assert!(path.is_file());
+    assert_eq!(fs::read(other).unwrap(), b"foreign");
+    #[cfg(unix)]
+    assert!(link.is_symlink());
+}
+
+#[test]
+fn rejecting_non_video_and_playlist_inputs_leaves_no_partial_files() {
+    let temp = Temp::new();
+    let dir = temp.0.join("cache");
+    let jobs = PreviewJobs::default();
+    let run = |source: &Path| {
+        jobs.begin(new_id())
+            .unwrap()
+            .prepare(source, &dir, false)
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(run(Path::new("relative.mp4")), "preview_unsupported");
+    assert_eq!(
+        run(Path::new("https://example.invalid/video.mov")),
+        "preview_unsupported"
+    );
+    assert_eq!(run(&temp.0.join("picture.png")), "preview_unsupported");
+    assert_eq!(run(&temp.0.join("offline.mov")), "file_not_found");
+    assert!(!dir.exists());
+    let list = temp.0.join("列表.mp4");
+    fs::write(&list, "ffconcat version 1.0\nfile 'unrelated.mov'\n").unwrap();
+    assert_eq!(run(&list), "preview_failed");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    #[cfg(unix)]
+    {
+        let alias = temp.0.join("alias");
+        std::os::unix::fs::symlink(&dir, &alias).unwrap();
+        assert_eq!(jobs.clear(&alias).unwrap_err().code, "preview_cache");
+    }
+}
+
+#[test]
+fn cancellation_and_cache_clear_invalidate_running_and_pending_tasks() {
+    let temp = Temp::new();
+    let path = temp.0.join("正在生成.mkv");
+    let dir = temp.0.join("cache");
+    ramp(&path, 2);
+    let jobs = PreviewJobs::default();
+    let active = jobs.begin("current".into()).unwrap();
+    let pending = jobs.begin("following".into()).unwrap();
+    assert!(jobs.begin("current".into()).is_err());
+    jobs.cancel("current").unwrap();
+    assert_eq!(
+        active.prepare(&path, &dir, false).unwrap_err().code,
+        "cancelled"
+    );
+    assert!(!dir.exists());
+    assert_eq!(jobs.clear(&dir).unwrap().files, 0);
+    assert_eq!(
+        pending.prepare(&path, &dir, false).unwrap_err().code,
+        "cancelled"
+    );
+    assert!(!dir.exists());
+    let task = jobs.begin("current".into()).unwrap();
+    std::thread::scope(|scope| {
+        let render = scope.spawn(|| task.prepare(&path, &dir, false));
+        let started = std::time::Instant::now();
+        // Wait for FFmpeg to actually open its staging file, not an assumed
+        // encoder startup time. No completed cache entry should be visible.
+        while !fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some()) {
+            assert!(!render.is_finished() && started.elapsed() < Duration::from_secs(15));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(cache_status(&dir).unwrap().files, 0);
+        jobs.cancel("current").unwrap();
+        assert_eq!(render.join().unwrap().unwrap_err().code, "cancelled");
+    });
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
 }

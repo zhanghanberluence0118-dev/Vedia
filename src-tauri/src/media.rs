@@ -72,6 +72,7 @@ pub(crate) fn inspect_mp4(path: &Path) -> Result<EncodedVideo, VediaError> {
         ])
         .arg(path)
         .stdin(Stdio::null())
+        .stderr(Stdio::null())
         .output()
         .map_err(|e| VediaError::io("检查视频", e))?;
     if !output.status.success() {
@@ -154,7 +155,7 @@ pub fn detect_toolchain() -> ToolchainStatus {
     }
 }
 
-fn pick_best_h264_encoder(ffmpeg: &Path) -> (String, bool) {
+pub(crate) fn pick_best_h264_encoder(ffmpeg: &Path) -> (String, bool) {
     let out = Command::new(ffmpeg)
         .args(["-hide_banner", "-encoders"])
         .stdin(Stdio::null())
@@ -726,11 +727,16 @@ pub fn render_mp4_range(
         fs::create_dir_all(parent).map_err(|e| VediaError::io("创建导出目录", e))?;
     }
 
-    let result = run_encoder(&ffmpeg, &args, script, total_duration_us, cancel, &progress)
-        .and_then(|()| {
-            if cancel.load(Ordering::Acquire) {
-                return Err(cancelled());
-            }
+    let check = || {
+        if cancel.load(Ordering::Acquire) {
+            Err(cancelled())
+        } else {
+            Ok(())
+        }
+    };
+    let result =
+        run_encoder(&ffmpeg, &args, script, total_duration_us, check, &progress).and_then(|()| {
+            check()?;
             let encoded = inspect_mp4(&stage)?;
             if !encoded.has_audio
                 || (encoded.width, encoded.height) != (width, height)
@@ -738,17 +744,12 @@ pub fn render_mp4_range(
             {
                 return Err(incomplete_video());
             }
-            Ok(())
+            check()
         });
     if let Err(error) = result {
         let _ = fs::remove_file(&stage);
         return Err(error);
     }
-    if cancel.load(Ordering::Acquire) {
-        let _ = fs::remove_file(&stage);
-        return Err(cancelled());
-    }
-
     if let Err(err) = fs::rename(&stage, output_path) {
         let _ = fs::remove_file(&stage);
         return Err(VediaError::io("保存导出视频", err));
@@ -768,19 +769,17 @@ fn cancelled() -> VediaError {
     VediaError::new("cancelled", "已取消导出，原文件未更改。")
 }
 
-// Read both pipes concurrently. Checking the flag on a timer also supports
-// cancellation during slow input probing, before FFmpeg emits any progress.
-fn run_encoder(
+// Read both pipes concurrently. Check cancellation and preview resource
+// limits during slow input probing, before FFmpeg emits any progress.
+pub(crate) fn run_encoder(
     ffmpeg: &Path,
     args: &[String],
     script: Option<&str>,
     duration: i64,
-    cancel: &AtomicBool,
+    mut check: impl FnMut() -> Result<(), VediaError>,
     progress: &(impl Fn(u8) + Sync),
 ) -> Result<(), VediaError> {
-    if cancel.load(Ordering::Acquire) {
-        return Err(cancelled());
-    }
+    check()?;
     let mut child = Command::new(ffmpeg)
         .args(args)
         .stdin(if script.is_some() {
@@ -823,10 +822,10 @@ fn run_encoder(
             let _ = std::io::copy(&mut stderr, &mut std::io::sink());
         });
         loop {
-            if cancel.load(Ordering::Acquire) {
+            if let Err(error) = check() {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(cancelled());
+                return Err(error);
             }
             match child.try_wait() {
                 Ok(Some(status)) => return Ok(status),
