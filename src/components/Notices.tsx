@@ -1,0 +1,71 @@
+import { CheckCircle2, CircleAlert, Info, LoaderCircle, Undo2, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
+
+const icons = { success: CheckCircle2, error: CircleAlert, info: Info };
+
+export function Notices() {
+  const busy = useStore((s) => s.busyLabel);
+  const toast = useStore((s) => s.toast);
+  const clear = useStore((s) => s.clearToast);
+  const stale = useStore((s) => !!s.toast?.undoProject && s.project !== s.toast.undoProject);
+  const [hover, setHover] = useState(false);
+  const [focused, setFocused] = useState(false);
+  useEffect(() => {
+    if (!toast) {
+      setHover(false);
+      setFocused(false);
+      return;
+    }
+    if (stale) {
+      clear();
+      return;
+    }
+    if (hover || focused) return;
+    const timer = window.setTimeout(clear, toast.type === "error" || toast.undoProject ? 9000 : 4500);
+    return () => window.clearTimeout(timer);
+  }, [toast, hover, focused, clear, stale]);
+  const Icon = toast ? icons[toast.type] : Info;
+  return (
+    <>
+      {busy && (
+        <div role="status" className="vd-busy vd-glass">
+          <LoaderCircle className="animate-spin" size={16} aria-hidden="true" />
+          {busy}
+        </div>
+      )}
+      {toast && !stale && (
+        <div
+          role={toast.type === "error" ? "alert" : "status"}
+          className={"vd-notice vd-glass is-" + toast.type}
+          onPointerEnter={() => setHover(true)}
+          onPointerLeave={() => setHover(false)}
+          onFocus={() => setFocused(true)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false);
+          }}
+        >
+          <Icon className="vd-notice-icon" size={17} aria-hidden="true" />
+          <div>{toast.text}</div>
+          {toast.undoProject && (
+            <button
+              className="vd-notice-action"
+              disabled={!!busy}
+              onClick={() => {
+                const state = useStore.getState();
+                if (toast.undoProject === state.project && !state.busyLabel) state.undo();
+                clear();
+              }}
+            >
+              <Undo2 size={14} aria-hidden="true" />
+              撤销
+            </button>
+          )}
+          <button aria-label="关闭通知" className="vd-icon" onClick={clear}>
+            <X size={15} />
+          </button>
+        </div>
+      )}
+    </>
+  );
+}

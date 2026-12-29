@@ -213,7 +213,7 @@ interface WorkbenchState extends ShotSelection {
   playMarked: () => void;
   shuttle: (direction: 1 | -1) => void;
   toolchain: ToolchainStatus | null;
-  toast: { type: "info" | "success" | "error"; text: string } | null;
+  toast: { type: "info" | "success" | "error"; text: string; undoProject?: Project } | null;
   busyLabel: string | null;
   editGroup: { key: string; time: number } | null;
   finishEditing: () => void;
@@ -401,7 +401,7 @@ function takeEditLabel(patch: Partial<Take>) {
   return "裁剪素材";
 }
 
-function editShots(state: WorkbenchState, ids: string[], op: ShotOperation) {
+function editShots(state: WorkbenchState, ids: string[], op: ShotOperation, followOffset = true) {
   const episode = getActiveEp(state.project);
   if (!episode || state.busyLabel) return state;
   const result = arrangeShots(episode.scenes, ids, op);
@@ -433,7 +433,7 @@ function editShots(state: WorkbenchState, ids: string[], op: ShotOperation) {
       : orderedSelection(after, ids, sourceId, state.selectionAnchorId);
   const to = after.find((s) => s.shot_id === selection.selectedShotId)!;
   const offset = state.playheadUs - from.timeline_start_us;
-  const keepOffset = op.kind === "move" && offset >= 0 && offset < from.duration_us;
+  const keepOffset = followOffset && op.kind === "move" && offset >= 0 && offset < from.duration_us;
   return {
     ...next,
     ...restoreSelection(project, to.shot_id, {
@@ -880,14 +880,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   deleteShot: (id) => get().deleteShots([id]),
   deleteShots: (ids) => set((state) => editShots(state, ids, { kind: "delete" })),
-  moveShot: (id, direction) => {
-    const scene = getActiveEp(get().project)?.scenes.find((s) =>
-      s.shots.some((shot) => shot.id === id),
-    );
-    if (!scene) return;
-    const neighbor = scene.shots[scene.shots.findIndex((s) => s.id === id) + direction];
-    if (neighbor) get().moveShots([id], neighbor.id, direction < 0 ? "before" : "after");
-  },
+  // A step from the shot list cues its first frame. Dragging a group on
+  // the timeline instead keeps the playhead relative to the primary shot.
+  moveShot: (id, direction) =>
+    set((state) => {
+      const scene = getActiveEp(state.project)?.scenes.find((s) =>
+        s.shots.some((shot) => shot.id === id),
+      );
+      if (!scene) return state;
+      const neighbor = scene.shots[scene.shots.findIndex((s) => s.id === id) + direction];
+      return neighbor
+        ? editShots(
+            state,
+            [id],
+            { kind: "move", target: neighbor.id, side: direction < 0 ? "before" : "after" },
+            false,
+          )
+        : state;
+    }),
   moveShots: (ids, target, side) =>
     set((state) => editShots(state, ids, { kind: "move", target, side })),
 

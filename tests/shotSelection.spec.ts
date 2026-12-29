@@ -176,3 +176,12 @@ test("整批删除优先选择紧邻镜头，清空后能撤销并恢复选区",
   expect(current().selectedShotIds).toEqual(["b", "e"]);
   expect(current().selectedShotId).toBe("b");
 });
+
+test("列表单步移动回到镜头首帧，撤销仍保留编辑前的帧位置", () => {
+  select("b");
+  current().setPlayheadUs(3_400_000);
+  current().moveShot("b", -1);
+  expect(current().playheadUs).toBe(0);
+  current().undo();
+  expect(current().playheadUs).toBe(3_400_000);
+});

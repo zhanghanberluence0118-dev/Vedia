@@ -1,7 +1,10 @@
 import { useDirectorReview, ReviewPanel, ReviewEditor } from "./components/DirectorReview";
 import { useShotDrop } from "./lib/drop";
 import { frameUs, nearestFrame } from "./lib/time";
-import { Loader2, X } from "lucide-react";
+import { requestDeleteShots } from "./lib/commands";
+import { ShotDeletion } from "./components/ShotDeletion";
+import { Notices } from "./components/Notices";
+import { hasBlockingModal } from "./components/Modal";
 import { useEffect, useState } from "react";
 import { ImportScriptModal } from "./components/ImportScriptModal";
 import { PreviewStage } from "./components/PreviewStage";
@@ -26,10 +29,8 @@ export default function App() {
   const addReview = review.add;
   const [importOpen, setImportOpen] = useState(false);
 
-  const toast = useWorkbenchStore((s) => s.toast);
   const busyLabel = useWorkbenchStore((s) => s.busyLabel);
   useShotDrop(!importOpen && !busyLabel);
-  const clearToast = useWorkbenchStore((s) => s.clearToast);
   const setToolchain = useWorkbenchStore((s) => s.setToolchain);
 
   useEffect(() => {
@@ -38,13 +39,6 @@ export default function App() {
       .catch(() => {});
   }, [setToolchain]);
 
-  // Auto-dismiss toast after 4.5s
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(clearToast, 4500);
-    return () => clearTimeout(t);
-  }, [toast, clearToast]);
-
   // Global keyboard shortcuts (Space, ArrowLeft/Right, 1-9 take switch, Cmd+Z)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -52,7 +46,8 @@ export default function App() {
         importOpen ||
         e.isComposing ||
         e.defaultPrevented ||
-        document.querySelector('dialog[open], [role="dialog"]')
+        hasBlockingModal() ||
+        document.querySelector('[role="menu"]')
       )
         return;
       const target = e.target as HTMLElement | null;
@@ -81,7 +76,17 @@ export default function App() {
         return;
       }
 
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.code === "KeyD") {
+        e.preventDefault();
+        if (!e.repeat) state.duplicateShots(state.selectedShotIds);
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!e.shiftKey && (e.key === "Delete" || e.key === "Backspace")) {
+        e.preventDefault();
+        if (!e.repeat) requestDeleteShots(state.selectedShotIds);
+        return;
+      }
       if (!e.shiftKey && ["KeyJ", "KeyK", "KeyL", "KeyI", "KeyO"].includes(e.code)) {
         e.preventDefault();
         if (e.repeat) return;
@@ -218,31 +223,8 @@ export default function App() {
       {review.editing && <ReviewEditor item={review.editing} review={review} />}
       <ImportScriptModal open={importOpen} onClose={() => setImportOpen(false)} />
 
-      {/* Busy overlay */}
-      {busyLabel && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-surface-800 border border-indigo-500/50 shadow-xl flex items-center gap-2 text-xs text-slate-100">
-          <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
-          {busyLabel}
-        </div>
-      )}
-
-      {/* Toast notification */}
-      {toast && (
-        <div
-          className={`fixed top-14 right-4 z-50 max-w-md px-3.5 py-2.5 rounded-lg border shadow-2xl text-xs flex items-start gap-2 ${
-            toast.type === "error"
-              ? "bg-rose-950/95 border-rose-500/50 text-rose-100"
-              : toast.type === "success"
-                ? "bg-emerald-950/95 border-emerald-500/50 text-emerald-100"
-                : "bg-surface-800/95 border-surface-600 text-slate-100"
-          }`}
-        >
-          <span className="flex-1 leading-relaxed">{toast.text}</span>
-          <button onClick={clearToast} className="text-slate-400 hover:text-white shrink-0">
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+      <ShotDeletion />
+      <Notices />
     </div>
   );
 }
