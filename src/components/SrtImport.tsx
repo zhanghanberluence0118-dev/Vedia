@@ -1,16 +1,19 @@
-import { useEffect, useRef, useState } from "react";
-import { FileUp, X } from "lucide-react";
+import { useEffect, useRef, useState, useLayoutEffect, useMemo } from "react";
+import { FileUp, ArrowLeft } from "lucide-react";
+import { errorMessage, isTauriEnv } from "../lib/api";
+import { composingText } from "../lib/documentInput";
 import { alignSrt, decodeSrt, type Alignment } from "../lib/srt";
 import type { Cue } from "../lib/subtitles";
 import { formatTimecode } from "../lib/time";
+import { markedBounds } from "../lib/transport";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Project } from "../types/vedia";
+import { Modal } from "./Modal";
+import { ProofHeader, ProofLine, ProofPager, proofPageSize } from "./ProofReview";
 
-const button = "rounded bg-surface-800 hover:bg-surface-700 px-2 py-1.5 disabled:opacity-40";
-const primary = "rounded bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 font-medium disabled:opacity-40";
-const pageSize = 40;
 const filters = ["全部", "准确", "需确认", "跳过"] as const;
 const limit = 8 * 1024 * 1024;
+const tooLarge = "请使用不超过 8 MB 的单集字幕。";
 
 export function SrtImport({
   project,
@@ -21,109 +24,140 @@ export function SrtImport({
   rows: Cue[];
   close: () => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
   const file = useRef<HTMLInputElement>(null);
+  const request = useRef(0);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const [source, setSource] = useState("");
   const [filename, setFilename] = useState("");
   const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<Alignment[] | null>(null);
   const [checked, setChecked] = useState(new Set<number>());
   const [filter, setFilter] = useState<(typeof filters)[number]>("全部");
   const [page, setPage] = useState(0);
-  const list = useRef<HTMLDivElement>(null);
-  const stale = useWorkbenchStore((s) => s.project !== project);
-  const filtered = preview?.filter((row) => filter === "全部" || row.state === filter) ?? [];
-  const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  useEffect(() => {
-    const el = ref.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
+  const [excerpt, setExcerpt] = useState(false);
+  const total = rows[rows.length - 1]?.end ?? 0;
+  const [bounds] = useState(() => markedBounds(useWorkbenchStore.getState().marks, total));
+  const episode = project.episodes.find((e) => e.id === project.active_episode_id);
+  const rangeName =
+    excerpt && bounds ? formatTimecode(bounds.startUs) + " – " + formatTimecode(bounds.endUs) : "整集";
+  function outOfDate({ project: active, marks }: ReturnType<typeof useWorkbenchStore.getState>) {
+    if (project !== active) return true;
+    const now = markedBounds(marks, total);
+    return !!(excerpt && bounds && (now?.startUs !== bounds.startUs || now?.endUs !== bounds.endUs));
+  }
+  const stale = useWorkbenchStore(outOfDate);
+  const filtered = useMemo(
+    () => preview?.filter((i) => filter === "全部" || i.state === filter) ?? [],
+    [preview, filter],
+  );
+  const counts = useMemo(
+    () => filters.map((f) => preview?.filter((i) => f === "全部" || i.state === f).length ?? 0),
+    [preview],
+  );
+  const pages = Math.ceil(filtered.length / proofPageSize);
+  const browser = !isTauriEnv();
+  useLayoutEffect(
+    () => () => {
+      request.current++;
+    },
+    [],
+  );
+  useLayoutEffect(() => {
+    (preview ? list : field).current?.focus({ preventScroll: true });
+  }, [preview]);
   useEffect(() => {
     if (list.current) list.current.scrollTop = 0;
   }, [filter, page]);
 
   function selectSafe(items: Alignment[]) {
-    setChecked(new Set(items.filter((item) => item.state === "准确").map((item) => item.index)));
+    setChecked(new Set(items.filter((i) => i.state === "准确").map((i) => i.index)));
   }
   function analyze(text: string) {
-    if (!text.trim()) {
-      setError("未找到字幕内容。");
-      return;
+    if (!text.trim()) return setError("未找到字幕内容。");
+    if (text.length > limit || (text.length > limit / 3 && new Blob([text]).size > limit))
+      return setError(tooLarge);
+    if (outOfDate(useWorkbenchStore.getState())) return;
+    try {
+      const items = alignSrt(text, rows, project.settings.fps, excerpt && bounds ? bounds : undefined);
+      setError("");
+      setPage(0);
+      setFilter("全部");
+      selectSafe(items);
+      setPreview(items);
+    } catch (err) {
+      setError(errorMessage(err));
     }
-    if (text.length > limit) {
-      setError("请使用不超过 8 MB 的单集字幕。");
-      return;
-    }
-    const result = alignSrt(text, rows, project.settings.fps);
-    setError("");
-    setPage(0);
-    setFilter("全部");
-    selectSafe(result);
-    setPreview(result);
   }
   async function read(input: File) {
-    if (!/\.srt$/i.test(input.name)) {
-      setError("请选择一个 .srt 文件。");
-      return;
-    }
-    if (input.size > limit) {
-      setError("请使用不超过 8 MB 的单集字幕。");
-      return;
-    }
+    const ticket = ++request.current;
+    if (!/\.srt$/i.test(input.name)) return setError("请选择一个 .srt 文件。");
+    if (input.size > limit) return setError(tooLarge);
     setBusy(true);
+    setError("");
     try {
-      const text = decodeSrt(new Uint8Array(await input.arrayBuffer()));
+      const bytes = await input.arrayBuffer();
+      if (ticket !== request.current) return;
+      const text = decodeSrt(new Uint8Array(bytes));
       setSource(text);
       setFilename(input.name);
       analyze(text);
     } catch {
-      setError("无法读取字幕，请另存为 UTF-8 或带 BOM 的 UTF-16。");
+      if (ticket === request.current) setError("无法读取字幕，请另存为 UTF-8 或带 BOM 的 UTF-16。");
     } finally {
-      setBusy(false);
+      if (ticket === request.current) setBusy(false);
     }
   }
-
   function apply() {
     const s = useWorkbenchStore.getState();
     const changes =
       preview?.flatMap((item) => (item.change && checked.has(item.index) ? [item.change] : [])) ?? [];
-    if (!changes.length) return;
-    if (project !== s.project || !s.replaceDialogue(project.active_episode_id, changes)) {
+    if (!changes.length || composingText()) return;
+    if (outOfDate(s) || !s.replaceDialogue(project.active_episode_id, changes)) {
       setError("工程已变化，请关闭并重新核对。");
       return;
     }
-    s.showToast("success", `已回填 ${changes.length} 镜台词，字幕开关已保留，可一次撤销。`);
+    s.showToast("success", "已回填 " + changes.length + " 镜台词，字幕开关已保留，可一次撤销。");
     close();
   }
+  const message = stale ? "工程已变化，请关闭并重新核对。" : error;
+  const detail = preview ? [filename || "粘贴的校对稿", rangeName] : [project.name, episode?.title];
   return (
-    <dialog
-      ref={ref}
-      onCancel={close}
-      aria-label="回填 SRT"
-      className="w-[720px] rounded-xl border border-surface-700 bg-surface-900 text-slate-200 text-xs backdrop:bg-black/70 shadow-xl p-4"
-    >
-      <div className="flex gap-3 items-center">
-        <h3 className="font-semibold text-sm shrink-0">回填 SRT</h3>
-        <span className="truncate flex-1 text-slate-400">
-          {filename || (preview ? "粘贴的校对稿" : "本地读取 · 单集")}
-        </span>
-        <button aria-label="关闭回填" onClick={close}>
-          <X size={16} />
-        </button>
-      </div>
-      <p className="mt-2 leading-relaxed text-slate-400">
-        请核对集数与剪辑版本。按完整时间线的起止时间匹配，每镜一条。只修改台词，保留时间和字幕开关。
-      </p>
+    <Modal label="回填 SRT" close={close} className="proof-sheet">
+      <ProofHeader
+        title="回填 SRT"
+        action="关闭回填"
+        close={close}
+        detail={detail.filter(Boolean).join("  /  ")}
+      />
       {!preview ? (
         <>
+          {bounds && (
+            <div className="proof-clock">
+              <div className="proof-tabs" role="group" aria-label="字幕时间基准">
+                <button disabled={busy} aria-pressed={!excerpt} onClick={() => setExcerpt(false)}>
+                  整集时间码
+                </button>
+                <button disabled={busy} aria-pressed={excerpt} onClick={() => setExcerpt(true)}>
+                  按选段回填
+                </button>
+              </div>
+              {excerpt && <time>{rangeName}</time>}
+            </div>
+          )}
+          <p className="proof-tip">
+            {excerpt
+              ? "以选段入点为零。首尾若只截取部分画面，回填前需单独确认。"
+              : "请核对集数和剪辑版本。按整集起止时间逐镜匹配，保留时长和字幕开关。"}
+          </p>
           <input
             hidden
-            ref={file}
             type="file"
-            aria-label="SRT 文件"
+            ref={file}
             accept=".srt"
+            aria-label="SRT 文件"
             disabled={busy}
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -132,33 +166,64 @@ export function SrtImport({
             }}
           />
           <button
-            className={button + " flex items-center gap-1 mt-3"}
-            onClick={() => file.current?.click()}
+            className="proof-upload"
+            aria-label="选择 SRT 文件"
             disabled={busy}
+            data-dragging={dragging || undefined}
+            onClick={() => file.current?.click()}
+            onDragOver={(e) => {
+              if (!browser || busy || !e.dataTransfer.types.includes("Files")) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "copy";
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setDragging(false);
+              if (!browser || busy) return;
+              if (e.dataTransfer.files.length !== 1) return setError("每次请放入一份 .srt 文件。");
+              void read(e.dataTransfer.files[0]);
+            }}
           >
-            <FileUp size={14} />
-            {busy ? "正在读取…" : "选择 SRT 文件"}
+            <FileUp size={17} />
+            <span>{busy ? "正在读取…" : "选择 SRT 文件"}</span>
+            {!busy && <small>{browser ? "或拖到这里  ·  " : ""}最大 8 MB</small>}
           </button>
           <textarea
-            rows={10}
+            ref={field}
             aria-label="粘贴 SRT"
             disabled={busy}
-            placeholder={"或粘贴校对稿\n\n1\n00:00:00,000 --> 00:00:03,000\n第一句台词"}
+            spellCheck={false}
+            placeholder={"也可以粘贴校对稿\n\n1\n00:00:00,000 --> 00:00:03,000\n第一句台词"}
             value={source}
-            className="block mt-3 w-full max-h-[48vh] rounded bg-surface-950 p-3 border border-surface-700 focus:border-indigo-400 leading-relaxed outline-none font-mono"
+            className="proof-paste"
             onChange={(e) => {
               setFilename("");
               setSource(e.target.value);
               setError("");
             }}
+            onKeyDown={(e) => {
+              if (
+                e.key === "Enter" &&
+                (e.ctrlKey || e.metaKey) &&
+                !e.nativeEvent.isComposing &&
+                !composingText()
+              ) {
+                e.preventDefault();
+                analyze(source);
+              }
+            }}
           />
-          <div className="flex gap-2 mt-3 items-center">
-            <span className="text-slate-400 mr-auto">UTF-8 或带 BOM 的 UTF-16 · 最大 8 MB</span>
-            <button onClick={close} className={button}>
+          {message && <p role="alert">{message}</p>}
+          <div className="proof-actions">
+            <span className="proof-hint">UTF-8 或带 BOM 的 UTF-16</span>
+            <button onClick={close} className="vd-button is-quiet">
               取消
             </button>
             <button
-              className={primary}
+              className="vd-button is-primary"
               onClick={() => analyze(source)}
               disabled={busy || !source.trim() || stale}
             >
@@ -168,137 +233,92 @@ export function SrtImport({
         </>
       ) : (
         <>
-          <div className="flex gap-1 items-center mt-3 mb-2">
-            {filters.map((f) => (
-              <button
-                key={f}
-                className={filter === f ? primary : button}
-                aria-pressed={filter === f}
-                onClick={() => {
-                  setPage(0);
-                  setFilter(f);
-                }}
-              >
-                {f} {f === "全部" ? preview.length : preview.filter((item) => item.state === f).length}
+          <div className="proof-controls">
+            <div className="proof-tabs" role="group" aria-label="按匹配情况筛选">
+              {filters.map((f, i) => (
+                <button
+                  key={f}
+                  aria-pressed={filter === f}
+                  onClick={() => {
+                    setPage(0);
+                    setFilter(f);
+                  }}
+                >
+                  {f} <span>{counts[i]}</span>
+                </button>
+              ))}
+            </div>
+            <div className="proof-scope">
+              <button className="vd-button is-quiet" onClick={() => selectSafe(preview)}>
+                只选准确
               </button>
-            ))}
-            <button className={button + " ml-auto"} onClick={() => selectSafe(preview)}>
-              只选准确
-            </button>
-            <button className={button} onClick={() => setChecked(new Set())}>
-              全不选
-            </button>
+              <button className="vd-button is-quiet" onClick={() => setChecked(new Set())}>
+                全不选
+              </button>
+            </div>
           </div>
-          <p className="text-slate-400 text-[11px]">
-            仅预选准确匹配且有改动的行。需确认的行可手动勾选。筛选只改变显示范围。
-          </p>
-          <div
-            ref={list}
-            aria-label="逐句对齐"
-            className="rounded bg-surface-950 mt-2 max-h-[48vh] min-h-24 overflow-y-auto divide-y divide-surface-800"
-          >
-            {!filtered.length && <p className="text-slate-400 text-center py-6">此分类没有字幕</p>}
-            {filtered.slice(page * pageSize, (page + 1) * pageSize).map((item) => {
-              const { row, range, state, index } = item;
+          <p className="proof-tip">仅预选时间准确且有改动的条目。筛选保留其他分类的勾选。</p>
+          <div ref={list} tabIndex={0} role="region" aria-label="逐句对齐" className="proof-list">
+            {!filtered.length && <p>此分类没有字幕</p>}
+            {filtered.slice(page * proofPageSize, (page + 1) * proofPageSize).map((item) => {
+              const { index, state, range, change } = item;
               return (
-                <label key={index} className="flex gap-3 items-start p-3 hover:bg-surface-800/50">
-                  <input
-                    className="mt-0.5 accent-indigo-400"
-                    type="checkbox"
-                    aria-label={`回填第${index + 1}条`}
-                    disabled={!item.change}
-                    checked={checked.has(index)}
-                    onChange={(e) => {
-                      const next = new Set(checked);
-                      if (e.target.checked) next.add(index);
-                      else next.delete(index);
-                      setChecked(next);
-                    }}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-3">
-                      <span className="truncate flex-1">
-                        #{index + 1} {row?.name}
-                      </span>
-                      <span
-                        className={
-                          state === "准确"
-                            ? "text-emerald-300"
-                            : state === "需确认"
-                              ? "text-amber-300"
-                              : "text-slate-400"
-                        }
-                      >
-                        {item.reason}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-4 mt-1.5">
-                      <div className="min-w-0 text-slate-400">
-                        <div className="tabular-nums text-[11px]">
-                          原文 {row && `${formatTimecode(row.start)} – ${formatTimecode(row.end)}`}
-                        </div>
-                        <div className="whitespace-pre-wrap break-words leading-relaxed">
-                          {row?.text || "—"}
-                        </div>
-                      </div>
-                      <div className="min-w-0">
-                        <div className="tabular-nums text-[11px] text-indigo-300">
-                          校对{" "}
-                          {range &&
-                            `${formatTimecode(range.startMs * 1000)} – ${formatTimecode(range.endMs * 1000)}`}
-                        </div>
-                        <div className="whitespace-pre-wrap break-words leading-relaxed">
-                          {item.text || "—"}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </label>
+                <ProofLine
+                  key={index}
+                  row={item.row}
+                  number={index + 1}
+                  label={"回填第" + (index + 1) + "条"}
+                  after={item.text}
+                  stamp={
+                    (excerpt ? "选段" : "校对稿") +
+                    (range
+                      ? " " +
+                        formatTimecode(range.startMs * 1000) +
+                        " – " +
+                        formatTimecode(range.endMs * 1000)
+                      : "")
+                  }
+                  status={state}
+                  reason={item.reason}
+                  checked={checked.has(index)}
+                  select={
+                    change
+                      ? (on) =>
+                          setChecked((prev) => {
+                            const next = new Set(prev);
+                            if (on) next.add(index);
+                            else next.delete(index);
+                            return next;
+                          })
+                      : undefined
+                  }
+                />
               );
             })}
           </div>
-          <div className="mt-3 flex items-center gap-2">
+          {message && <p role="alert">{message}</p>}
+          <div className="proof-actions">
             <button
-              className={button}
+              className="vd-button is-quiet"
               onClick={() => {
                 setPreview(null);
                 setError("");
               }}
             >
+              <ArrowLeft size={14} />
               返回编辑
             </button>
-            {pages > 1 && (
-              <>
-                <button className={button} disabled={!page} onClick={() => setPage(page - 1)}>
-                  上一页
-                </button>
-                <span>
-                  {page + 1}/{pages}
-                </span>
-                <button
-                  className={button}
-                  disabled={page + 1 === pages}
-                  onClick={() => setPage(page + 1)}
-                >
-                  下一页
-                </button>
-              </>
-            )}
-            <span className="ml-auto text-slate-400">可一次撤销</span>
-            <button className={button} onClick={close}>
+            <ProofPager page={page} pages={pages} setPage={setPage} />
+            <span className="proof-space" />
+            <button className="vd-button is-quiet" onClick={close}>
               取消
             </button>
-            <button className={primary} onClick={apply} disabled={!checked.size || stale}>
+            <button className="vd-button is-primary" onClick={apply} disabled={!checked.size || stale}>
               回填所选 {checked.size} 镜
             </button>
           </div>
         </>
       )}
-      {(error || stale) && (
-        <p className="mt-2 text-rose-300" role="alert">
-          {stale ? "工程已变化，请关闭并重新核对。" : error}
-        </p>
-      )}
-    </dialog>
+    </Modal>
   );
 }

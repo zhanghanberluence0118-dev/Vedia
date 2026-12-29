@@ -53,7 +53,13 @@ export function parseSrt(source: string): Entry[] {
     .replace(/\r\n?/g, "\n")
     .trim();
   if (!input) return [];
-  return input.split(/\n(?:[ \t]*\n)+/).map((block, index) => {
+  // A file small enough to import can still contain millions of mostly
+  // empty fragments. Reject it before allocating an object per fragment.
+  const maxBlocks = 100_000;
+  const blocks = input.split(/\n(?:[ \t]*\n)+/, maxBlocks + 1);
+  if (blocks.length > maxBlocks) throw Error("字幕超过 10 万条，请分段校对。");
+  return blocks.map((block, index) => {
+    if (block.length > 65536) throw Error("第 " + (index + 1) + " 条字幕异常长，请检查条目间的空行。");
     const lines = block.split("\n");
     const pos = /^\d+$/.test(lines[0].trim()) ? 1 : 0;
     const time = (lines[pos] ?? "").split("-->");
@@ -106,7 +112,7 @@ function alignWithClock(source: string, rows: Cue[], fps: string): Alignment[] {
     if (ms(row.start) !== range.startMs || ms(row.end) !== range.endMs) reasons.push("时间有偏移");
     if (!row.enabled) reasons.push("字幕已关闭");
     if (!row.count) reasons.push("原台词为空");
-    if (/<[^>]+>|\{\\[^}]+\}|&(?:\w+|#\d+);/.test(text)) reasons.push("含格式标记");
+    if (/<[^<>]+>|\{\\[^{}]+\}|&(?:\w+|#\d+);/.test(text)) reasons.push("含格式标记");
     if (text.includes("\uFFFD")) reasons.push("可能乱码");
     return {
       ...entry,

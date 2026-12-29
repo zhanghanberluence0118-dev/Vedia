@@ -1,0 +1,340 @@
+.proof-sheet[open] {
+  width: 704px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px 20px;
+  font-size: 13px;
+  overflow: auto;
+}
+.proof-sheet > :not(.proof-list, .proof-paste) {
+  flex-shrink: 0;
+}
+.proof-heading,
+.proof-pages,
+.proof-controls,
+.proof-scope,
+.proof-clock,
+.proof-tabs,
+.proof-actions,
+.proof-upload,
+.proof-caption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.proof-heading {
+  gap: 12px;
+}
+.proof-heading h2 {
+  flex: none;
+}
+.proof-heading > span,
+.proof-caption strong {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.proof-heading > span,
+.proof-tip,
+.proof-hint,
+.proof-upload small,
+.proof-pages,
+.proof-reason,
+.proof-state {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+.proof-tip {
+  color: var(--secondary);
+}
+.proof-heading .vd-icon {
+  margin-right: -4px;
+}
+.proof-controls,
+.proof-clock,
+.proof-actions {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.proof-controls,
+.proof-clock {
+  justify-content: space-between;
+}
+.proof-clock time,
+.proof-pages span,
+.proof-caption > span:first-child {
+  font: 500 12px/18px var(--time-font);
+  font-variant-numeric: tabular-nums;
+  color: var(--secondary);
+}
+.proof-clock time {
+  padding-right: 4px;
+}
+.proof-tabs {
+  padding: 3px;
+  gap: 2px;
+  background: var(--layer);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  border-radius: 9px;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.proof-tabs button {
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  padding: 5px 11px;
+  color: var(--secondary);
+}
+.proof-tabs button span {
+  color: var(--muted);
+  margin-left: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.proof-tabs button[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--control);
+  box-shadow:
+    inset 0 1px 0 var(--hover),
+    0 1px 3px #0004;
+}
+.proof-tabs button[aria-pressed="true"] span {
+  color: var(--secondary);
+}
+.proof-scope {
+  gap: 0;
+  margin-left: auto;
+}
+.proof-scope .vd-button {
+  padding: 6px 9px;
+  font-size: 12px;
+}
+.proof-pages {
+  gap: 2px;
+}
+.proof-pages span {
+  padding: 0 2px;
+  white-space: nowrap;
+}
+.proof-actions {
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+.proof-actions > button:first-child.is-quiet {
+  margin-left: -8px;
+}
+.proof-hint,
+.proof-space {
+  flex: 1;
+  min-width: 0;
+}
+.proof-sheet [role="alert"] {
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 18px;
+}
+.proof-upload {
+  justify-content: center;
+  flex-wrap: wrap;
+  border: 1px dashed rgb(255 255 255 / 19%);
+  border-radius: 11px;
+  background: var(--layer);
+  padding: 18px 8px;
+  line-height: 18px;
+}
+.proof-upload > * {
+  pointer-events: none;
+}
+.proof-upload svg {
+  color: var(--secondary);
+}
+.proof-upload span {
+  font-weight: 500;
+}
+.proof-upload[data-dragging] {
+  background: var(--tint);
+  border-color: var(--focus);
+}
+.proof-paste,
+.proof-list {
+  border-radius: 10px;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.proof-paste {
+  display: block;
+  padding: 14px;
+  font: 400 13px/21px var(--time-font);
+  height: min(24vh, 220px);
+  min-height: 94px;
+  resize: none;
+}
+.proof-paste::placeholder {
+  color: var(--muted);
+}
+.proof-list {
+  height: min(51vh, 474px);
+  min-height: 112px;
+}
+.proof-list:focus-visible {
+  outline: 1px solid var(--secondary);
+  outline-offset: 1px;
+}
+.proof-list > p {
+  padding: 36px 10px;
+  text-align: center;
+  color: var(--muted);
+}
+.proof-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 14px;
+  cursor: pointer;
+}
+.proof-row + .proof-row {
+  border-top: 1px solid var(--line);
+}
+.proof-row[data-state="跳过"] {
+  cursor: default;
+}
+.proof-row input {
+  margin-top: 3px;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  accent-color: var(--action);
+  cursor: inherit;
+}
+.proof-detail {
+  flex: 1;
+  min-width: 0;
+}
+.proof-caption {
+  gap: 10px;
+}
+.proof-caption strong {
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--ink);
+}
+.proof-caption > span:first-child {
+  color: var(--muted);
+}
+.proof-row[data-state="需确认"] :is(.proof-state, .proof-reason) {
+  color: var(--warning);
+}
+.proof-row[data-state="准确"] .proof-state {
+  color: var(--success);
+}
+.proof-reason {
+  display: block;
+  overflow-wrap: anywhere;
+  margin-top: 2px;
+}
+.proof-comparison {
+  display: grid;
+  gap: 20px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 11px;
+  color: var(--secondary);
+  font-size: 13px;
+  line-height: 21px;
+}
+.proof-comparison > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.proof-comparison small {
+  display: block;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 3px;
+  font-size: 11px;
+  line-height: 16px;
+}
+.proof-comparison [data-selectable] {
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+.proof-comparison mark {
+  color: inherit;
+  background: transparent;
+}
+.proof-row[data-picked] .proof-comparison > span:nth-child(2) {
+  color: var(--ink);
+}
+.proof-row[data-picked] .proof-comparison mark {
+  background: var(--pressed);
+  color: var(--ink);
+  border-radius: 3px;
+}
+.proof-row[data-picked] .proof-comparison > span:first-child mark {
+  color: var(--secondary);
+  background: transparent;
+  text-decoration: line-through;
+}
+@media (hover: hover) {
+  .proof-row:not([data-state="跳过"]):hover,
+  .proof-upload:hover:enabled,
+  .proof-tabs button[aria-pressed="false"]:hover:enabled {
+    background: var(--hover);
+    color: var(--ink);
+  }
+}
+@media (max-width: 630px), (max-height: 560px) {
+  .proof-sheet[open] {
+    padding: 12px 14px 14px;
+    gap: 8px;
+  }
+  .proof-tabs button {
+    padding: 5px 8px;
+  }
+  .proof-hint {
+    flex-basis: 100%;
+  }
+  .proof-upload {
+    padding: 12px 8px;
+  }
+  .proof-row {
+    padding: 12px;
+    gap: 10px;
+  }
+  .proof-actions {
+    gap: 4px;
+  }
+  .proof-actions .vd-button {
+    padding: 6px 9px;
+  }
+}
+@media (max-width: 520px) {
+  .proof-comparison {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .proof-actions .proof-pages {
+    order: -1;
+    justify-content: center;
+    width: 100%;
+  }
+  .proof-tabs {
+    width: 100%;
+  }
+  .proof-tabs button {
+    flex: 1;
+    padding: 5px;
+  }
+  .proof-scope {
+    margin-left: 0;
+  }
+}
