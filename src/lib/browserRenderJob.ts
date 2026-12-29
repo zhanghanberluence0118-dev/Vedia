@@ -17,6 +17,7 @@ const limit = 96 * MiB;
  * still receive a late decoder callback, which belongs only to that job. */
 export class RenderJob {
   private failure?: Error;
+  private failed = new AbortController();
   private bytes = 0;
   private progress = -1;
   private nextYield = 0;
@@ -27,6 +28,7 @@ export class RenderJob {
 
   fail(message: string) {
     this.failure ??= new Error(message);
+    this.failed.abort();
   }
 
   check() {
@@ -52,6 +54,7 @@ export class RenderJob {
 
   async wait<T>(promise: Promise<T>, message: string, timeout = 20_000): Promise<T> {
     const signal = this.options.signal;
+    const failure = this.failed.signal;
     try {
       const result = await new Promise<T>((resolve, reject) => {
         const stop = () => {
@@ -62,13 +65,15 @@ export class RenderJob {
         const cleanup = () => {
           clearTimeout(timer);
           signal?.removeEventListener("abort", stop);
+          failure.removeEventListener("abort", stop);
         };
         signal?.addEventListener("abort", stop, { once: true });
+        failure.addEventListener("abort", stop, { once: true });
         promise.then((value) => {
           cleanup();
           resolve(value);
         }, stop);
-        if (signal?.aborted) stop();
+        if (signal?.aborted || failure.aborted) stop();
       });
       this.check();
       return result;
@@ -102,6 +107,7 @@ export class RenderJob {
   }
 
   packet(chunk: EncodedVideoChunk | EncodedAudioChunk) {
+    if (this.failure || this.options.signal?.aborted) return;
     this.bytes += chunk.byteLength;
     if (!chunk.byteLength || this.bytes > limit) {
       this.fail("编码内容为空或超过 96 MiB，请缩短选段后重试。");

@@ -58,9 +58,10 @@ export async function withMedia<T>(
   video.playsInline = true;
   video.preload = picture ? "auto" : "metadata";
   const unmount = mountFrameDecoder(video);
-  const url = URL.createObjectURL(file);
   const error = "无法读取「" + asset.file_name + "」的画面或时长，请检查文件或改用桌面版。";
+  let url = "";
   try {
+    url = URL.createObjectURL(file);
     await event(
       video,
       picture ? "loadeddata" : "loadedmetadata",
@@ -80,7 +81,7 @@ export async function withMedia<T>(
       video.load();
     } finally {
       unmount();
-      URL.revokeObjectURL(url);
+      if (url) URL.revokeObjectURL(url);
     }
   }
 }

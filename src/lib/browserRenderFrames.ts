@@ -69,11 +69,17 @@ export async function renderPictures(timeline: RenderTimeline, job: RenderJob) {
   const packets: PicturePacket[] = [];
   const at = (frame: number) => Math.round((frame * 1e6) / fps);
   const encoder = new VideoEncoder({
-    output(chunk) {
+    output(chunk, metadata) {
       const data = job.packet(chunk);
       const expected = at(packets.length);
       if (!data || Math.abs(chunk.timestamp - expected) > 1) job.fail(message);
-      else packets.push({ at: expected, key: chunk.type === "key", data });
+      else
+        packets.push({
+          at: expected,
+          key: chunk.type === "key",
+          data,
+          color: metadata?.decoderConfig?.colorSpace,
+        });
     },
     error: () => job.fail(message),
   });

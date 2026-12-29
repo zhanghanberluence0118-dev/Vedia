@@ -7,6 +7,7 @@ export interface PicturePacket {
   at: number;
   key: boolean;
   data: Uint8Array<ArrayBuffer>;
+  color?: VideoColorSpaceInit;
 }
 
 export interface OpusTrack {
@@ -85,7 +86,22 @@ const INFO = 0x1549a966,
   TRACKS = 0x1654ae6b,
   CUES = 0x1c53bb6b;
 
-function tracks(plan: BrowserRenderPlan, opus: OpusTrack | null) {
+function colour(color?: VideoColorSpaceInit) {
+  // Preserve the encoder's CICP values, especially full vs limited range.
+  // Decoding an untagged full-range VP8 stream crushes highlights and shadows.
+  const codes = { rgb: 0, bt709: 1, bt470bg: 5, smpte170m: 6, "iec61966-2-1": 13 };
+  const tags: Uint8Array[] = [];
+  const add = (tag: number, key?: keyof typeof codes | null) => {
+    if (key && codes[key] !== undefined) tags.push(number(tag, codes[key]));
+  };
+  add(0x55b1, color?.matrix);
+  if (color?.fullRange != null) tags.push(number(0x55b9, color.fullRange ? 2 : 1));
+  add(0x55ba, color?.transfer);
+  add(0x55bb, color?.primaries);
+  return tags.length ? element(0x55b0, ...tags) : new Uint8Array(0);
+}
+
+function tracks(plan: BrowserRenderPlan, opus: OpusTrack | null, color?: VideoColorSpaceInit) {
   const video = element(
     0xae,
     number(0xd7, 1),
@@ -94,7 +110,7 @@ function tracks(plan: BrowserRenderPlan, opus: OpusTrack | null) {
     number(0x9c, 0),
     string(0x86, "V_VP8"),
     number(0x23e383, Math.round(1e9 / plan.fps)),
-    element(0xe0, number(0xb0, plan.width), number(0xba, plan.height)),
+    element(0xe0, number(0xb0, plan.width), number(0xba, plan.height), colour(color)),
   );
   if (!opus) return element(TRACKS, video);
   const audio = element(
@@ -169,10 +185,11 @@ export async function webm(
     string(0x4d80, "Vedia"),
     string(0x5741, "Vedia"),
   );
-  const media = tracks(plan, opus);
+  const media = tracks(plan, opus, pictures[0].color);
   const start = seekHead(0, 0, 0).length;
-  let offset = start + info.length + media.length;
-  const cues: Uint8Array[] = [];
+  const cuesStart = start + info.length + media.length;
+  let bytes = 0;
+  const keys: { at: number; offset: number }[] = [];
   const clusters: Blob[] = [];
   for (let first = 0; first < packets.length;) {
     const at = ticks(packets[first].at);
@@ -180,21 +197,35 @@ export async function webm(
     while (end < packets.length && !(packets[end].track === 1 && packets[end].key)) end++;
     const block = cluster(at, packets, first, end);
     clusters.push(block);
-    cues.push(element(0xbb, number(0xb3, at), element(0xb7, number(0xf7, 1), number(0xf1, offset))));
-    offset += block.size;
+    keys.push({ at, offset: bytes });
+    bytes += block.size;
     first = end;
     await job.step(96 + (3 * end) / packets.length);
   }
-  const index = element(CUES, ...cues);
+  // Keep the seek index ahead of the media. Streaming readers can then
+  // seek immediately, without scanning for keyframes at the end of a Blob.
+  // Fixed-width offsets let us measure Cues before writing its final values.
+  const cues = (base: number) =>
+    element(
+      CUES,
+      ...keys.map(({ at, offset }) =>
+        element(
+          0xbb,
+          number(0xb3, at),
+          element(0xb7, number(0xf7, 1), element(0xf1, uint(base + offset, 4))),
+        ),
+      ),
+    );
+  const index = cues(cuesStart + cues(0).length);
   return new Blob(
     [
       header,
-      tag(0x18538067, offset + index.length),
-      seekHead(start, start + info.length, offset),
+      tag(0x18538067, cuesStart + index.length + bytes),
+      seekHead(start, start + info.length, cuesStart),
       info,
       media,
-      ...clusters,
       index,
+      ...clusters,
     ],
     { type: "video/webm" },
   );
