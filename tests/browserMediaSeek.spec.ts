@@ -1,6 +1,25 @@
 import { test, expect, type Locator } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 
+// Hold the old element across unmount so this test cannot pass just because
+// the browser happened to run its garbage collector.
+async function checkRetired(video: Locator) {
+  const held = await video.evaluateHandle((el) => el as HTMLVideoElement);
+  return async () => {
+    try {
+      await expect
+        .poll(() =>
+          held.evaluate(
+            (el) => !el.isConnected && !el.hasAttribute("src") && !el.readyState && el.paused,
+          ),
+        )
+        .toBe(true);
+    } finally {
+      await held.dispose();
+    }
+  };
+}
+
 async function rendered(video: Locator, target?: number) {
   await expect(video).toHaveAttribute("preload", "metadata");
   await expect
@@ -101,6 +120,7 @@ test("大文件本地视频能显示首帧、连续定位、播放、掠览和�
   await page.locator(".take-choice").first().press("Space");
   const source = page.locator(".source-stage video");
   await rendered(source);
+  const sourceRetired = await checkRetired(source);
   for (const time of [0.1, 4.65, 1.45]) {
     await source.evaluate((el: HTMLVideoElement, t) => {
       el.currentTime = t;
@@ -109,6 +129,7 @@ test("大文件本地视频能显示首帧、连续定位、播放、掠览和�
   }
   await page.keyboard.press("Escape");
   await expect(source).toHaveCount(0);
+  await sourceRetired();
 
   const edge = page.getByTitle("拖动裁剪结尾").first();
   const box = (await edge.boundingBox())!;
@@ -119,6 +140,7 @@ test("大文件本地视频能显示首帧、连续定位、播放、掠览和�
   const boundary = page.locator(".vtl-edge-frame");
   await page.mouse.move(x - 50, y);
   await rendered(boundary);
+  const edgeRetired = await checkRetired(boundary);
   const first = await boundary.evaluate((el: HTMLVideoElement) => el.currentTime);
   await page.mouse.move(x - 100, y);
   await expect
@@ -128,12 +150,15 @@ test("大文件本地视频能显示首帧、连续定位、播放、掠览和�
   await page.keyboard.press("Escape");
   await page.mouse.up();
   await expect(boundary).toHaveCount(0);
+  await edgeRetired();
 
+  const mainRetired = await checkRetired(main);
   await page.evaluate(async () => {
     const { useWorkbenchStore: store, blankProject } = await import("/src/store/useWorkbenchStore.ts");
     store.getState().loadProject(blankProject(), null);
   });
   await expect(page.locator("video, [data-frame-decoder]")).toHaveCount(0);
+  await mainRetired();
   await expect
     .poll(() =>
       page.evaluate(async (urls) => {
@@ -142,4 +167,53 @@ test("大文件本地视频能显示首帧、连续定位、播放、掠览和�
       }, urls),
     )
     .toBe(false);
+});
+
+test("切到后台、原位重连和撤销重挂不会误清正在使用的视频", async ({ page }) => {
+  await page.goto("/");
+  const [choose] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "导入画面", exact: true }).click(),
+  ]);
+  await choose.setFiles("public/samples/last-train/media/1.mp4");
+  const video = page.locator(".viewer-canvas video");
+  const ready = async (url: string) => {
+    await expect
+      .poll(() =>
+        video.evaluate((el: HTMLVideoElement) => el.readyState >= 2 && !el.error && el.currentSrc),
+      )
+      .toBe(url);
+  };
+  await expect(video).toBeVisible({ timeout: 15000 });
+  const original = (await video.getAttribute("src"))!;
+  await ready(original);
+  const other = await page.context().newPage();
+  await other.bringToFront();
+  await page.bringToFront();
+  await other.close();
+  await ready(original);
+  const next = await page.evaluate(async () => {
+    const { getBrowserBlob, registerBrowserBlob } = await import("/src/lib/browserMedia.ts");
+    const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    const state = store.getState();
+    const [asset] = state.project.assets;
+    const path = registerBrowserBlob(getBrowserBlob(asset.source_path)!);
+    state.relinkAsset(asset.id, { ...asset, source_path: path });
+    return path;
+  });
+  await ready(next);
+  const edit = (method: "undo" | "redo") =>
+    page.evaluate(async (method) => {
+      const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+      store.getState()[method]();
+    }, method);
+  await edit("undo");
+  await ready(original);
+  const retired = await checkRetired(video);
+  await edit("undo");
+  await retired();
+  await edit("redo");
+  await ready(original);
+  await edit("redo");
+  await ready(next);
 });

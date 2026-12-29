@@ -16,6 +16,7 @@ import {
   LoaderCircle,
   Plus,
 } from "lucide-react";
+import { usePreviewVideoRef } from "../lib/browserMediaVideo";
 import { importShotMedia } from "../lib/drop";
 import { runWorkbenchCommand } from "../lib/commands";
 import { videoPosition } from "../lib/monitor";
@@ -120,7 +121,7 @@ function PictureVideo({
   fail: (e: SyntheticEvent<HTMLVideoElement>) => void;
   ready: () => void;
 }) {
-  const ref = useRef<HTMLVideoElement>(null);
+  const ref = usePreviewVideoRef(url);
   const fps = useStore((s) => s.project.settings.fps);
   const frame = frameUs(fps);
   const volume = shot.picture_take?.muted ? 0 : gain * (shot.picture_take?.volume ?? 1);

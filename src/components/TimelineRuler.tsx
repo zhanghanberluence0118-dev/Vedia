@@ -1,5 +1,6 @@
 import { Flag } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { usePreviewVideoRef } from "../lib/browserMediaVideo";
 import { getPreviewUrl } from "../lib/preview";
 import type { ReviewItem } from "../lib/director";
 import { frameUs, nearestFrame, formatTimecode } from "../lib/time";
@@ -246,10 +247,10 @@ export function TimelinePlayhead({ view }: { view: TimelineView }) {
 }
 
 function EdgeFrame({ drag }: { drag: Extract<TimelineDrag, { kind: "trim" }> }) {
-  const video = useRef<HTMLVideoElement>(null);
   const [ready, setReady] = useState(false);
   const asset = drag.shot.picture_asset;
   const src = getPreviewUrl(asset);
+  const video = usePreviewVideoRef(src);
   const frame = frameUs(useWorkbenchStore((s) => s.project.settings.fps));
   const time = Math.max(0, drag.change.value - (drag.edge === "trim_out_us" ? Math.round(frame) : 0));
   useLayoutEffect(() => {
