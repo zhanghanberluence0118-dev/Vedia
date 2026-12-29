@@ -147,6 +147,32 @@ function classify(batch: readonly File[], mode?: Mode): AssetKind[] {
   });
 }
 
+// A File can point at a disk snapshot rather than owned bytes. While a later
+// movie is being decoded, an earlier file might be removed or replaced.
+// Read a single byte at handoff, with bounded concurrency and cancellation.
+function stillReadable(file: File, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const reader = new FileReader();
+    const stop = () => reader.abort();
+    const timer = window.setTimeout(stop, 20_000);
+    function finish() {
+      window.clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      reader.onloadend = null;
+      if (signal.aborted || (reader.result instanceof ArrayBuffer && reader.result.byteLength === 1))
+        resolve();
+      else reject(new Error("「" + file.name + "」已无法读取，请重新选择。本批未导入。"));
+    }
+    signal.addEventListener("abort", stop, { once: true });
+    reader.onloadend = finish;
+    try {
+      reader.readAsArrayBuffer(file.slice(-1));
+    } catch {
+      finish();
+    }
+  });
+}
+
 async function importMedia(
   select: (signal: AbortSignal) => Promise<readonly File[]>,
   mode?: Mode,
@@ -175,6 +201,9 @@ async function importMedia(
     if (active === job) active = undefined;
     releaseBrowserBlobs(pending);
     pending.length = 0;
+    options?.signal.removeEventListener("abort", stop);
+    window.removeEventListener("keydown", escape, true);
+    window.removeEventListener("pagehide", stop);
   }
   const stop = () => controller.abort();
   signal.addEventListener("abort", release, { once: true });
@@ -192,8 +221,11 @@ async function importMedia(
       if (signal.aborted) return [];
       // Only one decoder and thumbnail canvas are needed, regardless of batch size.
       assets.push(await probeBrowserAsset(file, kinds[i], reserve, signal));
-      if (!signal.aborted) options?.onProgress?.(i + 1, batch.length);
+      if (!signal.aborted && i + 1 < batch.length) options?.onProgress?.(i + 1, batch.length);
     }
+    for (let i = 0; i < batch.length && !signal.aborted; i += 8)
+      await Promise.all(batch.slice(i, i + 8).map((file) => stillReadable(file, signal)));
+    if (!signal.aborted) options?.onProgress?.(batch.length, batch.length);
     if (signal.aborted) return [];
     for (const url of pending) managed.add(url);
     pending.length = 0;
@@ -203,13 +235,11 @@ async function importMedia(
     return assets;
   } catch (error) {
     if (signal.aborted) return [];
+    controller.abort();
     throw error;
   } finally {
     release();
-    options?.signal.removeEventListener("abort", stop);
     signal.removeEventListener("abort", release);
-    window.removeEventListener("keydown", escape, true);
-    window.removeEventListener("pagehide", stop);
   }
 }
 

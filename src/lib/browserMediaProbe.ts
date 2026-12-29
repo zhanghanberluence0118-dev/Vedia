@@ -109,18 +109,26 @@ function hasAudio(el: HTMLMediaElement) {
 async function poster(
   width: number,
   height: number,
+  signal: AbortSignal,
   draw: (ctx: CanvasRenderingContext2D) => void,
   type = "image/png",
 ) {
+  if (signal.aborted) return null;
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
+  let cancel: (() => void) | undefined;
   try {
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
     draw(ctx);
-    return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.84));
+    return await new Promise<Blob | null>((resolve) => {
+      cancel = () => resolve(null);
+      signal.addEventListener("abort", cancel, { once: true });
+      canvas.toBlob(resolve, type, 0.84);
+    });
   } finally {
+    if (cancel) signal.removeEventListener("abort", cancel);
     canvas.width = canvas.height = 0;
   }
 }
@@ -130,6 +138,7 @@ async function picture(
   width: number,
   height: number,
   file: Blob,
+  signal: AbortSignal,
 ) {
   const scale = Math.min(1, 360 / Math.max(width, height));
   // Reuse small stills directly. Re-encoding every thumbnail in a batch
@@ -140,6 +149,7 @@ async function picture(
   return poster(
     w,
     h,
+    signal,
     (ctx) => ctx.drawImage(el, 0, 0, w, h),
     el instanceof HTMLVideoElement || file.type === "image/jpeg" ? "image/jpeg" : "image/png",
   );
@@ -148,7 +158,7 @@ async function picture(
 async function waveImage(file: Blob, seconds: number, signal: AbortSignal) {
   const peaks = await waveform(file, seconds, signal);
   if (!peaks || signal.aborted) return null;
-  return poster(peaks.length * 2, 64, (ctx) => {
+  return poster(peaks.length * 2, 64, signal, (ctx) => {
     // The transparent, monochrome waveform is also used by the timeline.
     ctx.fillStyle = "white";
     for (let i = 0; i < peaks.length; i++) {
@@ -165,6 +175,7 @@ async function inspect(
   register: Register,
   signal: AbortSignal,
 ): Promise<Metadata> {
+  if (signal.aborted) throw new DOMException("已取消", "AbortError");
   const el =
     kind === "image"
       ? new Image()
@@ -213,7 +224,7 @@ async function inspect(
     const thumbnail =
       el instanceof HTMLAudioElement
         ? await waveImage(file, seconds, signal)
-        : await picture(el, width!, height!, file);
+        : await picture(el, width!, height!, file, signal);
     const thumbnail_path = thumbnail ? register(thumbnail) : kind === "image" ? url : null;
     return { duration_us, width, height, has_audio, thumbnail_path };
   } finally {
@@ -228,6 +239,7 @@ export async function probeBrowserAsset(
   reserve: Register,
   signal: AbortSignal,
 ): Promise<Asset> {
+  if (signal.aborted) throw new DOMException("已取消", "AbortError");
   const controller = new AbortController();
   const stop = () => controller.abort();
   const timer = window.setTimeout(stop, 20_000);
