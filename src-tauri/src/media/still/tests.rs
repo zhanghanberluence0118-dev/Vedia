@@ -1,10 +1,14 @@
 use super::*;
-use crate::model::{Asset, Shot, Take};
+use crate::{
+    model::{Asset, Shot, Take},
+    timeutil::new_id,
+};
+use std::fs::{self, OpenOptions};
 use std::io::BufReader;
 
-struct Temp(PathBuf);
+pub(super) struct Temp(pub(super) PathBuf);
 impl Temp {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let path = std::env::temp_dir().join(new_id());
         fs::create_dir(&path).unwrap();
         Self(path)
@@ -16,7 +20,7 @@ impl Drop for Temp {
     }
 }
 
-fn project(path: &Path, kind: AssetKind) -> Project {
+pub(super) fn project(path: &Path, kind: AssetKind) -> Project {
     let mut p = Project::new("定格", "1:1", "25");
     p.settings.width = 320;
     p.settings.height = 320;
@@ -62,7 +66,7 @@ fn png(path: &Path, size: (u32, u32)) -> Vec<u8> {
     data
 }
 
-fn camera(path: &Path, offset: &str) {
+pub(super) fn camera(path: &Path, offset: &str) {
     // The first video stream climbs four limited-range luma units per frame.
     // A later, default stream is deliberately yellow.
     assert!(Command::new(resolve_binary("ffmpeg").unwrap())

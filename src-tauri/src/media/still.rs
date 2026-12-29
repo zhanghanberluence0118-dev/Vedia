@@ -1,19 +1,21 @@
-//! A single full-size frame of the active cut. The sidecar reads a local
-//! descriptor only. Neither an output path nor encoded bytes come from IPC.
+//! Read an original on the active cut through a local descriptor. Single
+//! frames and storyboard sheets use the same timing and display geometry.
+mod raster;
+pub(crate) mod storyboard;
+
 use super::{
-    capture, details, geometry, graph, partial::Partial, publish_new, resolve_binary, sources,
-    thumbnail,
+    capture, details, geometry, graph, partial::Partial, resolve_binary, sources, thumbnail,
 };
 use crate::{
     documents::protect_sources,
     error::VediaError,
-    model::{AssetKind, Project},
+    model::{AssembledShot, AssetKind, Project, ProjectSettings},
     project_io::validate_project,
-    timeutil::{checked_fps, ffmpeg_rate, new_id},
+    timeutil::{checked_fps, ffmpeg_rate},
 };
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Read},
+    fs::File,
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::AtomicBool,
@@ -48,14 +50,29 @@ fn plan(project: &Project, playhead_us: i64) -> Result<Frame, VediaError> {
         ));
     }
 
+    plan_frame(settings, playhead_us, shot_at(project, playhead_us)?)
+}
+
+fn shot_at(project: &Project, playhead_us: i64) -> Result<AssembledShot, VediaError> {
     // At a cut choose the next shot. At the exclusive end retain the last.
     let range = playhead_us.saturating_sub(1)..playhead_us.saturating_add(1);
     let (mut shots, duration) = project.assemble_episode_range(Some(range));
     if !(0..=duration).contains(&playhead_us) {
         return Err(failed("播放头已超出当前集。"));
     }
+    shots
+        .pop()
+        .ok_or_else(|| failed("播放头处没有可导出的画面。"))
+}
+
+// Callers validate the project once per IPC snapshot. A board uses its own
+// bounded output dimensions without ever allocating the project canvas.
+fn plan_frame(
+    settings: &ProjectSettings,
+    playhead_us: i64,
+    shot: AssembledShot,
+) -> Result<Frame, VediaError> {
     let empty = || failed("播放头处没有可导出的画面。");
-    let shot = shots.pop().ok_or_else(empty)?;
     let take = shot.picture_take.ok_or_else(empty)?;
     let asset = shot.picture_asset.ok_or_else(empty)?;
     let source = PathBuf::from(asset.source_path);
@@ -111,8 +128,8 @@ fn plan(project: &Project, playhead_us: i64) -> Result<Frame, VediaError> {
         source,
         stamp,
         format,
-        width,
-        height,
+        width: settings.width,
+        height: settings.height,
         timing,
         required_us,
     })
@@ -126,7 +143,7 @@ impl Frame {
         Ok(())
     }
 
-    fn inspect(&self, source: &mut File) -> Option<(i64, Option<Partial>)> {
+    fn inspect(&self, source: &mut File, cancel: &AtomicBool) -> Option<(i64, Option<Partial>)> {
         if let Some(info) = details::cached(self.stamp) {
             return Some((info.duration_us, info.partial));
         }
@@ -158,17 +175,15 @@ impl Frame {
             "fd:",
         ])
         .stdin(Stdio::from(source.try_clone().ok()?));
-        let value: serde_json::Value = capture::read(
-            cmd,
-            &AtomicBool::new(false),
-            Duration::from_secs(6),
-            |pipe| serde_json::from_reader(pipe.take(1024 * 1024)).ok(),
-        )?;
+        let value: serde_json::Value =
+            capture::read(cmd, cancel, Duration::from_secs(6), |pipe| {
+                serde_json::from_reader(pipe.take(1024 * 1024)).ok()
+            })?;
         let duration = details::duration_us(&value["format"])?;
         Some((duration, Partial::inspect(source, self.format, &value)))
     }
 
-    fn rgb(&self) -> Result<Vec<u8>, VediaError> {
+    fn rgb(&self, cancel: &AtomicBool) -> Result<Vec<u8>, VediaError> {
         self.unchanged()?;
         let mut source = File::open(&self.source).map_err(|e| VediaError::io("读取原片", e))?;
         let meta = source
@@ -181,7 +196,7 @@ impl Frame {
         // source which was replaced by a shorter clip at the same path.
         if let Some(required) = self.required_us {
             let (duration, partial) = self
-                .inspect(&mut source)
+                .inspect(&mut source, cancel)
                 .ok_or_else(|| failed("无法核验原片时长，请检查素材和媒体工具。"))?;
             if duration.saturating_add(1000) < required {
                 return Err(failed("原片已短于所选位置，请检查素材或重新连接。"));
@@ -191,12 +206,7 @@ impl Frame {
             if let Some(partial) = partial {
                 let ffprobe = resolve_binary("ffprobe")
                     .ok_or_else(|| failed("找不到 FFprobe，无法核验原片。"))?;
-                if !partial.covers(
-                    &ffprobe,
-                    &mut source,
-                    [required, 0],
-                    &AtomicBool::new(false),
-                ) {
+                if !partial.covers(&ffprobe, &mut source, [required, 0], cancel) {
                     return Err(VediaError::new(
                         "incomplete_video",
                         "原片未完整复制到这一帧。请重新复制原片，或选择更早的画面。",
@@ -244,86 +254,36 @@ impl Frame {
             "1",
             "pipe:1",
         ]);
-        let pixels = w as usize * h as usize;
-        capture::read(
-            cmd,
-            &AtomicBool::new(false),
-            Duration::from_secs(20),
-            |mut pipe| {
-                let mut data = vec![0; pixels * 3];
-                pipe.read_exact(&mut data).ok()?;
-                (pipe.read(&mut [0]).ok()? == 0).then_some(data)
-            },
-        )
+        let bytes = w as usize * h as usize * 3;
+        capture::read(cmd, cancel, Duration::from_secs(20), |pipe| {
+            let mut data = Vec::new();
+            // Read only the single expected picture plus an overrun byte.
+            // No large buffer initialization can delay a cancelled process.
+            data.try_reserve_exact(bytes + 1).ok()?;
+            let n = pipe.take((bytes + 1) as u64).read_to_end(&mut data).ok()?;
+            (n == bytes).then_some(data)
+        })
         .ok_or_else(|| failed("原片读取失败或超过 20 秒，请确认素材完整并可解码。"))
     }
 
-    fn encode(&self, out: &mut File, rgb: &[u8]) -> Result<(), png::EncodingError> {
-        let mut png = png::Encoder::new(out, self.width, self.height);
-        png.set_color(png::ColorType::Rgb);
-        png.set_depth(png::BitDepth::Eight);
-        png.set_compression(png::Compression::Fast);
-        let mut writer = png.write_header()?;
-        writer.write_image_data(rgb)?;
-        writer.finish()
-    }
-
     fn save(&self, project: &Project, target: &Path) -> Result<(), VediaError> {
-        if !target.is_absolute()
-            || !target
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
-        {
-            return Err(failed("请选择本地目录并使用 .png 文件名。"));
-        }
         protect_sources(project, target)?;
-        match fs::symlink_metadata(target) {
-            Ok(_) => {
-                return Err(failed(
-                    "同名文件已存在。请使用新文件名，当前帧不会覆盖已有文件。",
+        raster::save_new(
+            target,
+            || {
+                Ok(raster::Raster::rgb(
+                    self.width,
+                    self.height,
+                    self.rgb(&AtomicBool::new(false))?,
                 ))
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(VediaError::io("检查保存位置", e)),
-        }
-        let rgb = self.rgb()?;
-        let stage = target.with_file_name(format!(".vedia-frame-{}.part", new_id()));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut out = options
-            .open(&stage)
-            .map_err(|e| VediaError::io("创建 PNG", e))?;
-        let result = (|| {
-            self.encode(&mut out, &rgb)
-                .map_err(|_| failed("无法写入 PNG，请检查磁盘空间。"))?;
-            out.sync_all().map_err(|e| VediaError::io("写入 PNG", e))?;
-            drop(out);
-            self.unchanged()?;
-            publish_new(&stage, target).map_err(|e| VediaError::io("保存 PNG", e))
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(stage);
-        }
-        result
+            },
+            || self.unchanged(),
+        )
     }
 }
 
 fn suggested(name: &str) -> &str {
-    if name.len() <= 240
-        && name.ends_with(".png")
-        && !name.starts_with('.')
-        && !name.contains(['/', '\\', ':'])
-        && !name.chars().any(char::is_control)
-    {
-        name
-    } else {
-        "当前帧.png"
-    }
+    raster::suggested(name, "当前帧.png")
 }
 
 #[cfg(feature = "desktop")]
@@ -334,27 +294,18 @@ pub async fn export_still(
     playhead_us: i64,
     file_name: String,
 ) -> Result<Option<String>, VediaError> {
-    use tauri_plugin_dialog::DialogExt;
     // The dialog plugin dispatches the native panel to the main thread.
     // Only its result and local image processing block this worker.
     tauri::async_runtime::spawn_blocking(move || {
         let frame = plan(&project, playhead_us)?;
-        let Some(path) = app
-            .dialog()
-            .file()
-            .set_title("导出当前帧 PNG · 不含字幕和批注")
-            .add_filter("PNG 图片", &["png"])
-            .set_file_name(suggested(&file_name))
-            .blocking_save_file()
+        let Some(path) = raster::destination(
+            &app,
+            "导出当前帧 PNG · 不含字幕和批注",
+            suggested(&file_name),
+        )?
         else {
             return Ok(None);
         };
-        let mut path = path
-            .into_path()
-            .map_err(|_| failed("请选择本地 PNG 文件。"))?;
-        if path.extension().is_none() {
-            path.set_extension("png");
-        }
         frame.save(&project, &path)?;
         Ok(Some(path.to_string_lossy().into_owned()))
     })

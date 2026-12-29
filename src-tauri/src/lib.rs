@@ -30,6 +30,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(commands::ExportJob::default())
         .manage(mix::MixJobs::default())
+        .manage(media::still::storyboard::StoryboardJobs::default())
         .manage(archive::ArchiveJobs::default())
         .manage(preview::PreviewJobs::default())
         .plugin(tauri_plugin_dialog::init())
@@ -59,6 +60,9 @@ pub fn run() {
             commands::save_project,
             commands::export_document_cmd,
             media::still::export_still,
+            media::still::storyboard::render_storyboard,
+            media::still::storyboard::cancel_storyboard,
+            media::still::storyboard::save_storyboard,
             commands::probe_local_files,
             filmstrip::preview_sheet,
             preview::prepare_preview_proxy_cmd,
