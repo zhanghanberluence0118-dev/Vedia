@@ -17,7 +17,7 @@ export function isTauriEnv(): boolean {
 }
 
 export function toPlayableUrl(localPath: string | null | undefined): string | null {
-  if (!localPath) return null;
+  if (!localPath || localPath.startsWith("offline://")) return null;
   if (localPath.startsWith("blob:")) {
     return localPath;
   }

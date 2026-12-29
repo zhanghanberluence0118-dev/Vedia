@@ -1,4 +1,6 @@
 import type { WorkspaceLayout } from "./useWorkspaceLayout";
+import { useBrowserTransfer } from "./useBrowserTransfer";
+import { offlineIds } from "../lib/projectMedia";
 import { DocumentBar } from "./DocumentBar";
 import { useWorkbenchCommands } from "../lib/commands";
 import type { ReviewItem } from "../lib/director";
@@ -36,6 +38,16 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   const [saved, setSaved] = useState<Project | null>(project);
   const [menu, setMenu] = useState(false);
   const dirty = saved !== project;
+  const transfer = useBrowserTransfer();
+  useEffect(() => {
+    if (isTauriEnv() || !dirty) return;
+    function leave(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener("beforeunload", leave);
+    return () => window.removeEventListener("beforeunload", leave);
+  }, [dirty]);
   const recovery = useRecovery(project, dirty);
   const hasRecovery = recovery.drafts.length > 0;
   const showMenu = () => {
@@ -153,38 +165,101 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     if (!isTauriEnv() && sample) void openExample(sample);
   }, []);
   const handleOpen = async () => {
+    const state = useWorkbenchStore.getState();
+    if (state.busyLabel) return;
+    state.setIsPlaying(false);
+    let nativePicker = false;
     try {
+      if (!isTauriEnv()) {
+        // Open the file picker in the originating gesture. Only ask about
+        // replacing an edit once a valid package is ready to be adopted.
+        const next = await transfer.open();
+        if (!next) return;
+        let adopted = false;
+        try {
+          if (useWorkbenchStore.getState().project !== state.project) {
+            showToast("info", "工程有新修改，已停止打开文件。");
+            return;
+          }
+          if (!(await confirmReplace())) return;
+          if (useWorkbenchStore.getState().project !== state.project) return;
+          const offline = offlineIds(next.project).length;
+          recovery.switchDocument();
+          loadProject(next.project, null);
+          adopted = true;
+          setSaved(next.project);
+          if (offline)
+            showToast("info", "已打开工程，" + offline + " 项素材需要在素材管理中重新连接。");
+          else showToast("success", "已打开「" + next.project.name + "」");
+        } finally {
+          if (!adopted) next.release();
+        }
+        return;
+      }
       if (!(await confirmReplace())) return;
-      useWorkbenchStore.getState().setIsPlaying(false);
+      nativePicker = true;
       setBusy("正在打开工程…");
       const res = await openProjectDialog();
-      if (res) {
-        recovery.switchDocument();
-        loadProject(res.project, res.path);
-        setSaved(res.project);
-        showToast("success", `已打开工程：${res.project.name}`);
+      if (!res) return;
+      if (useWorkbenchStore.getState().project !== state.project) {
+        showToast("info", "工程有新修改，已停止打开文件。");
+        return;
       }
+      recovery.switchDocument();
+      loadProject(res.project, res.path);
+      setSaved(res.project);
+      showToast("success", "已打开「" + res.project.name + "」");
     } catch (err) {
-      showToast("error", `打开失败：${errorMessage(err)}`);
+      showToast("error", "打开失败。" + errorMessage(err));
     } finally {
-      setBusy(null);
+      if (nativePicker) setBusy(null);
     }
   };
 
   const handleSave = async (asCopy = false) => {
+    const state = useWorkbenchStore.getState();
+    if (state.busyLabel) return;
+    const snapshot = state.project;
+    const native = isTauriEnv();
     try {
-      useWorkbenchStore.getState().finishEditing();
+      state.finishEditing();
+      if (!native) {
+        const file = await transfer.save(snapshot);
+        if (!file) return;
+        if (useWorkbenchStore.getState().project !== snapshot) {
+          showToast("info", "已开始下载先前版本，最新修改尚未保存。");
+          return;
+        }
+        // A browser download has no completion callback. Keep recovery and
+        // the dirty flag until the editor confirms they received this copy.
+        showToast(
+          "info",
+          "已开始下载「" + file + "」",
+          snapshot !== saved
+            ? {
+                project: snapshot,
+                label: "已收到文件",
+                run: () => setSaved(snapshot),
+              }
+            : undefined,
+        );
+        return;
+      }
       setBusy("正在保存工程…");
-      const res = await saveProjectDialog(project, asCopy ? null : projectPath);
+      const res = await saveProjectDialog(snapshot, asCopy ? null : state.projectPath);
       if (res) {
+        if (useWorkbenchStore.getState().project !== snapshot) {
+          showToast("info", "已保存先前版本，最新修改尚未保存。");
+          return;
+        }
         setProjectPath(res.path);
-        setSaved(project);
-        showToast("success", `已保存到 ${res.path}`);
+        setSaved(snapshot);
+        showToast("success", "已保存到 " + res.path);
       }
     } catch (err) {
-      showToast("error", `保存失败：${errorMessage(err)}`);
+      showToast("error", "保存失败。" + errorMessage(err));
     } finally {
-      setBusy(null);
+      if (native) setBusy(null);
     }
   };
 

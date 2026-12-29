@@ -199,6 +199,17 @@ function pushHistory(
   ];
 }
 
+interface NoticeAction {
+  label: string;
+  run: () => void;
+  project: Project;
+}
+
+export interface BusyAction {
+  cancel: () => void;
+  percent?: number;
+}
+
 interface WorkbenchState extends ShotSelection {
   project: Project;
   projectPath: string | null;
@@ -213,17 +224,23 @@ interface WorkbenchState extends ShotSelection {
   playMarked: () => void;
   shuttle: (direction: 1 | -1) => void;
   toolchain: ToolchainStatus | null;
-  toast: { type: "info" | "success" | "error"; text: string; undoProject?: Project } | null;
+  toast: {
+    type: "info" | "success" | "error";
+    text: string;
+    undoProject?: Project;
+    action?: NoticeAction;
+  } | null;
   busyLabel: string | null;
+  busyAction?: BusyAction;
   editGroup: { key: string; time: number } | null;
   finishEditing: () => void;
   undoStack: EditSnapshot[];
   redoStack: EditSnapshot[];
 
   setToolchain: (status: ToolchainStatus) => void;
-  showToast: (type: "info" | "success" | "error", text: string) => void;
+  showToast: (type: "info" | "success" | "error", text: string, action?: NoticeAction) => void;
   clearToast: () => void;
-  setBusy: (label: string | null) => void;
+  setBusy: (label: string | null, action?: BusyAction) => void;
   setPlayheadUs: (us: number) => void;
   setIsPlaying: (playing: boolean) => void;
   applyTrim: (request: TrimRequest) => void;
@@ -463,9 +480,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   redoStack: [],
 
   setToolchain: (toolchain) => set({ toolchain }),
-  showToast: (type, text) => set({ toast: { type, text } }),
+  showToast: (type, text, action) => set({ toast: { type, text, action } }),
   clearToast: () => set({ toast: null }),
-  setBusy: (busyLabel) => set({ busyLabel }),
+  setBusy: (busyLabel, busyAction) => set({ busyLabel, busyAction }),
   setPlayheadUs: (playheadUs) => set({ playheadUs: Math.max(0, playheadUs) }),
   applyTrim: (request) =>
     set((state) => {

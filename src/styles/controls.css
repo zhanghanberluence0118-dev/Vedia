@@ -180,7 +180,19 @@
 .vd-notice-action:hover {
   background: var(--tint);
 }
+.vd-busy-percent {
+  font-variant-numeric: tabular-nums;
+  min-width: 3.2em;
+  text-align: right;
+  color: var(--secondary);
+}
+.vd-busy .vd-notice-action {
+  pointer-events: auto;
+  margin: -4px -5px -4px 0;
+  border-radius: 14px;
+}
 .vd-busy {
+  width: max-content;
   bottom: calc(20px + var(--safe-bottom));
   left: 50%;
   transform: translateX(-50%);
