@@ -1,3 +1,4 @@
+import type { BrowserRenderMaxEdge } from "./browserRenderPlan";
 import type { Project } from "../types/vedia";
 
 export const formats = {
@@ -9,11 +10,15 @@ export const formats = {
 export type DeliveryFormat = keyof typeof formats;
 export type DeliveryRange = { startUs: number; endUs: number };
 export type BrowserFormat = "webm" | "mp4";
+export interface ReviewEncoding {
+  format: BrowserFormat;
+  maxEdge: BrowserRenderMaxEdge;
+}
 export type Deliver = (
   output: Project,
   range?: DeliveryRange,
   subtitle?: boolean,
-  container?: BrowserFormat,
+  encoding?: ReviewEncoding,
 ) => void;
 
 /** Derive export-only settings. Never mark the source edit dirty. */

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, X } from "lucide-react";
 import { errorMessage, isTauriEnv, pickAndProbeMedia } from "../lib/api";
-import { planBrowserRender, type BrowserRenderPlan } from "../lib/browserRenderPlan";
+import { browserRenderSize, planBrowserRender, type BrowserRenderPlan } from "../lib/browserRenderPlan";
 import {
   type BrowserFormat,
   type Deliver,
@@ -125,6 +125,11 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
   const mp4 = browser && container === "mp4";
   const [selection, selectRange] = useState(false);
   const [size, setSize] = useState(0);
+  const high = browser && size === 1920;
+  const maxEdge = high ? 1920 : 1280;
+  // Keep the source dimensions intact on the high preset. The renderer
+  // fits to the 1080p frame once, including portrait and nonstandard crops.
+  const resize = high ? 0 : size;
   const [subtitle, includeSubtitle] = useState<boolean>();
   const shots = assembleEpisode(project);
   const total = episodeLength(shots);
@@ -144,17 +149,22 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
   const attach = video && (subtitle ?? (!browser && captions)) && dialogue;
   const captionMode = attach ? (captions ? "enabled" : "all") : "none";
   const output = useMemo(
-    () => (video ? videoOutput(project, size, browser, captionMode) : project),
-    [project, size, browser, video, captionMode],
+    () => (video ? videoOutput(project, resize, browser, captionMode) : project),
+    [project, resize, browser, video, captionMode],
   );
   const web = useMemo(() => {
     if (!browser) return {};
+    let dimensions;
+    let offerHigh = false;
     try {
-      return { plan: planBrowserRender(output, range) };
+      dimensions = browserRenderSize(output.settings, maxEdge);
+      const full = browserRenderSize(project.settings, 1920);
+      offerHigh = Math.max(full.width, full.height) > 1280;
+      return { plan: planBrowserRender(output, range, maxEdge), offerHigh };
     } catch (error) {
-      return { error: errorMessage(error) };
+      return { dimensions, offerHigh, error: errorMessage(error) };
     }
-  }, [browser, output, range]);
+  }, [browser, output, range, maxEdge, project.settings]);
   const issues = useMemo(
     () => (missing ? reviewEpisode(output, missing, range, video, !video || attach) : []),
     [output, missing, range, video, attach],
@@ -169,7 +179,7 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
     issues.some((i) => i.blocking);
   const { width, height, fps } = project.settings;
   const rate = Number((1e6 / frameUs(fps)).toFixed(3));
-  const dimensions = web.plan ?? output.settings;
+  const dimensions = web.plan ?? web.dimensions ?? output.settings;
   const episode = project.episodes.find((e) => e.id === project.active_episode_id);
   const sizes = browser
     ? [960, 640].filter((s) => s < Math.max(width, height))
@@ -270,6 +280,7 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
                       onChange={(e) => setSize(+e.target.value)}
                       aria-label="输出尺寸"
                     >
+                      {web.offerHigh && <option value={1920}>高清</option>}
                       <option value={0}>
                         {browser && Math.max(width, height) > 1280 ? "长边 1280" : "工程原尺寸"}
                       </option>
@@ -281,7 +292,7 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
                     </select>
                     <ChevronDown size={13} aria-hidden />
                   </div>
-                  <output>
+                  <output aria-label="像素尺寸">
                     {dimensions.width} × {dimensions.height}
                   </output>
                 </div>
@@ -327,7 +338,9 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
             <span>{web.plan?.hasAudio === false ? "无音轨" : browser && !mp4 ? "Opus" : "AAC"}</span>
           )}
           {web.plan && <span>{web.plan.frames} 帧</span>}
-          {browser && <span className="delivery-limit">单次最长 60 秒</span>}
+          {browser && (
+            <span className="delivery-limit">{high ? "最多 20 秒 · 600 帧" : "单次最长 60 秒"}</span>
+          )}
         </div>
         {support.checking && <p role="status">正在检查此设备的 MP4 编码能力…</p>}
         {support.error && (
@@ -352,7 +365,8 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
           className="vd-button is-primary"
           disabled={blocked}
           onClick={() => {
-            if (!blocked) proceed(output, range, attach, browser ? container : undefined);
+            if (!blocked)
+              proceed(output, range, attach, browser ? { format: container, maxEdge } : undefined);
           }}
         >
           {working || support.checking || (!missing && !error)

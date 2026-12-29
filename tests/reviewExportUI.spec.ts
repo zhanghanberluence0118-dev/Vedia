@@ -301,3 +301,94 @@ test("切换格式会取消检查，迟来的失败不能禁用 WebM 或越过�
   await page.keyboard.press("Escape");
   await snapshotKept(page);
 });
+
+test("高清须明确选用，输出纵向的实际画幅，保留音频且不改动工程", async ({ page }, info) => {
+  test.setTimeout(65000);
+  const dialog = await load(page);
+  await expect(dialog.getByRole("option", { name: "高清" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.evaluate(async () => {
+    // @ts-expect-error Browser-resolved Vite module.
+    const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    const state = store.getState();
+    state.updateProjectMeta({ aspect: "9:16" });
+    state.setMark("clear");
+    state.setPlayheadUs(120000);
+    state.setMark("in");
+    state.setPlayheadUs(440000);
+    state.setMark("out");
+    Object.assign(window, { beforeDelivery: store.getState() });
+  });
+  await page.keyboard.press("Control+e");
+  await dialog.getByText("标记区间", { exact: true }).click();
+  const input = dialog.getByLabel("输出尺寸");
+  await expect(input).toHaveValue("0");
+  await expect(dialog.getByLabel("像素尺寸")).toHaveText("720 × 1280");
+  await input.selectOption("1920");
+  await expect(dialog.getByLabel("像素尺寸")).toHaveText("1080 × 1920");
+  await expect(dialog).toContainText("最多 20 秒");
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    dialog.getByRole("button", { name: "仍然导出" }).click(),
+  ]);
+  const file = info.outputPath("portrait.webm");
+  await download.saveAs(file);
+  const { streams } = JSON.parse(
+    execFileSync("ffprobe", ["-v", "error", "-count_frames", "-show_streams", "-of", "json", file], {
+      encoding: "utf8",
+    }),
+  );
+  expect(streams[0]).toMatchObject({
+    codec_name: "vp8",
+    width: 1080,
+    height: 1920,
+    nb_read_frames: "9",
+  });
+  expect(streams[1]).toMatchObject({ codec_name: "opus", sample_rate: "48000", channels: 2 });
+  await snapshotKept(page);
+});
+
+test("高清超帧数后允许改选区间或标准尺寸，恢复可用并重新验证 MP4 编码能力", async ({ page }) => {
+  const dialog = await load(page);
+  await page.keyboard.press("Escape");
+  await page.evaluate(async () => {
+    // @ts-expect-error Browser-resolved Vite module.
+    const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    const state = store.getState();
+    const project = structuredClone(state.project);
+    Object.assign(project.settings, { width: 3840, height: 2160, fps: "60/1" });
+    state.loadProject(project, null);
+    state.setMark("in");
+    state.setPlayheadUs(300000);
+    state.setMark("out");
+    const mock = window as any;
+    mock.checked = [];
+    Object.defineProperty(window, "VideoEncoder", {
+      value: class {
+        static async isConfigSupported(config: { width: number }) {
+          mock.checked.push(config.width);
+          return { supported: false };
+        }
+      },
+    });
+    mock.beforeDelivery = store.getState();
+  });
+  await page.keyboard.press("Control+e");
+  const input = dialog.getByLabel("输出尺寸");
+  await expect(dialog.getByLabel("像素尺寸")).toHaveText("1280 × 720");
+  await input.selectOption("1920");
+  await expect(dialog.getByLabel("像素尺寸")).toHaveText("1920 × 1080");
+  await expect(dialog.getByRole("alert")).toContainText("600 帧");
+  await expect(dialog.getByRole("button", { name: "暂时无法导出" })).toBeDisabled();
+  await dialog.getByRole("radio", { name: "MP4" }).check();
+  expect(await page.evaluate(() => (window as any).checked)).toEqual([]);
+  await dialog.getByText("标记区间", { exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).checked)).toContain(1920);
+  await input.selectOption("0");
+  await expect.poll(() => page.evaluate(() => (window as any).checked)).toContain(1280);
+  await dialog.getByRole("button", { name: "改用 WebM" }).click();
+  await dialog.getByText("整集", { exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "仍然导出" })).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await snapshotKept(page);
+});

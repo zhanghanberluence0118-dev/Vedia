@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "../lib/api";
 import { downloadBlob } from "../lib/browserFiles";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
-import { formats, type BrowserFormat } from "../lib/delivery";
+import { formats, type BrowserFormat, type ReviewEncoding } from "../lib/delivery";
 import type { Project } from "../types/vedia";
 import type { BrowserRenderRange } from "../lib/browserRenderPlan";
 
@@ -15,7 +15,7 @@ export function useReviewDelivery() {
     output: Project,
     range?: BrowserRenderRange,
     subtitle = false,
-    container: BrowserFormat = "webm",
+    encoding: ReviewEncoding = { format: "webm", maxEdge: 1280 },
   ) {
     const state = useWorkbenchStore.getState();
     if (controller.current || state.busyLabel) return;
@@ -23,8 +23,8 @@ export function useReviewDelivery() {
     controller.current = current;
     const { signal } = current;
     state.setIsPlaying(false);
-    setFormat(container);
-    state.setBusy("正在导出 " + formats[container] + "…");
+    setFormat(encoding.format);
+    state.setBusy("正在导出 " + formats[encoding.format] + "…");
     setProgress(0);
     try {
       const { buildReviewFile } = await import("../lib/browserDelivery");
@@ -32,7 +32,7 @@ export function useReviewDelivery() {
       const { file, name } = await buildReviewFile(output, subtitle, {
         range,
         signal,
-        format: container,
+        ...encoding,
         onProgress: (value) => {
           if (!signal.aborted) setProgress(value);
         },

@@ -15,9 +15,7 @@ export async function buildReviewFile(
     ? (await import("./browserDocuments")).subtitles(assembleEpisode(project), range)
     : null;
   const { blob, extension } = await renderBrowser(project, projectBlob, {
-    signal,
-    range,
-    format: options.format,
+    ...options,
     onProgress: (percent) => onProgress?.(caption ? Math.floor(percent * 0.95) : percent),
   });
   if (!caption) return { file: blob, name: name + "." + extension };

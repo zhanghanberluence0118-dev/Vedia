@@ -386,7 +386,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     setReview(kind);
   };
   const closeReview = () => setReview(null);
-  const proceed: Deliver = (output, range, subtitle, container) => {
+  const proceed: Deliver = (output, range, subtitle, encoding) => {
     if (!review) return;
     closeReview();
     const render: Record<DeliveryFormat, Deliver> = {
@@ -395,7 +395,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
       jianying: handleExportJianying,
       fcpxml: handleExportFcpxml,
     };
-    render[review](output, range, subtitle, container);
+    render[review](output, range, subtitle, encoding);
   };
 
   const importScript = () => {
