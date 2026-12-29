@@ -15,6 +15,9 @@ export function Modal({
   className = "",
   close,
   dismissOutside,
+  onPaste,
+  onCopy,
+  onKeyDown,
   children,
 }: {
   label: string;
@@ -22,6 +25,9 @@ export function Modal({
   className?: string;
   close?: () => void;
   dismissOutside?: boolean;
+  onPaste?: React.ClipboardEventHandler<HTMLDialogElement>;
+  onCopy?: React.ClipboardEventHandler<HTMLDialogElement>;
+  onKeyDown?: React.KeyboardEventHandler<HTMLDialogElement>;
   children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -47,6 +53,9 @@ export function Modal({
       className={"vd-modal " + className}
       aria-label={label}
       aria-describedby={describedBy}
+      onPaste={onPaste}
+      onCopy={onCopy}
+      onKeyDown={onKeyDown}
       onCancel={(e) => {
         // React propagates cancel through portals. Escape belongs to the
         // topmost dialog, even when both are mounted by the same component.

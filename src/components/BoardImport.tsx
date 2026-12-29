@@ -15,6 +15,7 @@ import { boardDirectory, importBoard } from "../lib/boardImport";
 import { boardPlan, type BoardDestination } from "../lib/boardPlacement";
 import { browserMediaAccept } from "../lib/browserMedia";
 import { safeStem } from "../lib/browserFiles";
+import { shortcutText } from "../lib/keys";
 import { chooseLocalFiles } from "../lib/localFile";
 import { errorMessage, isTauriEnv } from "../lib/api";
 import { useWorkbenchStore as store } from "../store/useWorkbenchStore";
@@ -44,6 +45,10 @@ const fields = [
   ["margin", "外边距"],
 ] as const;
 const number = (value: string) => (value.trim() === "" ? NaN : Number(value));
+const sceneName = (file: string) =>
+  Array.from(safeStem(file.replace(/\.[^.]+$/, "")))
+    .slice(0, 48)
+    .join("");
 const reading = "正在读取分镜图…";
 const importing = "正在提取分镜…";
 
@@ -70,8 +75,13 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
   const [path, setPath] = useState("");
   const task = useRef<Task | null>(null);
   const bitmap = useRef<ImageBitmap | null>(null);
+  const chooseButton = useRef<HTMLButtonElement>(null);
   const desktop = isTauriEnv();
   const busy = !!status;
+  useEffect(() => {
+    if (!busy && !source && document.activeElement === document.body)
+      chooseButton.current?.focus({ preventScroll: true });
+  }, [busy, source]);
 
   useEffect(
     () => () => {
@@ -138,7 +148,33 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
     else close();
   }
 
-  async function read(dropped?: File[]) {
+  function paste(e: React.ClipboardEvent<HTMLDialogElement>) {
+    if (
+      e.defaultPrevented ||
+      task.current ||
+      !(e.target instanceof Element) ||
+      e.target.closest("dialog") !== e.currentTarget ||
+      e.target.closest("input,textarea,[contenteditable=true]")
+    )
+      return;
+    // Only handle image files actually delivered with the user's paste.
+    // Ignore text, HTML and remote image addresses, and never poll the clipboard.
+    if (!e.clipboardData) return;
+    const files = Array.from(e.clipboardData.files);
+    if (!files.length) {
+      for (const item of Array.from(e.clipboardData.items ?? [])) {
+        if (item.kind !== "file") continue;
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (!files.some((file) => file.type.startsWith("image/"))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void read(files, true);
+  }
+
+  async function read(dropped?: File[], pasted = false) {
     if (task.current) return;
     const work = (task.current = { controller: new AbortController(), writing: false });
     const { signal } = work.controller;
@@ -163,7 +199,8 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
       };
       bitmap.current?.close();
       bitmap.current = image;
-      setSource({ image, name: file.name, suggested });
+      const name = pasted && (!file.name || file.name === "image.png") ? "粘贴的分镜图" : file.name;
+      setSource({ image, name, suggested });
       // Replacing the image is often used to bring in a second pass. Preserve
       // any manually adjusted grid and offer the new measurements alongside.
       if (!customized.current) setValues(suggested ?? initialGrid);
@@ -172,11 +209,7 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
           ? { values: initialGrid, skipped: new Set() }
           : undefined,
       );
-      setTitle(
-        Array.from(safeStem(file.name.replace(/\.[^.]+$/, "")))
-          .slice(0, 48)
-          .join(""),
-      );
+      if (!source || title === sceneName(source.name)) setTitle(sceneName(name));
       setSkipped(new Set());
     } catch (e) {
       if (!signal.aborted) setError(errorMessage(e));
@@ -238,7 +271,12 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
   const footerText =
     source && cells.length ? cells[0].width + " × " + cells[0].height + " 像素 / 格" : "";
   return (
-    <Modal label="拆分分镜图" className={"board-import" + (source ? " has-board" : "")} close={cancel}>
+    <Modal
+      label="拆分分镜图"
+      className={"board-import" + (source ? " has-board" : "")}
+      close={cancel}
+      onPaste={paste}
+    >
       <header>
         <button
           className="vd-icon"
@@ -256,7 +294,12 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
             <span className="board-file" title={source.name}>
               {source.name}
             </span>
-            <button className="vd-button is-quiet" disabled={busy} onClick={() => void read()}>
+            <button
+              className="vd-button is-quiet"
+              disabled={busy}
+              title={"更换图片，也可按 " + shortcutText("⌘V") + " 粘贴"}
+              onClick={() => void read()}
+            >
               <Replace size={14} />
               更换
             </button>
@@ -270,6 +313,7 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
         <div className="board-start">
           <button
             className={over ? "is-over" : ""}
+            ref={chooseButton}
             aria-label="选择分镜图"
             disabled={busy}
             onClick={() => void read()}
@@ -291,12 +335,14 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
               <Grid2X2 size={29} strokeWidth={1.4} />
             )}
             <strong>{busy ? status : "选择分镜图"}</strong>
-            <span>{!desktop && "或将图片拖到这里 · "}PNG、JPEG、WebP、BMP</span>
+            <span>
+              {!desktop && "可拖入图片，"}按 {shortcutText("⌘V")} 粘贴
+            </span>
           </button>
           {error ? (
             <p role="alert">{error}</p>
           ) : (
-            <p>按网格拆成独立画面，可逐镜排列或加入版本池。原图会保留。</p>
+            <p>支持 PNG、JPEG、WebP 和 BMP，可逐镜排列或加入版本池。</p>
           )}
         </div>
       ) : (

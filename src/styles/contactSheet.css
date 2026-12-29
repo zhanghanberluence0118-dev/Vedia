@@ -253,6 +253,17 @@ dialog.sheet-export[open] {
     display: none;
   }
 }
+@media (max-width: 400px) {
+  .sheet-export > footer {
+    padding-inline: 10px;
+    gap: 6px;
+  }
+  .sheet-export > footer button {
+    min-width: 0;
+    padding-inline: 8px;
+    flex: 1;
+  }
+}
 @media (max-width: 580px) and (max-height: 640px) {
   .sheet-preview {
     height: clamp(116px, 28dvh, 158px);

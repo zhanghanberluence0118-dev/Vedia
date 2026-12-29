@@ -71,6 +71,14 @@ export function BoardPreview({
   const skipped = cells.map((_, i) => i).filter((i) => !indices.has(i));
   const focusIndex = cursor >= cells.length ? 0 : cursor;
   useLayoutEffect(() => {
+    // Loading disables the previous button. Restore keyboard navigation if
+    // the browser dropped focus, without pulling it from a form field.
+    if (!disabled && document.activeElement === document.body)
+      surface.current
+        ?.querySelector<HTMLButtonElement>('button[tabindex="0"]')
+        ?.focus({ preventScroll: true });
+  }, [disabled, image]);
+  useLayoutEffect(() => {
     const el = canvas.current!;
     el.width = Math.max(1, Math.round(image.width * pixelScale));
     el.height = Math.max(1, Math.round(image.height * pixelScale));

@@ -6,6 +6,7 @@ import { assembleEpisode, useWorkbenchStore as store } from "../store/useWorkben
 import type { Project } from "../types/vedia";
 import { errorMessage, isTauriEnv } from "../lib/api";
 import { seekTo } from "../lib/monitor";
+import { shortcutText } from "../lib/keys";
 import {
   SheetFault,
   gridCapacity,
@@ -30,6 +31,18 @@ type Plate = { plan: SheetPlan; image: SheetImage };
 type Preview = Plate & { url: string; titled: boolean };
 type Failure = { plan: SheetPlan; error: SheetFault; titled?: boolean };
 const problem = (e: unknown) => (e instanceof SheetFault ? e : new SheetFault(errorMessage(e)));
+
+function canCopyPng() {
+  try {
+    return (
+      typeof navigator.clipboard?.write === "function" &&
+      typeof ClipboardItem === "function" &&
+      (typeof ClipboardItem.supports !== "function" || ClipboardItem.supports("image/png"))
+    );
+  } catch {
+    return false;
+  }
+}
 
 function usePreview(plan: SheetPlan | undefined, titled: boolean) {
   const [grid, setGrid] = useState<Plate>();
@@ -118,6 +131,9 @@ export default function ContactSheet({ project, documentSerial, close }: Props) 
   const [page, go] = useState(0);
   const [revision, retry] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [canCopy] = useState(canCopyPng);
+  const copying = useRef<Preview>();
+  const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<{ error?: boolean; text: string }>();
   const savingTask = useRef<AbortController>();
   const range = ranges[scope];
@@ -135,16 +151,79 @@ export default function ContactSheet({ project, documentSerial, close }: Props) 
   const issue = fault ?? error;
   useEffect(() => {
     setMessage(undefined);
+    setPending(false);
+    return () => {
+      copying.current = undefined;
+    };
   }, [plan, titled]);
   useEffect(() => () => savingTask.current?.abort(), []);
   function current() {
     const state = store.getState();
     return state.documentSerial === documentSerial && state.project === project;
   }
+  async function copyPicture() {
+    if (
+      !canCopy ||
+      !preview ||
+      issue ||
+      copying.current ||
+      savingTask.current ||
+      store.getState().busyLabel ||
+      !current()
+    )
+      return;
+    copying.current = preview;
+    setPending(true);
+    setMessage(undefined);
+    try {
+      // Reuse the exact decoded preview. No async conversion before the write:
+      // WebKit requires a direct user gesture for image clipboard access.
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": preview.image.blob })]);
+      if (copying.current === preview && current()) {
+        const label = pages > 1 ? "已复制第 " + (page + 1) + " 张分镜图" : "已复制分镜图";
+        setMessage({ text: label + " · " + preview.image.width + " × " + preview.image.height });
+      }
+    } catch {
+      if (copying.current === preview && current())
+        setMessage({ error: true, text: "无法复制图片，可直接导出 PNG。" });
+    } finally {
+      if (copying.current === preview) {
+        copying.current = undefined;
+        setPending(false);
+      }
+    }
+  }
+  function copyShortcut(
+    e: React.KeyboardEvent<HTMLDialogElement> | React.ClipboardEvent<HTMLDialogElement>,
+  ) {
+    if (
+      "code" in e &&
+      (e.nativeEvent.isComposing ||
+        e.code !== "KeyC" ||
+        !(e.metaKey || e.ctrlKey) ||
+        e.shiftKey ||
+        e.altKey)
+    )
+      return;
+    if (
+      !canCopy ||
+      !preview ||
+      e.defaultPrevented ||
+      !(e.target instanceof Element) ||
+      e.target.closest("dialog") !== e.currentTarget ||
+      e.target.closest("input,textarea,[contenteditable=true]") ||
+      window.getSelection()?.toString()
+    )
+      return;
+    e.preventDefault();
+    if (!("repeat" in e && e.repeat)) void copyPicture();
+  }
   async function save() {
     if (!preview || savingTask.current || store.getState().busyLabel || !current()) return;
     const state = store.getState();
     const controller = new AbortController();
+    copying.current = undefined;
+    setPending(false);
     savingTask.current = controller;
     const label = "正在保存分镜图…";
     setSaving(true);
@@ -189,7 +268,13 @@ export default function ContactSheet({ project, documentSerial, close }: Props) 
     : "";
   const remaining = plan ? plan.grid.rows * plan.grid.columns - plan.cells.length : 0;
   return (
-    <Modal className="sheet-export" label="导出分镜图" close={saving ? undefined : close}>
+    <Modal
+      className="sheet-export"
+      label="导出分镜图"
+      close={saving ? undefined : close}
+      onKeyDown={copyShortcut}
+      onCopy={copyShortcut}
+    >
       <header>
         <h2>导出分镜图</h2>
         <button disabled={saving} className="vd-icon" onClick={close} aria-label="关闭分镜图">
@@ -325,6 +410,19 @@ export default function ContactSheet({ project, documentSerial, close }: Props) 
         <button className="vd-button" disabled={saving} onClick={close}>
           返回剪辑
         </button>
+        {canCopy && (
+          <button
+            className="vd-button"
+            disabled={!preview || !!issue || saving}
+            aria-disabled={pending || undefined}
+            aria-busy={pending || undefined}
+            title={"复制整张分镜图 (" + shortcutText("⌘C") + ")"}
+            aria-label="复制整张分镜图"
+            onClick={() => void copyPicture()}
+          >
+            {pending ? "复制中…" : "复制整张"}
+          </button>
+        )}
         <button
           className="vd-button is-primary"
           disabled={!preview || !!issue || saving}
