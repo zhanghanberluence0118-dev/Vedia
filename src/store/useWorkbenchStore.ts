@@ -11,6 +11,7 @@ import { freeze, produce } from "immer";
 import { placeBoard, type BoardSettings } from "../lib/boardPlacement";
 import { addImports, lastTakeNumber, type ShotAsset } from "../lib/folderImport";
 import { mediaIndex, validMedia } from "../lib/mediaManager";
+import { mediaPosition } from "../lib/mediaPosition";
 import { reuseSelection } from "../lib/mediaLibrary";
 import { validTrim, type SourceTrim } from "../lib/source";
 import type { DialogueChange } from "../lib/subtitles";
@@ -371,6 +372,26 @@ function restoreSelection(
     playbackRate: 1,
     marks: position?.marks ?? {},
     isPlaying: false,
+    loopRange: null,
+  };
+}
+
+// Take edits keep the same ordered shot IDs and therefore the exact
+// selection, including its anchor. Explicit audition can then override
+// the cursor and start its own loop without losing the marked range.
+function retainMediaPosition(state: WorkbenchState, next: Partial<WorkbenchState>) {
+  if (next.project === state.project || !next.project) return next;
+  return {
+    ...next,
+    ...mediaPosition(
+      assembleEpisode(state.project),
+      assembleEpisode(next.project),
+      state.playheadUs,
+      state.marks,
+      state.project.settings.fps,
+    ),
+    isPlaying: false,
+    playbackRate: 1,
     loopRange: null,
   };
 }
@@ -1044,45 +1065,48 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   attachAssetsToShot: (shotId, slot, assets) =>
     set((state) =>
-      mutateProject(state, slot === "picture" ? "导入画面" : "导入配音", (p) => {
-        const shot = findShot(p, shotId);
-        if (!shot || !assets.length) return;
-        const list = slot === "picture" ? shot.picture_takes : shot.voice_takes;
-        let version = lastTakeNumber(list);
-        // The previous revision has a cached media index. Only track new
-        // IDs for this gesture, even with thousands of existing originals.
-        const existing = indexAssets(state.project.assets);
-        const incoming = new Map<string, Asset>();
-        const created_at = new Date().toISOString();
-        const batch: Take[] = [];
-        for (const candidate of assets) {
-          let asset = existing.get(candidate.id) ?? incoming.get(candidate.id);
-          if (!asset) {
-            asset = candidate;
-            incoming.set(asset.id, asset);
+      retainMediaPosition(
+        state,
+        mutateProject(state, slot === "picture" ? "导入画面" : "导入配音", (p) => {
+          const shot = findShot(p, shotId);
+          if (!shot || !assets.length) return;
+          const list = slot === "picture" ? shot.picture_takes : shot.voice_takes;
+          let version = lastTakeNumber(list);
+          // The previous revision has a cached media index. Only track new
+          // IDs for this gesture, even with thousands of existing originals.
+          const existing = indexAssets(state.project.assets);
+          const incoming = new Map<string, Asset>();
+          const created_at = new Date().toISOString();
+          const batch: Take[] = [];
+          for (const candidate of assets) {
+            let asset = existing.get(candidate.id) ?? incoming.get(candidate.id);
+            if (!asset) {
+              asset = candidate;
+              incoming.set(asset.id, asset);
+            }
+            batch.push({
+              id: uid(),
+              asset_id: asset.id,
+              label: "v" + ++version,
+              trim_in_us: 0,
+              trim_out_us: asset.duration_us,
+              volume: 1.0,
+              rating: "normal",
+              note: "",
+              created_at,
+            });
           }
-          batch.push({
-            id: uid(),
-            asset_id: asset.id,
-            label: "v" + ++version,
-            trim_in_us: 0,
-            trim_out_us: asset.duration_us,
-            volume: 1.0,
-            rating: "normal",
-            note: "",
-            created_at,
-          });
-        }
-        for (const asset of incoming.values()) p.assets.push(asset);
-        const last = batch[batch.length - 1].id;
-        if (slot === "picture") {
-          shot.picture_takes = list.concat(batch);
-          shot.active_picture_id = last;
-        } else {
-          shot.voice_takes = list.concat(batch);
-          shot.active_voice_id = last;
-        }
-      }),
+          for (const asset of incoming.values()) p.assets.push(asset);
+          const last = batch[batch.length - 1].id;
+          if (slot === "picture") {
+            shot.picture_takes = list.concat(batch);
+            shot.active_picture_id = last;
+          } else {
+            shot.voice_takes = list.concat(batch);
+            shot.active_voice_id = last;
+          }
+        }),
+      ),
     ),
 
   activateTake: (shotId, slot, takeId) =>
@@ -1104,7 +1128,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             }
           });
       const preview = previewTake(next.project!, shotId, state.contextLoopEnabled);
-      return preview ? { ...next, ...preview } : state;
+      return preview ? { ...retainMediaPosition(state, next), ...preview } : state;
     }),
 
   applySourceTrim: ({ project, shotId, takeId, slot, trim_in_us, trim_out_us, choose }) =>
@@ -1138,17 +1162,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
       if (choose) {
         const preview = previewTake(next.project!, shotId, state.contextLoopEnabled);
-        return preview ? { ...next, ...preview } : state;
+        return preview ? { ...retainMediaPosition(state, next), ...preview } : state;
       }
       // Editing an unused candidate leaves program selection and time intact.
-      if (!current) return next;
-      return {
-        ...next,
-        ...restoreSelection(next.project!, shotId, {
-          playheadUs: state.playheadUs,
-          marks: state.marks,
-        }),
-      };
+      return current ? retainMediaPosition(state, next) : next;
     }),
 
   updateTake: (shotId, slot, takeId, patch) =>
@@ -1172,28 +1189,31 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   deleteTake: (shotId, slot, takeId) =>
     set((state) =>
-      mutateProject(state, slot === "picture" ? "移除画面" : "移除配音", (p) => {
-        const shot = findShot(p, shotId);
-        if (!shot) return;
-        if (slot === "picture") {
-          shot.picture_takes = shot.picture_takes.filter((t) => t.id !== takeId);
-          if (shot.active_picture_id === takeId) {
-            shot.active_picture_id = shot.picture_takes[0]?.id ?? null;
+      retainMediaPosition(
+        state,
+        mutateProject(state, slot === "picture" ? "移除画面" : "移除配音", (p) => {
+          const shot = findShot(p, shotId);
+          if (!shot) return;
+          if (slot === "picture") {
+            shot.picture_takes = shot.picture_takes.filter((t) => t.id !== takeId);
+            if (shot.active_picture_id === takeId) {
+              shot.active_picture_id = shot.picture_takes[0]?.id ?? null;
+            }
+          } else {
+            shot.voice_takes = shot.voice_takes.filter((t) => t.id !== takeId);
+            if (shot.active_voice_id === takeId) {
+              shot.active_voice_id = shot.voice_takes[0]?.id ?? null;
+            }
           }
-        } else {
-          shot.voice_takes = shot.voice_takes.filter((t) => t.id !== takeId);
-          if (shot.active_voice_id === takeId) {
-            shot.active_voice_id = shot.voice_takes[0]?.id ?? null;
-          }
-        }
-      }),
+        }),
+      ),
     ),
 
   importShotAssets: (batch) =>
     set((state) => {
       if (!batch.length) return state;
       const next = mutateProject(state, "批量导入素材", (p) => addImports(p, batch));
-      return { ...next, ...restoreSelection(next.project!, state.selectedShotId) };
+      return retainMediaPosition(state, next);
     }),
 
   placeBoardFrames: (project, selected, settings, assets) =>
@@ -1204,10 +1224,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const next = mutateProject(state, "拆分分镜图", (p) => {
         first = placeBoard(p, selected, settings, assets);
       });
-      return {
-        ...next,
-        ...restoreSelection(next.project!, first, settings.destination === "scene" ? undefined : state),
-      };
+      return settings.destination === "scene"
+        ? { ...next, ...restoreSelection(next.project!, first) }
+        : retainMediaPosition(state, next);
     }),
 
   reuseAsset: (id) => {
@@ -1217,19 +1236,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return 0;
     const { jobs } = reuseSelection(state.project, state.selectedShotIds, asset);
     if (!jobs.length) return 0;
-    const before = assembleEpisode(state.project);
     const next = mutateProject(state, "复用素材", (p) => addImports(p, jobs));
-    const project = next.project!;
-    // New takes in previously empty slots can shift later shots. Keep the
-    // editor on the same frame of the same shot whenever it still exists.
-    const after = assembleEpisode(project);
-    const at = before.findIndex((shot) => shot.timeline_start_us + shot.duration_us > state.playheadUs);
-    const playheadUs =
-      at < 0
-        ? episodeLength(after)
-        : after[at].timeline_start_us +
-          Math.min(state.playheadUs - before[at].timeline_start_us, after[at].duration_us - 1);
-    set({ ...next, ...restoreSelection(project, state.selectedShotId, { ...state, playheadUs }) });
+    set(retainMediaPosition(state, next));
     return jobs.length;
   },
 

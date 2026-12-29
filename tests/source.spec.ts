@@ -122,8 +122,8 @@ async function readProgram(page: Page) {
       history: s.undoStack.length,
       time: s.playheadUs,
       marks: s.marks,
-      active: shot.active_picture_id,
-      first: shot.picture_takes[0],
+      active: shot.active_picture_id ?? shot.active_voice_id,
+      first: shot.picture_takes[0] ?? shot.voice_takes[0],
     };
   });
 }
@@ -168,7 +168,12 @@ test("配音试听沿用单段静音和音量，试听开关及取消不改工�
   const before = await readProgram(page);
   await button.click();
   const audio = dialog.locator("audio");
-  await expect.poll(() => audio.evaluate((el) => [el.muted, el.volume])).toEqual([true, 0.35]);
+  // WebKit exposes the media element gain with float32 precision. The
+  // project itself must still retain the exact original value.
+  expect(before.first.volume).toBe(0.35);
+  await expect
+    .poll(() => audio.evaluate((el) => [el.muted, el.volume]))
+    .toEqual([true, expect.closeTo(0.35, 6)]);
   await dialog.getByRole("button", { name: "仅试听静音" }).click();
   await dialog.getByRole("button", { name: "播放源片" }).click();
   await expect

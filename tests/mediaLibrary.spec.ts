@@ -1,4 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { mediaPosition } from "../src/lib/mediaPosition";
+import { frameUs, nearestFrame } from "../src/lib/time";
+import { markFrame } from "../src/lib/transport";
+import type { AssembledShot } from "../src/types/vedia";
 import { blankProject, useWorkbenchStore as store } from "../src/store/useWorkbenchStore";
 import { addImports } from "../src/lib/folderImport";
 import { mediaIndex } from "../src/lib/mediaManager";
@@ -142,4 +146,114 @@ test("素材筛选支持组合关键词、宽度归一、数字排序与全工�
     libraryMatches(project.assets, index, missing, "", "offline", "name").map((a) => a.id),
   ).toEqual(["a"]);
   expect(project.assets.map((a) => a.id)).toEqual(["a", "b", "c", "v"]);
+});
+
+test("前镜长度变化，批量导入、移除和复用保留多选、镜内位置与节目入出点", () => {
+  const { project, a, b, c, second } = fixture();
+  current().loadProject(project, null);
+  current().setSelectedShots([a, b], b, a);
+  current().setPlayheadUs(6200000);
+  current().setMark("in");
+  current().setPlayheadUs(6800000);
+  current().setMark("out");
+  current().setPlayheadUs(6444333);
+  const original = current();
+  const unchanged = { selectedShotId: b, selectedShotIds: [a, b], selectionAnchorId: a };
+  const moved = { ...unchanged, playheadUs: 4764333, marks: { startUs: 4520000, endUs: 5160000 } };
+  current().importShotAssets([{ shotId: b, slot: "picture", asset: second, reused: true }]);
+  const batch = current();
+  expect(batch).toMatchObject(moved);
+  expect(batch.undoStack).toHaveLength(1);
+  current().undo();
+  expect(current()).toMatchObject({ ...unchanged, playheadUs: 6444333, marks: original.marks });
+  current().redo();
+  expect(current()).toMatchObject(moved);
+  const id = current().project.episodes[0].scenes[0].shots[1].active_picture_id!;
+  current().deleteTake(b, "picture", id);
+  expect(current()).toMatchObject({ ...unchanged, playheadUs: 6444333, marks: original.marks });
+  expect(current().reuseAsset(second.id)).toBe(2);
+  expect(current()).toMatchObject(moved);
+  expect(current().selectedShotIds.includes(c)).toBe(false);
+});
+
+test("整镜标记跟随两侧切点，缩短的镜头将镜内位置限制在最后一帧", () => {
+  const { project, a, b, c, second } = fixture();
+  current().loadProject(project, null);
+  current().setSelectedShots([a, b, c], c, b);
+  current().setPlayheadUs(3000000);
+  current().setMark("in");
+  current().setPlayheadUs(5960000);
+  current().setMark("out");
+  current().attachAssetsToShot(b, "picture", [second]);
+  expect(current()).toMatchObject({
+    marks: { startUs: 3000000, endUs: 4320000 },
+    playheadUs: 4280000,
+    selectedShotIds: [a, b, c],
+    selectionAnchorId: b,
+  });
+  const before = current();
+  current().setPlayheadUs(5640000);
+  current().placeBoardFrames(
+    before.project,
+    c,
+    { destination: "versions", title: "候选", seconds: 2, matchShotLength: false },
+    [{ ...second, id: "new" }],
+  );
+  expect(current()).toMatchObject({
+    marks: before.marks,
+    playheadUs: 5640000,
+    selectedShotIds: [a, b, c],
+    selectionAnchorId: b,
+  });
+  current().attachAssetsToShot(c, "picture", [{ ...second, id: "longer", duration_us: 2000000 }]);
+  expect(current()).toMatchObject({ marks: before.marks, playheadUs: 6320000 });
+});
+
+test("多种分数帧率、任意微秒长度变化后，单帧选区不翻转也不会指向片外", () => {
+  let seed = 7;
+  const random = () => {
+    seed = (48271 * seed) % 2147483647;
+    return seed / 2147483647;
+  };
+  const shots = () => {
+    let cursor = 0;
+    const cuts = [0, 1, 2].map((i) => {
+      const shot = {
+        shot_id: String(i),
+        timeline_start_us: cursor,
+        duration_us: 100000 + Math.floor(random() * 1000000),
+      } as AssembledShot;
+      cursor += shot.duration_us;
+      return shot;
+    });
+    return { cuts, length: cursor };
+  };
+  for (const fps of ["23.976", "24", "25", "29.97", "30", "50", "59.94", "60"]) {
+    const frame = frameUs(fps);
+    for (let i = 0; i < 400; i++) {
+      const before = shots(),
+        after = shots();
+      for (const t of [
+        0,
+        before.cuts[1].timeline_start_us,
+        before.cuts[2].timeline_start_us - 1,
+        Math.floor(random() * before.length),
+        before.length,
+      ]) {
+        const old = markFrame(markFrame({}, "in", t, before.length, fps), "out", t, before.length, fps);
+        const result = mediaPosition(before.cuts, after.cuts, t, old, fps);
+        const { startUs: s, endUs: e } = result.marks;
+        if (
+          s == null ||
+          e == null ||
+          s < 0 ||
+          e > after.length ||
+          nearestFrame(e, frame) <= nearestFrame(s, frame) ||
+          result.playheadUs < 0 ||
+          result.playheadUs > after.length
+        )
+          throw Error(JSON.stringify({ fps, t, before, after, old, result }));
+      }
+    }
+  }
 });
