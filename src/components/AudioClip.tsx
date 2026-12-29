@@ -22,8 +22,13 @@ export function syncMedia(
   if (el.readyState === 0) return;
   const previous = lastTarget.get(el);
   lastTarget.set(el, seconds);
-  const precise = !forward || el.paused || previous == null || seconds < previous;
-  if (Math.abs(el.currentTime - seconds) > (precise ? 0.000001 : 0.1)) {
+  const wrapped = forward && previous != null && seconds < previous;
+  const precise = !forward || el.paused || previous == null || wrapped;
+  // A decoder may need several display ticks to finish a seek. Cancelling
+  // it on every reverse tick can leave the picture frozen indefinitely.
+  // A user pause, a single frame step or a loop restart still lands exactly.
+  const pending = playing && el.seeking && !wrapped && (forward || el.readyState < 2);
+  if (!pending && Math.abs(el.currentTime - seconds) > (precise ? 0.000001 : 0.1)) {
     el.currentTime = Math.max(0, seconds);
   }
   if (!forward) return;
@@ -119,6 +124,13 @@ function Player({ cue, gain }: { cue: Cue | null; gain: number }) {
     const el = ref.current;
     if (!el || !cue) return;
     const s = useStore.getState();
+    if (s.isPlaying && s.playbackRate < 0) {
+      // A silent shuttle doesn't need to decode every music and voice
+      // track in reverse. Pausing or returning to forward playback resyncs it.
+      if (!el.paused) el.pause();
+      el.muted = true;
+      return;
+    }
     const { clip, startUs, endUs } = cue;
     const elapsed = s.playheadUs - startUs;
     const duration = endUs - startUs;
