@@ -1,6 +1,8 @@
 import type { Asset, AssetKind } from "../types/vedia";
 import { uid } from "./time";
+import { mountFrameDecoder } from "./browserMediaFrame";
 import { waveform } from "./browserMediaWaveform";
+import { verifyWebmDuration } from "./browserMediaWebm";
 
 type Register = (blob: Blob) => string;
 type Metadata = Omit<Asset, "file_name" | "source_path" | "kind" | "id">;
@@ -69,7 +71,7 @@ function waitForMedia(el: HTMLMediaElement | HTMLImageElement, url: string, sign
           return;
         }
         if (el.readyState < 2) return;
-        if (el instanceof HTMLVideoElement) {
+        if (el instanceof HTMLVideoElement && el.duration >= 0.1) {
           if (!el.videoWidth || !el.videoHeight) return fail();
           if (!sampled) {
             sampled = true;
@@ -101,7 +103,7 @@ function hasAudio(el: HTMLMediaElement) {
   };
   if (tracks.audioTracks) return tracks.audioTracks.length > 0;
   if (tracks.mozHasAudio !== undefined) return tracks.mozHasAudio;
-  return (tracks.webkitAudioDecodedByteCount ?? 0) > 0;
+  if (tracks.webkitAudioDecodedByteCount !== undefined) return tracks.webkitAudioDecodedByteCount > 0;
 }
 
 async function poster(
@@ -123,15 +125,23 @@ async function poster(
   }
 }
 
-async function picture(el: HTMLVideoElement | HTMLImageElement, width: number, height: number) {
+async function picture(
+  el: HTMLVideoElement | HTMLImageElement,
+  width: number,
+  height: number,
+  file: Blob,
+) {
   const scale = Math.min(1, 360 / Math.max(width, height));
+  // Reuse small stills directly. Re-encoding every thumbnail in a batch
+  // otherwise costs an extra rendering frame and a second object URL each.
+  if (el instanceof HTMLImageElement && scale === 1 && file.size <= 128 * 1024) return null;
   const w = Math.max(1, Math.round(width * scale));
   const h = Math.max(1, Math.round(height * scale));
   return poster(
     w,
     h,
     (ctx) => ctx.drawImage(el, 0, 0, w, h),
-    el instanceof HTMLVideoElement ? "image/jpeg" : "image/png",
+    el instanceof HTMLVideoElement || file.type === "image/jpeg" ? "image/jpeg" : "image/png",
   );
 }
 
@@ -166,12 +176,26 @@ async function inspect(
     el.preload = "auto";
     if (el instanceof HTMLVideoElement) el.playsInline = true;
   }
+  const unmount = el instanceof HTMLVideoElement ? mountFrameDecoder(el) : undefined;
+  // A cancelled canvas encode or audio decode may still be running in the
+  // browser. Don't keep its source and decoder alive until it calls back.
+  const release = () => {
+    el.removeAttribute("src");
+    if (el instanceof HTMLMediaElement) {
+      el.pause();
+      el.load();
+    }
+    unmount?.();
+  };
+  signal.addEventListener("abort", release, { once: true });
   try {
     await waitForMedia(el, url, signal);
     const seconds = el instanceof HTMLImageElement ? 3 : el.duration;
     const duration_us = Math.round(seconds * 1e6);
     if (!Number.isSafeInteger(duration_us) || duration_us < 100_000)
       throw new Error("时长无效，请至少保留 0.1 秒。");
+    if (file.type === "video/webm" || file.type === "video/x-matroska")
+      await verifyWebmDuration(file, seconds);
     const width =
       el instanceof HTMLImageElement
         ? el.naturalWidth
@@ -184,19 +208,17 @@ async function inspect(
         : el instanceof HTMLVideoElement
           ? el.videoHeight
           : null;
-    const has_audio = kind === "audio" || (el instanceof HTMLVideoElement && hasAudio(el));
+    const has_audio = el instanceof HTMLMediaElement ? (hasAudio(el) ?? kind === "audio") : false;
+    if (kind === "audio" && !has_audio) throw new Error("未检测到可播放的音轨。");
     const thumbnail =
       el instanceof HTMLAudioElement
         ? await waveImage(file, seconds, signal)
-        : await picture(el, width!, height!);
+        : await picture(el, width!, height!, file);
     const thumbnail_path = thumbnail ? register(thumbnail) : kind === "image" ? url : null;
     return { duration_us, width, height, has_audio, thumbnail_path };
   } finally {
-    el.removeAttribute("src");
-    if (el instanceof HTMLMediaElement) {
-      el.pause();
-      el.load();
-    }
+    signal.removeEventListener("abort", release);
+    if (!signal.aborted) release();
   }
 }
 

@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import type { Asset } from "../src/types/vedia";
+import { verifyWebmDuration } from "../src/lib/browserMediaWebm";
 
 type Upload = { name: string; mimeType: string; buffer: Buffer };
 function still(name = "镜头 A.PNG"): Upload {
@@ -195,22 +196,34 @@ test("本地文件选择器保留批次顺序和原字节，识别画幅、静�
   });
   expect(assets[2]).toMatchObject({ kind: "video", has_audio: false });
   expect(shots[0].active_picture_id).toBe(shots[0].picture_takes[2].id);
-  const metrics = await page.evaluate(async (assets) => {
-    const { getBrowserBlob } = await import("/src/lib/browserMedia.ts");
-    return Promise.all(
-      assets.map(async (a) => {
-        const poster = new Image();
-        poster.src = a.thumbnail_path!;
-        await poster.decode();
-        const source = getBrowserBlob(a.source_path)!;
-        return [source.size, poster.naturalWidth, poster.naturalHeight];
-      }),
-    );
-  }, assets);
+  const metrics = await page.evaluate(
+    async ({ assets, originals }) => {
+      const { getBrowserBlob } = await import("/src/lib/browserMedia.ts");
+      return Promise.all(
+        assets.map(async (a, index) => {
+          const poster = new Image();
+          poster.src = a.thumbnail_path!;
+          await poster.decode();
+          const source = getBrowserBlob(a.source_path)!;
+          const bytes = new Uint8Array(await source.arrayBuffer());
+          const expected = atob(originals[index]);
+          const unchanged =
+            bytes.length === expected.length && bytes.every((b, i) => b === expected.charCodeAt(i));
+          const ctx = document.createElement("canvas").getContext("2d")!;
+          ctx.drawImage(poster, 0, 0, 8, 8);
+          const hasColor = ctx
+            .getImageData(0, 0, 8, 8)
+            .data.some((value, i) => i % 4 !== 3 && value > 120);
+          return [unchanged, hasColor, poster.naturalWidth, poster.naturalHeight];
+        }),
+      );
+    },
+    { assets, originals: batch.map((file) => file.buffer.toString("base64")) },
+  );
   expect(metrics).toEqual([
-    [batch[0].buffer.length, 270, 360],
-    [batch[1].buffer.length, 320, 180],
-    [batch[2].buffer.length, 320, 180],
+    [true, true, 270, 360],
+    [true, true, 320, 180],
+    [true, true, 320, 180],
   ]);
   await page.keyboard.press("Control+z");
   expect((await snapshot(page)).assets).toHaveLength(0);
@@ -224,6 +237,38 @@ test("本地文件选择器保留批次顺序和原字节，识别画幅、静�
     store.getState().updateProjectMeta({ name: "另一个剪辑方向" });
   });
   await expect.poll(() => loaded(page, urls)).toEqual(Array(6).fill(false));
+});
+
+test("本地视频掠览在真实画布上显示画面，切换与离开不抢焦点、不改历史", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await open(page);
+  const picker = await choose(page, "video");
+  await picker.setFiles([movie(false), movie(true)]);
+  const button = page.locator("#choose-local-media");
+  await expect(button).toHaveAttribute("data-result", "added");
+  await button.focus();
+  const before = await snapshot(page);
+  const cards = page.locator("[data-source-skim]");
+  await expect(cards).toHaveCount(2);
+  for (const card of [cards.first(), cards.last()]) {
+    await card.hover();
+    await expect
+      .poll(() =>
+        card.evaluate((el) => {
+          const canvas = el.querySelector("canvas");
+          if (!canvas) return false;
+          const pixels = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data;
+          return pixels.some((value, i) => i % 4 !== 3 && value > 120);
+        }),
+      )
+      .toBe(true);
+    await expect(cards.locator("canvas")).toHaveCount(1);
+    await expect(button).toBeFocused();
+  }
+  await page.mouse.move(0, 0);
+  await expect(cards.locator("canvas")).toHaveCount(0);
+  await expect(page.locator("[data-frame-decoder]")).toHaveCount(0);
+  expect(await snapshot(page)).toMatchObject({ history: before.history, shots: before.shots });
 });
 
 test("拖到另一镜头会添加同类版本，混入配音、拖到空白处、忙碌和对话框均不写入", async ({ page }) => {
@@ -286,9 +331,16 @@ test("拖到另一镜头会添加同类版本，混入配音、拖到空白处�
     const image = new Image();
     image.src = url;
     await image.decode();
-    return [image.naturalWidth, image.naturalHeight];
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.drawImage(image, 0, 0);
+    return [
+      image.naturalWidth,
+      image.naturalHeight,
+      ctx.getImageData(32, 32, 1, 1).data[3],
+      ctx.getImageData(32, 0, 1, 1).data[3],
+    ];
   }, done.assets[2].thumbnail_path!);
-  expect(wave).toEqual([1600, 64]);
+  expect(wave).toEqual([1600, 64, 255, 0]);
   expect(
     await page.evaluate(() => {
       const data = new DataTransfer();
@@ -330,7 +382,11 @@ test("多文件失败全部回滚，取消、过短、伪装的播放列表均�
   const short = await choose(page, "audio");
   await short.setFiles(voice(0.05));
   await expect(button).toHaveAttribute("data-result", /0.1 秒/);
+  const silent = await choose(page, "audio");
+  await silent.setFiles({ name: "伪装的音频.m4a", mimeType: "audio/mp4", buffer: movie(false).buffer });
+  await expect(button).toHaveAttribute("data-result", /伪装的音频.m4a/);
   const remoteRequests: string[] = [];
+  await page.route("https://invalid.example/**", (route) => route.abort());
   page.on("request", (r) => {
     if (new URL(r.url()).hostname === "invalid.example") remoteRequests.push(r.url());
   });
@@ -346,6 +402,25 @@ test("多文件失败全部回滚，取消、过短、伪装的播放列表均�
   await expect(
     page.locator('input[type="file"][accept*=".mp4"],input[type="file"][accept*=".wav"]'),
   ).toHaveCount(0);
+});
+
+test("流式 WebM 有超出浏览器上报时长的帧时拒绝静默截断", async () => {
+  const bytes = execFileSync("ffmpeg", [
+    "-v",
+    "error",
+    "-f",
+    "lavfi",
+    "-i",
+    "testsrc2=s=128x72:r=25:d=1.2",
+    "-threads",
+    "1",
+    "-f",
+    "webm",
+    "pipe:1",
+  ]);
+  const file = new Blob([new Uint8Array(bytes)], { type: "video/webm" });
+  await expect(verifyWebmDuration(file, 0.52)).rejects.toThrow(/视频开头的时长/);
+  await verifyWebmDuration(file, 1.2);
 });
 
 test("Esc 或重载同名工程使在途拖放失效，迟到的缩略图不污染新工程", async ({ page }) => {
@@ -366,7 +441,7 @@ test("Esc 或重载同名工程使在途拖放失效，迟到的缩略图不污�
     Object.assign(window, { pendingThumbnails: queue, createdUrls: urls });
   });
   for (const mode of ["escape", "reload"]) {
-    await drag(page, shot, [still()]);
+    await drag(page, shot, [mode === "escape" ? movie(true) : still()]);
     await page.waitForFunction(() => (window as any).pendingThumbnails.length === 1);
     if (mode === "escape") await page.keyboard.press("Escape");
     else
@@ -375,6 +450,7 @@ test("Esc 或重载同名工程使在途拖放失效，迟到的缩略图不污�
         store.getState().loadProject(structuredClone(store.getState().project), null);
       });
     await expect.poll(async () => (await snapshot(page)).busy).toBeNull();
+    await expect(page.locator("[data-frame-decoder]")).toHaveCount(0);
     const urls = await page.evaluate(async () => {
       (window as any).pendingThumbnails.shift()();
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));

@@ -69,8 +69,10 @@ export function observeBrowserMedia(store: typeof useWorkbenchStore) {
   if (files.size) visit(store.getState().project, managed);
   collectors.add(schedule);
   const unsubscribe = store.subscribe((state, old) => {
-    if (active && (old.project !== state.project || old.selectedShotId !== state.selectedShotId)) {
-      cancelBrowserMediaImport();
+    if (
+      (old.project !== state.project || old.selectedShotId !== state.selectedShotId) &&
+      cancelBrowserMediaImport()
+    ) {
       state.showToast("info", "工程或镜头已切换，未添加素材。");
     }
     if (!files.size) return;
