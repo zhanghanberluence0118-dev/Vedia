@@ -41,10 +41,19 @@ let html = String(page.source)
   );
 for (const file of output) {
   if (file === page || file === styles || file === entry) continue;
-  if (!file.fileName.endsWith(".svg")) throw Error("离线包仍有外部依赖 " + file.fileName);
+  const mime = file.fileName.endsWith(".svg")
+    ? "image/svg+xml"
+    : file.fileName.endsWith(".png")
+      ? "image/png"
+      : null;
+  const link = 'href="/' + file.fileName + '"';
+  // Only inline an icon explicitly referenced by the shell. A new script,
+  // font, external sample or missing link must still fail this build.
+  if (!mime || file.type !== "asset" || !html.includes(link))
+    throw Error("离线包仍有外部依赖 " + file.fileName);
   html = html.replaceAll(
-    "/" + file.fileName,
-    "data:image/svg+xml;base64," + Buffer.from(file.source).toString("base64"),
+    link,
+    'href="data:' + mime + ";base64," + Buffer.from(file.source).toString("base64") + '"',
   );
 }
 if (

@@ -18,6 +18,24 @@ try {
   });
   page.on("pageerror", (e) => errors.push(e.message));
   await page.setContent(html);
+  const icons = await page
+    .locator("link[rel=icon],link[rel=apple-touch-icon]")
+    .evaluateAll(async (links) => {
+      return Promise.all(
+        links.map(async (link) => {
+          if (!link.href.startsWith("data:image/")) throw Error("应用图标未嵌入离线包。");
+          const img = new Image();
+          img.src = link.href;
+          await img.decode();
+          return [img.naturalWidth, img.naturalHeight];
+        }),
+      );
+    });
+  expect(icons).toEqual([
+    [32, 32],
+    [100, 100],
+    [180, 180],
+  ]);
   const start = html.includes('data-example="late-tide"') ? "晚潮" : "末班车";
   const name = page.getByLabel("工程名称");
   await expect(name).toHaveValue(start);
@@ -56,9 +74,26 @@ try {
   await verify(other);
   await openSample(start);
   expect(await verify(start)).toBe(original);
+
+  if (start !== "晚潮") await openSample("晚潮");
+  await page.getByRole("button", { name: "其他导出格式" }).click();
+  await page.getByRole("menuitem", { name: "分镜图 PNG" }).click();
+  const sheet = page.getByRole("dialog", { name: "导出分镜图" });
+  await sheet.getByRole("button", { name: "纯画面" }).click();
+  const grid = sheet.getByRole("img", { name: /分镜图预览/ });
+  await expect(grid).toBeVisible({ timeout: 15000 });
+  expect(
+    await grid.evaluate(async (el) => {
+      await el.decode();
+      return [el.naturalWidth, el.naturalHeight];
+    }),
+  ).toEqual([2560, 1440]);
+  await sheet.getByRole("button", { name: "返回剪辑" }).click();
   expect(requests).toEqual([]);
   expect(errors).toEqual([]);
-  console.log("离线示例《末班车》和《晚潮》启动、切换、撤销、复用均正常。未请求外部资源。");
+  console.log(
+    "离线示例《末班车》和《晚潮》启动、图标、切换、撤销、复用、分镜预览均正常。未请求外部资源。",
+  );
 } finally {
   await browser.close();
 }

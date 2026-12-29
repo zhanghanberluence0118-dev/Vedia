@@ -103,3 +103,48 @@ test("固定栏按键和定位条在各个布局保留点击面积，时间线�
     await expect.poll(valid, { message: width + "×" + height }).toEqual([]);
   }
 });
+
+test("浏览器的深浅图标和文档字标取自同一轮廓，16 像素仍能分辨剪口", async ({ page }) => {
+  const outline = readFileSync("src/assets/mark.svg", "utf8").match(/<path d="([^"]+)"/)![1];
+  for (const filename of [
+    "src/assets/favicon.svg",
+    "docs/brand/vedia-paper.svg",
+    "docs/brand/vedia-ink.svg",
+  ]) {
+    const asset = readFileSync(filename, "utf8");
+    expect(asset).toContain('d="' + outline + '"');
+    expect(asset).not.toContain("<text");
+  }
+  await page.goto("/");
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    const result = await page.evaluate(async (theme) => {
+      const url = document.querySelector<HTMLLinkElement>(
+        'link[rel="icon"][type="image/svg+xml"]',
+      )!.href;
+      const img = new Image();
+      img.style.colorScheme = theme;
+      img.style.position = "fixed";
+      img.style.top = "0";
+      document.body.append(img);
+      img.src = url;
+      try {
+        await img.decode();
+        const c = document.createElement("canvas");
+        c.width = c.height = 16;
+        const ctx = c.getContext("2d")!;
+        ctx.drawImage(img, 0, 0, 16, 16);
+        const dots = (y: number) =>
+          Array.from({ length: 16 }, (_, x) =>
+            ctx.getImageData(x, y, 1, 1).data[3] > 128 ? "#" : "_",
+          ).join("");
+        return { top: dots(5), base: dots(11), tone: ctx.getImageData(7, 11, 1, 1).data[0] };
+      } finally {
+        img.remove();
+      }
+    }, theme);
+    expect(result.top).toMatch(/^_+#+_+#+_+$/);
+    expect(result.base).toMatch(/^_+#+_+$/);
+    expect(result.tone).toBe(theme === "dark" ? 248 : 17);
+  }
+});

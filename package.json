@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:identity": "node scripts/build-identity.mjs",
     "build:example": "node scripts/build-example.mjs",
     "test:example": "npm run build:example && node scripts/check-example.mjs",
     "preview": "vite preview",
