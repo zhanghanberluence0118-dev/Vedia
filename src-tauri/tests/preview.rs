@@ -1268,6 +1268,39 @@ fn portrait_matrix_anamorphic_movie_and_exif_photo_keep_their_display_shape() {
     }
 }
 
+fn truncate_before_packet(path: &Path, track: &str, seconds: f64) -> u64 {
+    let output = Command::new(resolve_binary("ffprobe").unwrap())
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            track,
+            "-show_entries",
+            "packet=pos,pts_time",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let positions: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let packet = positions["packets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["pts_time"].as_str().unwrap().parse::<f64>().unwrap() >= seconds)
+        .unwrap();
+    let cutoff = packet["pos"].as_str().unwrap().parse::<u64>().unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_len(cutoff)
+        .unwrap();
+    cutoff
+}
+
 #[test]
 fn an_interrupted_copy_with_its_full_index_keeps_only_the_valid_head_usable() {
     let cancel = AtomicBool::new(false);
@@ -1294,33 +1327,7 @@ fn an_interrupted_copy_with_its_full_index_keeps_only_the_valid_head_usable() {
 
         // Keep the original duration and sample table. Cutting exactly at a
         // packet boundary can produce a successful EOF even with -xerror.
-        let output = Command::new(resolve_binary("ffprobe").unwrap())
-            .args([
-                "-v",
-                "error",
-                "-select_streams",
-                "V:0",
-                "-show_entries",
-                "packet=pos",
-                "-of",
-                "json",
-            ])
-            .arg(&path)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let positions: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        let cutoff = positions["packets"][34]["pos"]
-            .as_str()
-            .unwrap()
-            .parse::<u64>()
-            .unwrap();
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len(cutoff)
-            .unwrap();
+        let cutoff = truncate_before_packet(&path, "V:0", 1.4);
         let old = temp.0.join("审片.mp4");
         let srt = old.with_extension("srt");
         fs::write(&old, b"approved").unwrap();
@@ -1345,4 +1352,55 @@ fn an_interrupted_copy_with_its_full_index_keeps_only_the_valid_head_usable() {
         assert_eq!(fs::read_dir(cache).unwrap().count(), 0);
         assert_eq!(fs::metadata(&path).unwrap().len(), cutoff);
     }
+}
+
+#[test]
+fn a_complete_sparse_video_track_survives_a_partially_copied_microphone() {
+    let temp = Temp::new();
+    let mut project = episode(&temp.0);
+    let path = temp.0.join("间隔画面.mkv");
+    // Frames at 0 and 1.5 seconds, then a legitimate hold over the
+    // remaining microphone track. The file stops at an audio packet.
+    assert!(ffmpeg()
+        .arg("-i")
+        .arg(&project.assets[0].source_path)
+        .args([
+            "-vf",
+            "select='not(mod(n,36))'",
+            "-fps_mode:v",
+            "vfr",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "1",
+            "-c:a",
+            "copy"
+        ])
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success());
+    project.assets[0].source_path = path.to_string_lossy().into_owned();
+    truncate_before_packet(&path, "a:0", 1.8);
+    let select = |project: &mut Project, end, muted| {
+        let shots = &mut project.episodes[0].scenes[0].shots;
+        shots[0].picture_takes[0].trim_out_us = 225_000;
+        let second = &mut shots[1].picture_takes[0];
+        second.trim_in_us = 1_625_000;
+        second.trim_out_us = end;
+        second.muted = muted;
+    };
+    let output = temp.0.join("静止镜头.mp4");
+    select(&mut project, 1_725_000, false);
+    export_mp4(&project, &output).unwrap();
+    let luma = decode_luma(&output);
+    assert!(luma[0] < 25 && *luma.last().unwrap() > 130, "{luma:?}");
+    select(&mut project, 1_950_000, false);
+    assert_eq!(
+        export_mp4(&project, &output).unwrap_err().code,
+        "incomplete_video"
+    );
+    select(&mut project, 1_950_000, true);
+    export_mp4(&project, &output).unwrap();
+    assert!(*decode_luma(&output).last().unwrap() > 130);
 }

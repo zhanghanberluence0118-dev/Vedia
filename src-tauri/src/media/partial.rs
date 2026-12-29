@@ -80,6 +80,64 @@ fn short_segment(file: &mut (impl Read + Seek), length: u64) -> Option<bool> {
     Some(segment > length.checked_sub(file.stream_position().ok()?)?)
 }
 
+// Matroska often omits stream.duration. Its optional DURATION tag
+// records the endpoint on the same clock as the packet timestamps.
+fn track_end(tag: &str) -> Option<f64> {
+    let (h, rest) = tag.split_once(':')?;
+    let (m, s) = rest.split_once(':')?;
+    let h = h.parse::<u32>().ok()?;
+    let m = m.parse::<u8>().ok()?;
+    let s = s.parse::<f64>().ok()?;
+    (m < 60 && (0.0..60.0).contains(&s)).then_some(f64::from(h) * 3600. + f64::from(m) * 60. + s)
+}
+
+// A future reference picture may be written before the B-frames which
+// precede it on screen. Use the decode clock as a lower bound. Beyond that
+// point extend only across contiguous presentation intervals from packets
+// that have actually arrived. The packet listing itself is bounded.
+fn reached(pipe: impl Read, start: f64, target: f64, tolerance: f64) -> Option<bool> {
+    let mut through = start;
+    let mut declared_end = None;
+    let mut ahead = Vec::new();
+    for line in BufReader::new(pipe.take(1024 * 1024)).lines() {
+        let line = line.ok()?;
+        if let Some(tag) = line.strip_prefix("stream|") {
+            declared_end = track_end(tag);
+            continue;
+        }
+        let Some(packet) = line.strip_prefix("packet|") else {
+            continue;
+        };
+        let mut fields = packet.split('|');
+        let Ok(pts) = fields.next()?.parse::<f64>() else {
+            continue;
+        };
+        let dts = fields.next()?.parse::<f64>().unwrap_or(pts);
+        let duration = fields.next()?.parse::<f64>().unwrap_or(0.);
+        let end = pts + duration;
+        if fields.next()?.contains('C') || !end.is_finite() {
+            continue;
+        }
+        if dts + tolerance < pts {
+            through = through.max(dts + duration);
+            ahead.push((pts, end));
+        } else {
+            through = through.max(end);
+        }
+    }
+    ahead.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    for (pts, end) in ahead {
+        if pts > through + tolerance {
+            break;
+        }
+        through = through.max(end);
+    }
+    // A complete track can legitimately end before the other one. Accept
+    // its tagged end only when the last actual packet matches to one tick.
+    let complete = declared_end.is_some_and(|end| (end - through).abs() <= tolerance);
+    Some(through > start && (through + tolerance >= target || complete))
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Partial {
     format: &'static str,
@@ -149,7 +207,15 @@ impl Partial {
                 continue;
             }
             let seconds = target as f64 / 1_000_000.;
-            let interval = format!("{:.6}%{:.6}", (seconds - 0.25).max(0.), seconds + 0.1);
+            // Allow for reference pictures far ahead of a group of B-frames.
+            let mut interval = format!("{:.6}%{:.6}", (seconds - 1.).max(0.), seconds + 1.);
+            let matroska = self.format == "matroska";
+            if matroska && selector == "V:0" {
+                // MKV durations may only describe the nominal frame period.
+                // Look for a later picture across a long VFR hold without
+                // widening the entire query or decoding the intervening gap.
+                interval.push_str(&format!(",{seconds:.6}%+#32"));
+            }
             let mut cmd = Command::new(ffprobe);
             cmd.args([
                 "-v",
@@ -175,39 +241,23 @@ impl Partial {
                 "-read_intervals",
                 &interval,
                 "-show_entries",
-                "packet=pts_time,duration_time,flags",
+                if matroska {
+                    "packet=pts_time,dts_time,duration_time,flags:stream_tags=DURATION"
+                } else {
+                    "packet=pts_time,dts_time,duration_time,flags"
+                },
                 "-of",
-                "compact=p=0:nk=1",
+                "compact=p=1:nk=1",
                 "-i",
                 "fd:",
             ])
             .stdin(Stdio::from(input));
             // Matroska timestamps may be rounded to milliseconds.
-            let tolerance = if self.format == "matroska" {
-                0.001
-            } else {
-                0.000002
-            };
-            let reached = capture::read(cmd, cancel, Duration::from_secs(15), |pipe| {
-                let mut reached = false;
-                for line in BufReader::new(pipe.take(1024 * 1024)).lines() {
-                    let line = line.ok()?;
-                    let mut fields = line.split('|');
-                    let Ok(pts) = fields.next()?.parse::<f64>() else {
-                        continue;
-                    };
-                    let duration = fields.next()?.parse::<f64>().unwrap_or(0.);
-                    let end = pts + duration;
-                    if !fields.next()?.contains('C')
-                        && end.is_finite()
-                        && end + tolerance >= seconds
-                    {
-                        reached = true;
-                    }
-                }
-                Some(reached)
+            let tolerance = if matroska { 0.001002 } else { 0.000002 };
+            let complete = capture::read(cmd, cancel, Duration::from_secs(15), |pipe| {
+                reached(pipe, start as f64 / 1_000_000., seconds, tolerance)
             });
-            if reached != Some(true) {
+            if complete != Some(true) {
                 return false;
             }
         }
@@ -218,6 +268,35 @@ impl Partial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_verified_track_end_allows_a_hold_past_the_last_packet() {
+        let check = |tag: &str| {
+            let summary = format!("packet|2.000|2.000|0.041|___\nstream|{tag}\n");
+            reached(summary.as_bytes(), 0.32, 3., 0.001002).unwrap()
+        };
+        assert!(check("00:00:02.042000000"));
+        assert!(!check("00:00:03.000000000"));
+        assert!(!check("00:00:01.000000000"));
+        assert!(!check("N/A"));
+    }
+
+    #[test]
+    fn a_future_keyframe_does_not_make_up_for_missing_b_frames() {
+        let mut packets = "packet|0.875000|0.750000|0.041667|___\n\
+                           packet|0.791667|0.791667|0.041667|___\n\
+                           packet|0.833333|0.833333|0.041667|___\n"
+            .to_owned();
+        let covers = |p: &str, end| reached(p.as_bytes(), 0., end, 0.000002).unwrap();
+        assert!(covers(&packets, 0.916667));
+        packets.push_str("packet|1.000000|0.875000|0.041667|K__\n");
+        assert!(covers(&packets, 0.916667));
+        assert!(!covers(&packets, 1.));
+        packets.push_str("packet|0.916667|0.916667|0.041667|___\n");
+        assert!(!covers(&packets, 1.));
+        packets.push_str("packet|0.958333|0.958333|0.041667|___\n");
+        assert!(covers(&packets, 1.041667));
+    }
 
     #[test]
     fn a_live_segment_with_an_unknown_size_is_not_a_short_copy() {
