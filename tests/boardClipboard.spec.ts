@@ -152,3 +152,133 @@ test("受限环境只保留文件导出，320 像素窗口操作区不越界", a
   ]);
   expect(download.suggestedFilename()).toBe("晚潮-分镜图-纯画面.png");
 });
+
+const pasted = (page: Page) => page.getByRole("dialog", { name: "粘贴画面" });
+async function fileOnClipboard(page: Page) {
+  await page.goto("/?example=late-tide");
+  await expect(page.getByLabel("工程名称")).toHaveValue("晚潮");
+  await page.evaluate(async () => {
+    (window as any).picture = await (await fetch("/samples/late-tide/media/still2.png")).blob();
+  });
+}
+async function current(page: Page) {
+  return page.evaluate(async () => {
+    const { useWorkbenchStore: s, assembleEpisode } = await import("/src/store/useWorkbenchStore.ts");
+    const { project, undoStack, selectedShotId } = s.getState();
+    const shot = project.episodes[0].scenes[0].shots[0];
+    return {
+      takes: shot.picture_takes.length,
+      active: shot.active_picture_id,
+      counts: project.assets.length,
+      history: undoStack.length,
+      lengths: assembleEpisode(project).map((s) => s.duration_us),
+      selectedShotId,
+    };
+  });
+}
+
+test("工作台粘贴先预览单图，确认后只增加一个候选，焦点、时长、撤销和重做正确", async ({ page }) => {
+  await fileOnClipboard(page);
+  const before = await current(page);
+  expect(await paste(page)).toBe(true);
+  await expect(pasted(page)).toBeVisible();
+  await expect(button(page, "整张图片")).toBeFocused();
+  await expect(pasted(page).getByRole("img")).toHaveAccessibleName("粘贴画面预览");
+  await expect(pasted(page).getByLabel("加入方式")).toHaveValue("versions");
+  expect(await current(page)).toEqual(before);
+  await page.keyboard.press("Escape");
+  await expect(pasted(page)).toHaveCount(0);
+  expect(await current(page)).toEqual(before);
+  expect(await paste(page)).toBe(true);
+  await expect(button(page, "加入画面")).toBeEnabled();
+  await page.keyboard.press("Control+Enter");
+  await expect(pasted(page)).toHaveCount(0);
+  const after = { ...before, counts: before.counts + 1, takes: before.takes + 1, history: 1 };
+  expect(await current(page)).toEqual(after);
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => current(page)).toEqual(before);
+  await page.keyboard.press("Control+Shift+z");
+  await expect.poll(() => current(page)).toEqual(after);
+});
+
+test("工作台接收整张分镜图，切换粘贴方式保留目标和跳过格，三镜一起撤销", async ({ page }) => {
+  await open(page);
+  await button(page, "复制整张分镜图").click();
+  await expect(sheet(page).getByText(/已复制分镜图/)).toBeVisible({ timeout: 12000 });
+  await button(page, "返回剪辑").click();
+  const before = await current(page);
+  expect(await paste(page)).toBe(true);
+  const mode = pasted(page).getByLabel("加入方式");
+  await expect(button(page, "第 1 格")).toBeFocused();
+  await expect(button(page, "拆成多格")).toHaveAttribute("aria-pressed", "true");
+  await expect(pasted(page)).toContainText("识别到 2 行 2 列");
+  await expect(mode).toHaveValue("scene");
+  await button(page, "第 4 格").click();
+  await mode.selectOption("following");
+  await button(page, "整张图片").click();
+  await expect(mode).toHaveValue("versions");
+  await expect(pasted(page).locator("footer")).toContainText("2560 × 1440");
+  await mode.selectOption("scene");
+  await button(page, "拆成多格").click();
+  await expect(mode).toHaveValue("following");
+  await expect(button(page, "第 4 格")).toHaveAttribute("aria-pressed", "false");
+  await expect(pasted(page).locator("footer")).toContainText("1280 × 720");
+  for (const width of [1440, 1100, 680, 390, 320]) {
+    await page.setViewportSize({ width, height: width < 700 ? 600 : 820 });
+    await expect(button(page, "加入 3 格")).toBeInViewport();
+    await expect
+      .poll(() =>
+        pasted(page).evaluate((el) =>
+          [el, ...el.querySelectorAll(".board-body, .board-options, footer")].every(
+            (node) => node.scrollWidth <= node.clientWidth + 1,
+          ),
+        ),
+      )
+      .toBe(true);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await button(page, "加入 3 格").click();
+  await expect(pasted(page)).toHaveCount(0);
+  const after = await current(page);
+  expect(after).toEqual({ ...before, counts: before.counts + 3, takes: before.takes + 1, history: 1 });
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => current(page)).toEqual(before);
+});
+
+test("输入法、文本、系统弹窗与忙碌状态优先，换工程后过期粘贴失效", async ({ page }) => {
+  await fileOnClipboard(page);
+  const name = page.getByLabel("工程名称");
+  await name.focus();
+  expect(await paste(page)).toBe(false);
+  await name.press("Enter");
+  await button(page, "工程管理").click();
+  expect(await paste(page)).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await paste(page, "text")).toBe(false);
+  await page.evaluate(async () => {
+    const { useWorkbenchStore: s } = await import("/src/store/useWorkbenchStore.ts");
+    s.getState().setBusy("正在读取工程");
+  });
+  expect(await paste(page)).toBe(false);
+  await page.evaluate(async () => {
+    const { useWorkbenchStore: s } = await import("/src/store/useWorkbenchStore.ts");
+    s.getState().setBusy(null);
+    document.activeElement!.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  });
+  expect(await paste(page)).toBe(false);
+  await page.evaluate(() =>
+    document.activeElement!.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })),
+  );
+  expect(await paste(page, "double")).toBe(true);
+  await expect(page.getByText("请一次粘贴一张图片。")).toBeVisible();
+  await expect(pasted(page)).toHaveCount(0);
+  expect(await paste(page)).toBe(true);
+  await expect(button(page, "加入画面")).toBeEnabled();
+  await page.evaluate(async () => {
+    const { useWorkbenchStore: s, blankProject } = await import("/src/store/useWorkbenchStore.ts");
+    s.getState().loadProject(blankProject(), null);
+  });
+  await expect(pasted(page)).toHaveCount(0);
+  expect(await current(page)).toMatchObject({ history: 0, counts: 0, takes: 0 });
+});

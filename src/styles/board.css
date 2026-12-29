@@ -92,6 +92,9 @@
   color: var(--secondary);
   font-variant-numeric: tabular-nums;
 }
+.board-media[data-whole] {
+  grid-template-rows: 48px minmax(0, 1fr) 20px;
+}
 .board-view-controls,
 .board-preview-foot {
   display: flex;
@@ -215,6 +218,48 @@
   border-left: 1px solid var(--hairline);
   padding: 22px;
 }
+@media (min-width: 681px) {
+  .board-import.has-board[open]:has(.board-mode) {
+    height: min(654px, calc(100dvh - 36px));
+  }
+  .board-options:has(.board-mode) {
+    padding-block: 16px;
+  }
+  .board-mode ~ .board-fields {
+    gap: 12px;
+    padding-bottom: 16px;
+  }
+  .board-mode ~ .board-destination {
+    padding-top: 16px;
+    gap: 12px;
+  }
+}
+.board-mode {
+  display: flex;
+  background: var(--canvas);
+  padding: 3px;
+  border-radius: 9px;
+  gap: 3px;
+  margin-bottom: 18px;
+}
+.board-mode button {
+  border-radius: 7px;
+  flex: 1;
+  font-size: 12px;
+  min-height: 28px;
+  color: var(--secondary);
+}
+.board-mode button:enabled:hover {
+  color: var(--ink);
+}
+.board-mode button[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--control);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 7%);
+}
+.board-mode:has(+ .board-destination) {
+  margin-bottom: 0;
+}
 .board-detection,
 .board-detection > span {
   display: flex;
@@ -315,6 +360,9 @@
 }
 .board-duration .board-input {
   width: 106px;
+}
+.board-destination p {
+  overflow-wrap: anywhere;
 }
 .board-destination p,
 .board-folder {

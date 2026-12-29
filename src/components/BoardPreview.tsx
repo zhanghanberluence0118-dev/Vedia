@@ -14,6 +14,7 @@ export function orderedCells(count: number, columns: number, order: BoardOrder) 
 }
 
 interface PreviewProps {
+  whole?: boolean;
   image: ImageBitmap;
   cells: BoardCell[];
   columns: number;
@@ -25,6 +26,7 @@ interface PreviewProps {
 }
 
 export function BoardPreview({
+  whole = false,
   image,
   cells,
   columns,
@@ -116,21 +118,25 @@ export function BoardPreview({
   }
   const tiny = cells.length && (cells[0].width * scale < 50 || cells[0].height * scale < 32);
   return (
-    <div className="board-media">
+    <div className="board-media" data-whole={whole || undefined}>
       <div className="board-view-controls">
-        <div className="board-order">
-          <select
-            aria-label="阅读顺序"
-            disabled={disabled}
-            value={order}
-            onChange={(e) => setOrder(e.target.value as BoardOrder)}
-          >
-            <option value="rows">从左到右</option>
-            <option value="reverse">从右到左</option>
-            <option value="columns">逐列向下</option>
-          </select>
-          <ChevronDown size={13} aria-hidden />
-        </div>
+        {whole ? (
+          <div>原图</div>
+        ) : (
+          <div className="board-order">
+            <select
+              aria-label="阅读顺序"
+              disabled={disabled}
+              value={order}
+              onChange={(e) => setOrder(e.target.value as BoardOrder)}
+            >
+              <option value="rows">从左到右</option>
+              <option value="reverse">从右到左</option>
+              <option value="columns">逐列向下</option>
+            </select>
+            <ChevronDown size={13} aria-hidden />
+          </div>
+        )}
         <span />
         <button
           className="vd-icon"
@@ -138,7 +144,7 @@ export function BoardPreview({
           disabled={zoom === 1}
           onClick={() => resize(zoom / 2)}
         >
-          <Minus size={14} />
+          <Minus size={14} aria-hidden />
         </button>
         <button className="board-fit" aria-label="适合窗口" title="适合窗口" onClick={() => resize(1)}>
           {Math.round(scale * 100)}%
@@ -149,85 +155,96 @@ export function BoardPreview({
           disabled={zoom >= 8}
           onClick={() => resize(zoom * 2)}
         >
-          <Plus size={14} />
+          <Plus size={14} aria-hidden />
         </button>
       </div>
       <div className="board-viewport" ref={surface}>
         <div className="board-contact" style={{ width: shownWidth, height: shownHeight }}>
-          <canvas ref={canvas} aria-hidden />
-          <svg
-            aria-hidden
-            className="board-gutters"
-            viewBox={"0 0 " + image.width + " " + image.height}
-            preserveAspectRatio="none"
-          >
-            <path
-              fillRule="evenodd"
-              d={
-                "M0 0H" +
-                image.width +
-                "V" +
-                image.height +
-                "H0Z" +
-                cells
-                  .map(
-                    (c) =>
-                      "M" + c.x + " " + c.y + "h" + c.width + "v" + c.height + "h-" + c.width + "Z",
-                  )
-                  .join("")
-              }
-            />
-          </svg>
-          <div role="group" aria-label="点按画格切换选取，方向键移动，空格切换">
-            {cells.map((c, i) => {
-              const n = indices.get(i);
-              const title = "第 " + (i + 1) + " 格";
-              return (
-                <button
-                  key={i}
-                  disabled={disabled}
-                  aria-pressed={!!n}
-                  aria-label={title}
-                  title={title + " · " + (n ? "第 " + n + " 个导入" : "已跳过")}
-                  tabIndex={i === focusIndex ? 0 : -1}
-                  onFocus={() => setCursor(i)}
-                  onKeyDown={(e) => moveCursor(e, i)}
-                  onClick={() => toggle(i)}
-                  style={{
-                    left: c.x * scale,
-                    top: c.y * scale,
-                    width: c.width * scale,
-                    height: c.height * scale,
-                  }}
-                >
-                  {!tiny && <span>{n || <X size={12} />}</span>}
-                </button>
-              );
-            })}
-          </div>
+          <canvas
+            ref={canvas}
+            aria-hidden={!whole}
+            role={whole ? "img" : undefined}
+            aria-label={whole ? "粘贴画面预览" : undefined}
+          />
+          {!whole && (
+            <>
+              <svg
+                aria-hidden
+                className="board-gutters"
+                viewBox={"0 0 " + image.width + " " + image.height}
+                preserveAspectRatio="none"
+              >
+                <path
+                  fillRule="evenodd"
+                  d={
+                    "M0 0H" +
+                    image.width +
+                    "V" +
+                    image.height +
+                    "H0Z" +
+                    cells
+                      .map(
+                        (c) =>
+                          "M" + c.x + " " + c.y + "h" + c.width + "v" + c.height + "h-" + c.width + "Z",
+                      )
+                      .join("")
+                  }
+                />
+              </svg>
+              <div role="group" aria-label="点按画格切换选取，方向键移动，空格切换">
+                {cells.map((c, i) => {
+                  const n = indices.get(i);
+                  const title = "第 " + (i + 1) + " 格";
+                  return (
+                    <button
+                      key={i}
+                      disabled={disabled}
+                      aria-pressed={!!n}
+                      aria-label={title}
+                      title={title + " · " + (n ? "第 " + n + " 个导入" : "已跳过")}
+                      tabIndex={i === focusIndex ? 0 : -1}
+                      onFocus={() => setCursor(i)}
+                      onKeyDown={(e) => moveCursor(e, i)}
+                      onClick={() => toggle(i)}
+                      style={{
+                        left: c.x * scale,
+                        top: c.y * scale,
+                        width: c.width * scale,
+                        height: c.height * scale,
+                      }}
+                    >
+                      {!tiny && <span>{n || <X size={12} aria-hidden />}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
       </div>
-      <div className="board-preview-foot">
-        <span>
-          {selected.length} / {cells.length} 格
-        </span>
-        <span>点按画格可跳过</span>
-        <button
-          className="vd-button is-quiet"
-          disabled={!skipped.length || disabled}
-          onClick={() => change(new Set())}
-        >
-          <Check size={13} />
-          全选
-        </button>
-        <button
-          className="vd-button is-quiet"
-          disabled={!cells.length || disabled}
-          onClick={() => change(new Set(selected))}
-        >
-          反选
-        </button>
-      </div>
+      {!whole && (
+        <div className="board-preview-foot">
+          <span>
+            {selected.length} / {cells.length} 格
+          </span>
+          <span>点按画格可跳过</span>
+          <button
+            className="vd-button is-quiet"
+            disabled={!skipped.length || disabled}
+            onClick={() => change(new Set())}
+          >
+            <Check size={13} aria-hidden />
+            全选
+          </button>
+          <button
+            className="vd-button is-quiet"
+            disabled={!cells.length || disabled}
+            onClick={() => change(new Set(selected))}
+          >
+            反选
+          </button>
+        </div>
+      )}
     </div>
   );
 }

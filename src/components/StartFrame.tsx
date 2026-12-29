@@ -42,7 +42,7 @@ export function StartFrame({ shot }: { shot: Shot }) {
             打开工程
           </button>
         </div>
-        <p>也可拖入视频、图片或 Vedia 工程包</p>
+        <p>可拖入素材或工程包，也可按 {shortcutText("⌘V")} 粘贴图片</p>
         <div className="starter-methods">
           <button disabled={busy} onClick={() => runWorkbenchCommand("import-script")}>
             <FileSpreadsheet size={15} />

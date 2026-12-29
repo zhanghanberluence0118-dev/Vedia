@@ -15,6 +15,7 @@ import { boardDirectory, importBoard } from "../lib/boardImport";
 import { boardPlan, type BoardDestination } from "../lib/boardPlacement";
 import { browserMediaAccept } from "../lib/browserMedia";
 import { safeStem } from "../lib/browserFiles";
+import { editingText, pastedPictures } from "../lib/picturePaste";
 import { shortcutText } from "../lib/keys";
 import { chooseLocalFiles } from "../lib/localFile";
 import { errorMessage, isTauriEnv } from "../lib/api";
@@ -46,13 +47,19 @@ const fields = [
 ] as const;
 const number = (value: string) => (value.trim() === "" ? NaN : Number(value));
 const sceneName = (file: string) =>
+  file &&
   Array.from(safeStem(file.replace(/\.[^.]+$/, "")))
     .slice(0, 48)
     .join("");
 const reading = "正在读取分镜图…";
 const importing = "正在提取分镜…";
 
-export default function BoardImport({ close, back }: { close: () => void; back: () => void }) {
+interface Props {
+  close: () => void;
+  back?: () => void;
+  incoming?: File;
+}
+export default function BoardImport({ close, back, incoming }: Props) {
   const [target] = useState(() => {
     const { project, selectedShotId } = store.getState();
     return { project, selectedShotId };
@@ -64,7 +71,15 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
   const suggested = source?.suggested;
   const usingSuggestion = !!suggested && sameGrid(suggested, values);
   const [title, setTitle] = useState("");
-  const [destination, setDestination] = useState<BoardDestination>("scene");
+  const [placement, setPlacement] = useState<BoardDestination>("scene");
+  const [style, setStyle] = useState<"whole" | "grid">();
+  const whole = !!incoming && (style ? style === "whole" : !suggested);
+  const [wholePlacement, setWholePlacement] = useState<BoardDestination>(
+    target.selectedShotId ? "versions" : "scene",
+  );
+  const destination = whole ? wholePlacement : placement;
+  const setDestination = whole ? setWholePlacement : setPlacement;
+  const label = incoming ? "粘贴画面" : "拆分分镜图";
   const [match, setMatch] = useState(true);
   const [time, setTime] = useState("3");
   const [order, setOrder] = useState<BoardOrder>("rows");
@@ -76,12 +91,26 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
   const task = useRef<Task | null>(null);
   const bitmap = useRef<ImageBitmap | null>(null);
   const chooseButton = useRef<HTMLButtonElement>(null);
+  const modeButtons = useRef<HTMLDivElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   const desktop = isTauriEnv();
   const busy = !!status;
   useEffect(() => {
     if (!busy && !source && document.activeElement === document.body)
       chooseButton.current?.focus({ preventScroll: true });
   }, [busy, source]);
+  useEffect(() => {
+    if (!incoming || !source || busy) return;
+    if (document.activeElement !== document.body && document.activeElement !== closeButton.current)
+      return;
+    const el = modeButtons.current;
+    const target = whole
+      ? el?.querySelector<HTMLButtonElement>("[aria-pressed=true]")
+      : el
+          ?.closest(".board-body")
+          ?.querySelector<HTMLButtonElement>('.board-contact button[tabindex="0"]');
+    target?.focus({ preventScroll: true });
+  }, [incoming, source, whole, busy]);
 
   useEffect(
     () => () => {
@@ -93,12 +122,18 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
     [],
   );
 
-  const grid: BoardGrid = {
-    rows: number(values.rows),
-    columns: number(values.columns),
-    gap: number(values.gap),
-    margin: number(values.margin),
-  };
+  useEffect(() => {
+    if (incoming) void read([incoming], true);
+  }, [incoming]);
+
+  const grid: BoardGrid = whole
+    ? { rows: 1, columns: 1 }
+    : {
+        rows: number(values.rows),
+        columns: number(values.columns),
+        gap: number(values.gap),
+        margin: number(values.margin),
+      };
   let cells: BoardCell[] = [];
   let warning = "";
   if (source) {
@@ -108,8 +143,15 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
       warning = errorMessage(e);
     }
   }
-  const selected = orderedCells(cells.length, grid.columns, order).filter((i) => !skipped.has(i));
-  const settings = { destination, matchShotLength: match, title, seconds: number(time) };
+  const selected = whole
+    ? [0]
+    : orderedCells(cells.length, grid.columns, order).filter((i) => !skipped.has(i));
+  const settings = {
+    destination,
+    matchShotLength: match,
+    title: whole && destination !== "scene" ? sceneName(source?.name ?? "") || "粘贴画面" : title,
+    seconds: number(time),
+  };
   let plan: ReturnType<typeof boardPlan> | undefined;
   if (source && !warning) {
     try {
@@ -122,6 +164,7 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
   const writing = task.current?.writing;
   function changeGrid(field: keyof typeof values, value: string) {
     customized.current = true;
+    setStyle("grid");
     setPrior(undefined);
     setValues({ ...values, [field]: value });
     if (field === "rows" || field === "columns") setSkipped(new Set());
@@ -154,21 +197,11 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
       task.current ||
       !(e.target instanceof Element) ||
       e.target.closest("dialog") !== e.currentTarget ||
-      e.target.closest("input,textarea,[contenteditable=true]")
+      editingText(e.target)
     )
       return;
-    // Only handle image files actually delivered with the user's paste.
-    // Ignore text, HTML and remote image addresses, and never poll the clipboard.
-    if (!e.clipboardData) return;
-    const files = Array.from(e.clipboardData.files);
-    if (!files.length) {
-      for (const item of Array.from(e.clipboardData.items ?? [])) {
-        if (item.kind !== "file") continue;
-        const file = item.getAsFile();
-        if (file) files.push(file);
-      }
-    }
-    if (!files.some((file) => file.type.startsWith("image/"))) return;
+    const files = pastedPictures(e.clipboardData);
+    if (!files) return;
     e.preventDefault();
     e.stopPropagation();
     void read(files, true);
@@ -199,7 +232,7 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
       };
       bitmap.current?.close();
       bitmap.current = image;
-      const name = pasted && (!file.name || file.name === "image.png") ? "粘贴的分镜图" : file.name;
+      const name = pasted && (!file.name || file.name === "image.png") ? "" : file.name;
       setSource({ image, name, suggested });
       // Replacing the image is often used to bring in a second pass. Preserve
       // any manually adjusted grid and offer the new measurements alongside.
@@ -269,44 +302,70 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
     }
   }
   const footerText =
-    source && cells.length ? cells[0].width + " × " + cells[0].height + " 像素 / 格" : "";
+    source && cells.length
+      ? cells[0].width + " × " + cells[0].height + (whole ? " 像素" : " 像素 / 格")
+      : "";
   return (
     <Modal
-      label="拆分分镜图"
+      label={label}
       className={"board-import" + (source ? " has-board" : "")}
       close={cancel}
       onPaste={paste}
+      onKeyDown={(e) => {
+        if (
+          e.nativeEvent.isComposing ||
+          e.defaultPrevented ||
+          e.key !== "Enter" ||
+          !(e.metaKey || e.ctrlKey) ||
+          e.altKey ||
+          e.shiftKey
+        )
+          return;
+        e.preventDefault();
+        if (!e.repeat) void commit();
+      }}
     >
       <header>
-        <button
-          className="vd-icon"
-          title="返回工程管理"
-          aria-label="返回工程管理"
-          disabled={busy}
-          onClick={back}
-        >
-          <ArrowLeft size={17} />
-        </button>
-        <h2>拆分分镜图</h2>
+        {back && (
+          <button
+            className="vd-icon"
+            title="返回工程管理"
+            aria-label="返回工程管理"
+            disabled={busy}
+            onClick={back}
+          >
+            <ArrowLeft size={17} aria-hidden />
+          </button>
+        )}
+        <h2>{label}</h2>
         <span />
         {source && (
           <>
-            <span className="board-file" title={source.name}>
-              {source.name}
-            </span>
+            {source.name && (
+              <span className="board-file" title={source.name}>
+                {source.name}
+              </span>
+            )}
             <button
               className="vd-button is-quiet"
               disabled={busy}
               title={"更换图片，也可按 " + shortcutText("⌘V") + " 粘贴"}
               onClick={() => void read()}
             >
-              <Replace size={14} />
+              <Replace size={14} aria-hidden />
               更换
             </button>
           </>
         )}
-        <button className="vd-icon" title="关闭" aria-label="关闭" disabled={busy} onClick={close}>
-          <X size={17} />
+        <button
+          ref={closeButton}
+          className="vd-icon"
+          title="关闭"
+          aria-label="关闭"
+          disabled={busy}
+          onClick={close}
+        >
+          <X size={17} aria-hidden />
         </button>
       </header>
       {!source ? (
@@ -330,9 +389,9 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
             }}
           >
             {busy ? (
-              <LoaderCircle className="animate-spin" size={28} />
+              <LoaderCircle className="animate-spin" size={28} aria-hidden />
             ) : (
-              <Grid2X2 size={29} strokeWidth={1.4} />
+              <Grid2X2 size={29} strokeWidth={1.4} aria-hidden />
             )}
             <strong>{busy ? status : "选择分镜图"}</strong>
             <span>
@@ -349,6 +408,7 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
         <>
           <div className="board-body">
             <BoardPreview
+              whole={whole}
               image={source.image}
               cells={cells}
               columns={grid.columns}
@@ -359,49 +419,75 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
               disabled={busy}
             />
             <fieldset className="board-options" disabled={busy}>
-              {suggested && (
-                <div className="board-detection">
-                  <span role="status">
-                    <ScanLine size={14} aria-hidden />
-                    识别到 {suggested.rows} 行 {suggested.columns} 列
-                  </span>
-                  {(!usingSuggestion || prior) && (
-                    <button
-                      type="button"
-                      aria-label={usingSuggestion ? "还原分格设置" : "应用识别的网格"}
-                      title={
-                        usingSuggestion
-                          ? "还原分格设置"
-                          : "间距 " + suggested.gap + " px · 外边距 " + suggested.margin + " px"
-                      }
-                      onClick={toggleGrid}
-                    >
-                      {usingSuggestion ? "还原" : "应用"}
-                    </button>
-                  )}
+              {incoming && (
+                <div ref={modeButtons} className="board-mode" role="group" aria-label="粘贴方式">
+                  <button
+                    aria-pressed={whole}
+                    onClick={() => {
+                      setStyle("whole");
+                      setError("");
+                    }}
+                  >
+                    整张图片
+                  </button>
+                  <button
+                    aria-pressed={!whole}
+                    onClick={() => {
+                      setStyle("grid");
+                      setError("");
+                    }}
+                  >
+                    拆成多格
+                  </button>
                 </div>
               )}
-              <div className="board-fields">
-                {fields.map(([id, label]) => {
-                  const pixel = id === "gap" || id === "margin";
-                  return (
-                    <label key={id}>
-                      <span>{label}</span>
-                      <span className="board-input">
-                        <input
-                          type="number"
-                          aria-label={label}
-                          min={pixel ? 0 : 1}
-                          max={pixel ? 16384 : 32}
-                          value={values[id]}
-                          onChange={(e) => changeGrid(id, e.target.value)}
-                        />
-                        {pixel && <small>px</small>}
+              {!whole && (
+                <>
+                  {suggested && (
+                    <div className="board-detection">
+                      <span role="status">
+                        <ScanLine size={14} aria-hidden />
+                        识别到 {suggested.rows} 行 {suggested.columns} 列
                       </span>
-                    </label>
-                  );
-                })}
-              </div>
+                      {(!usingSuggestion || prior) && (
+                        <button
+                          type="button"
+                          aria-label={usingSuggestion ? "还原分格设置" : "应用识别的网格"}
+                          title={
+                            usingSuggestion
+                              ? "还原分格设置"
+                              : "间距 " + suggested.gap + " px · 外边距 " + suggested.margin + " px"
+                          }
+                          onClick={toggleGrid}
+                        >
+                          {usingSuggestion ? "还原" : "应用"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  <div className="board-fields">
+                    {fields.map(([id, label]) => {
+                      const pixel = id === "gap" || id === "margin";
+                      return (
+                        <label key={id}>
+                          <span>{label}</span>
+                          <span className="board-input">
+                            <input
+                              type="number"
+                              aria-label={label}
+                              min={pixel ? 0 : 1}
+                              max={pixel ? 16384 : 32}
+                              value={values[id]}
+                              onChange={(e) => changeGrid(id, e.target.value)}
+                            />
+                            {pixel && <small>px</small>}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
               <div className="board-destination">
                 <label>
                   <span>加入方式</span>
@@ -415,11 +501,13 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
                       }}
                     >
                       <option value="scene">新建场次</option>
-                      <option disabled={!target.selectedShotId} value="following">
-                        从当前镜头逐镜加入
-                      </option>
+                      {!whole && (
+                        <option disabled={!target.selectedShotId} value="following">
+                          从当前镜头逐镜加入
+                        </option>
+                      )}
                       <option disabled={!target.selectedShotId} value="versions">
-                        全部加入当前版本池
+                        {whole ? "加入当前镜头" : "全部加入当前版本池"}
                       </option>
                     </select>
                     <ChevronDown size={14} aria-hidden />
@@ -445,7 +533,7 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
                       checked={match}
                       onChange={(e) => setMatch(e.target.checked)}
                     />
-                    沿用每个镜头的时长
+                    {whole ? "沿用当前镜头时长" : "沿用每个镜头的时长"}
                   </label>
                 )}
                 {(scene || !match) && (
@@ -454,7 +542,7 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
                     <span className="board-input">
                       <input
                         type="number"
-                        aria-label="每格时长"
+                        aria-label={whole ? "画面时长" : "每格时长"}
                         min={0.1}
                         max={60}
                         step=".1"
@@ -468,7 +556,7 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
                 {scene ? (
                   <p>
                     {plan?.timing
-                      ? "每格 " +
+                      ? (whole ? "画面 " : "每格 ") +
                         plan.timing.frames +
                         " 帧，共 " +
                         Number(((plan.timing.duration * selected.length) / 1e6).toFixed(3)) +
@@ -476,7 +564,13 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
                       : "按工程帧率取整。"}
                   </p>
                 ) : (
-                  <p>有入选画面的镜头会保留当前版本。</p>
+                  <p>
+                    {whole && plan?.targets[0]
+                      ? plan.targets[0].active_picture_id
+                        ? "作为「" + plan.targets[0].title + "」的新候选，保留当前画面。"
+                        : "用作「" + plan.targets[0].title + "」的画面。"
+                      : "有入选画面的镜头会保留当前版本。"}
+                  </p>
                 )}
               </div>
               {desktop && (
@@ -485,7 +579,7 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
                   title={path || "在访达中显示"}
                   onClick={() => void reveal()}
                 >
-                  <FolderOpen size={14} />
+                  <FolderOpen size={14} aria-hidden />
                   分镜素材文件夹
                 </button>
               )}
@@ -495,7 +589,7 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
             <div>
               {busy ? (
                 <p role="status">
-                  <LoaderCircle className="animate-spin" size={14} />
+                  <LoaderCircle className="animate-spin" size={14} aria-hidden />
                   {status}
                 </p>
               ) : error || warning ? (
@@ -510,9 +604,16 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
             <button
               className="vd-button is-primary"
               disabled={busy || !plan}
+              title={"确认加入 (" + shortcutText("⌘Enter") + ")"}
               onClick={() => void commit()}
             >
-              {selected.length ? "加入 " + selected.length + " 格" : "加入分镜"}
+              {whole
+                ? scene
+                  ? "加入镜头"
+                  : "加入画面"
+                : selected.length
+                  ? "加入 " + selected.length + " 格"
+                  : "加入分镜"}
             </button>
           </footer>
         </>
