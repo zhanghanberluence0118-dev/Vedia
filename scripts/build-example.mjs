@@ -11,7 +11,7 @@ const sample = join(root, "public", "samples", "last-train");
 const result = await build({
   root,
   mode: "example",
-  base: "./",
+  base: "/",
   publicDir: false,
   build: {
     write: false,
@@ -41,7 +41,7 @@ for (const file of output) {
   if (file === page || file === styles || file === entry) continue;
   if (!file.fileName.endsWith(".svg")) throw Error("离线包仍有外部依赖 " + file.fileName);
   html = html.replaceAll(
-    "./" + file.fileName,
+    "/" + file.fileName,
     "data:image/svg+xml;base64," + Buffer.from(file.source).toString("base64"),
   );
 }
@@ -49,7 +49,7 @@ if (
   !html.includes('<script type="module">') ||
   !html.includes("<style>") ||
   html.includes("import.meta.url") ||
-  /<(?:script|link)\s+[^>]*(?:src|href)="\.\//.test(html)
+  /<(?:script|link)\s+[^>]*(?:src|href)="(?:\.\/|\/)/.test(html)
 )
   throw Error("离线应用入口检查失败");
 const tags = [];
