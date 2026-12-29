@@ -13,6 +13,7 @@ interface Props {
   close: () => void;
   deliver: (kind: "srt" | "csv") => void;
   create: () => void;
+  openExample: () => void;
   saveAs: () => void;
   restore: (draft: Draft) => void;
   remove: (id: string) => void;
@@ -35,6 +36,7 @@ function ProjectHome({
   path,
   close,
   create,
+  openExample,
   saveAs,
   restore,
   remove,
@@ -68,6 +70,9 @@ function ProjectHome({
         >
           <FilePlus2 size={15} />
           新建空白工程
+        </button>
+        <button className="vd-button" onClick={openExample}>
+          试剪《末班车》
         </button>
         <button
           className="flex items-center gap-2 p-3 rounded bg-indigo-600 hover:bg-indigo-500"

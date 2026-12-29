@@ -6,6 +6,7 @@ import { useLayoutEffect, useRef } from "react";
 export type WorkbenchCommand =
   | "project-menu"
   | "project-new"
+  | "project-example"
   | "project-open"
   | "project-save"
   | "project-save-as"

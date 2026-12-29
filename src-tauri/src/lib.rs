@@ -3,6 +3,7 @@ pub mod archive;
 pub mod commands;
 pub mod documents;
 pub mod error;
+pub mod example;
 pub mod export_fcpxml;
 pub mod export_jianying;
 pub mod filmstrip;
@@ -30,6 +31,7 @@ pub fn run() {
             archive::write_archive,
             archive::cancel_archive,
             commands::open_project,
+            example::open_example_project,
             commands::save_project,
             commands::export_document_cmd,
             commands::probe_local_files,

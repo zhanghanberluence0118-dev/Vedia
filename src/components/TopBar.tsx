@@ -3,7 +3,8 @@ import { DocumentBar } from "./DocumentBar";
 import { useWorkbenchCommands } from "../lib/commands";
 import type { ReviewItem } from "../lib/director";
 import { RenderProgress } from "./RenderProgress";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { openExampleProject, hasEmbeddedExample } from "../lib/example";
 import { ExportReview } from "./ExportReview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm } from "@tauri-apps/plugin-dialog";
@@ -101,19 +102,17 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     };
   }, [saved, recovery.session]);
 
+  const confirmReplace = async () => {
+    if (!dirty) return true;
+    const message = "当前工程有未保存的修改。切换后会放弃这些修改。";
+    return isTauriEnv()
+      ? await confirm(message, { kind: "warning", okLabel: "放弃修改", cancelLabel: "返回编辑" })
+      : window.confirm(message);
+  };
   const replace = async (draft?: Draft) => {
+    if (useWorkbenchStore.getState().busyLabel) return;
     try {
-      if (dirty) {
-        const message = "当前未保存的修改将被放弃，确认切换工程吗？";
-        const ok = isTauriEnv()
-          ? await confirm(message, {
-              kind: "warning",
-              okLabel: "放弃修改",
-              cancelLabel: "返回编辑",
-            })
-          : window.confirm(message);
-        if (!ok) return;
-      }
+      if (!(await confirmReplace())) return;
       const next = draft?.project ?? blankProject();
       recovery.switchDocument(draft);
       loadProject(next, null);
@@ -124,19 +123,39 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
       showToast("error", errorMessage(err));
     }
   };
-
+  const openExample = async () => {
+    const state = useWorkbenchStore.getState();
+    if (state.busyLabel) return;
+    state.setIsPlaying(false);
+    try {
+      if (!(await confirmReplace())) return;
+      setMenu(false);
+      setBusy("正在打开《末班车》…");
+      const next = await openExampleProject();
+      if (useWorkbenchStore.getState().project !== state.project) {
+        showToast("info", "工程有新修改，已停止打开示例。");
+        return;
+      }
+      recovery.switchDocument();
+      loadProject(next, null);
+      setSaved(next);
+    } catch (err) {
+      showToast("error", "示例打开失败。" + errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const began = useRef(false);
+  useEffect(() => {
+    if (began.current) return;
+    began.current = true;
+    if (!isTauriEnv() && (hasEmbeddedExample() || new URLSearchParams(location.search).has("example")))
+      void openExample();
+  }, []);
   const handleOpen = async () => {
     try {
-      if (
-        dirty &&
-        !(await confirm("打开其他工程会丢失未保存的修改。", {
-          title: "打开工程",
-          kind: "warning",
-          okLabel: "继续打开",
-          cancelLabel: "返回编辑",
-        }))
-      )
-        return;
+      if (!(await confirmReplace())) return;
+      useWorkbenchStore.getState().setIsPlaying(false);
       setBusy("正在打开工程…");
       const res = await openProjectDialog();
       if (res) {
@@ -271,6 +290,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   useWorkbenchCommands({
     "project-menu": showMenu,
     "project-new": () => void replace(),
+    "project-example": openExample,
     "project-open": handleOpen,
     "project-save": () => void handleSave(),
     "project-save-as": () => void handleSave(true),
@@ -291,6 +311,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
           path={projectPath}
           close={() => setMenu(false)}
           create={() => void replace()}
+          openExample={openExample}
           saveAs={() => {
             setMenu(false);
             void handleSave(true);

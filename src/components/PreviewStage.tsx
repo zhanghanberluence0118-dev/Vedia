@@ -1,3 +1,4 @@
+import { runWorkbenchCommand } from "../lib/commands";
 import { Frame, Minimize, Maximize } from "lucide-react";
 import { useState as useMonitorState } from "react";
 import { Timecode } from "./Timecode";
@@ -176,6 +177,14 @@ export function PreviewStage() {
                 {currentShot ? `${currentShot.title} · 尚无画面` : "暂无镜头"}
               </div>
               <div className="text-xs text-slate-500 mt-1">拖入视频或图片，开始选片</div>
+              {project.assets.length === 0 && !isPlaying && (
+                <button
+                  className="vd-button mt-3"
+                  onClick={() => runWorkbenchCommand("project-example")}
+                >
+                  打开示例《末班车》
+                </button>
+              )}
             </div>
           )}
 
