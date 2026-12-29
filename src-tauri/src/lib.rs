@@ -9,6 +9,8 @@ pub mod example;
 pub mod export_fcpxml;
 pub mod export_jianying;
 pub mod filmstrip;
+#[cfg(any(test, all(feature = "desktop", target_os = "macos")))]
+mod finder;
 pub mod import_folders;
 pub mod media;
 pub mod model;
@@ -20,12 +22,15 @@ pub mod timeutil;
 #[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .manage(commands::ExportJob::default())
         .manage(archive::ArchiveJobs::default())
         .manage(preview::PreviewJobs::default())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_fs::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder.manage(finder::Requests::default());
+    let app = builder
         .invoke_handler(tauri::generate_handler![
             commands::get_toolchain_status,
             commands::create_project,
@@ -35,6 +40,10 @@ pub fn run() {
             archive::browser::open_browser_archive,
             archive::write_archive,
             archive::cancel_archive,
+            #[cfg(target_os = "macos")]
+            finder::macos::pending_document,
+            #[cfg(target_os = "macos")]
+            finder::macos::acknowledge_document,
             commands::open_project,
             example::open_example_project,
             board_frames::persist_board_frames,
@@ -56,6 +65,10 @@ pub fn run() {
             commands::export_jianying_cmd,
             commands::export_fcpxml_cmd,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Vedia application");
+        .build(tauri::generate_context!())
+        .expect("error while building Vedia application");
+    #[cfg(target_os = "macos")]
+    app.run(finder::macos::on_event);
+    #[cfg(not(target_os = "macos"))]
+    app.run(|_, _| {});
 }
