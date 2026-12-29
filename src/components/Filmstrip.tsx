@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
+import { isTauriEnv } from "../lib/api";
+import { sampleSheet } from "../lib/sampleMedia";
 import type { AssembledShot } from "../types/vedia";
+import type { TimelineDrag } from "./useTimelineDrag";
 
 type Task = { path: string; startUs: number; endUs: number; listeners: Set<(value: Blob) => void> };
 // One decoded sheet at a time. The LRU retains compressed bytes rather than
@@ -33,7 +36,18 @@ async function drain() {
     running = false;
   }
 }
-export function Filmstrip({ shot }: { shot: AssembledShot }) {
+
+interface StripProps {
+  shot: AssembledShot;
+  trim?: Extract<TimelineDrag, { kind: "trim" }>;
+  width: number;
+  height: number;
+  from: number;
+  to: number;
+}
+
+export const Filmstrip = memo(function Filmstrip({ shot, width, height, from, to, trim }: StripProps) {
+  const sample = sampleSheet(shot.picture_asset);
   const path = shot.picture_asset?.source_path;
   const startUs = shot.picture_take?.trim_in_us,
     endUs = shot.picture_take?.trim_out_us;
@@ -41,6 +55,8 @@ export function Filmstrip({ shot }: { shot: AssembledShot }) {
   const [preview, setPreview] = useState<{ key: string; url: string } | null>(null);
   useEffect(() => {
     if (
+      sample ||
+      !isTauriEnv() ||
       !path ||
       startUs == null ||
       endUs == null ||
@@ -76,18 +92,39 @@ export function Filmstrip({ shot }: { shot: AssembledShot }) {
       queue.get(key)?.listeners.delete(show);
       if (url) URL.revokeObjectURL(url);
     };
-  }, [key, path, startUs, endUs]);
-  if (!preview || preview.key !== key) return null;
+  }, [key, path, startUs, endUs, sample]);
+
+  const sheet = sample ?? (preview?.key === key ? preview.url : null);
+  if (!sheet || startUs == null || endUs == null || !shot.picture_asset) return null;
+  // Bundled sheets cover the original source. A desktop sheet only covers the
+  // requested trim. Re-sample both by cell centre without stretching faces.
+  const count = Math.max(1, Math.round(width / Math.max(48, (height * 16) / 9)));
+  const start = trim?.edge === "trim_in_us" ? trim.change.value : startUs;
+  const end = trim?.edge === "trim_out_us" ? trim.change.value : endUs;
+  const cell = width / count;
+  const first = Math.max(0, Math.floor(from / cell));
+  const last = Math.min(count, Math.ceil(to / cell));
+  const frames = [];
+  for (let i = first; i < last; i++) {
+    const u = (i + 0.5) / count;
+    const fraction = sample ? (start + u * (end - start)) / shot.picture_asset.duration_us : u;
+    const index = Math.min(7, Math.max(0, Math.floor(8 * fraction)));
+    frames.push(
+      <span className="vtl-film-cell" key={i} style={{ left: i * cell, width: cell + 0.5 }}>
+        <span
+          className="vtl-film-image"
+          data-sample={index}
+          style={{
+            backgroundImage: "url(" + JSON.stringify(sheet) + ")",
+            backgroundPosition: (index * 100) / 7 + "% center",
+          }}
+        />
+      </span>,
+    );
+  }
   return (
-    <div className="absolute inset-0 bg-black pointer-events-none">
-      <img
-        data-filmstrip=""
-        className="absolute inset-0 w-full h-full opacity-65"
-        alt=""
-        src={preview.url}
-        draggable={false}
-      />
-      <div className="absolute inset-0 bg-gradient-to-r from-black/65 via-transparent to-transparent" />
-    </div>
+    <span data-filmstrip="" aria-hidden>
+      {frames}
+    </span>
   );
-}
+});

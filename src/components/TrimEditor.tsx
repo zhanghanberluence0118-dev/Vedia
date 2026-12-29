@@ -1,23 +1,28 @@
 import { Columns2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { toPlayableUrl } from "../lib/api";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useWorkbenchCommand } from "../lib/commands";
+import { usePreviewMedia } from "../lib/preview";
 import { formatTimecode } from "../lib/time";
 import { trimPlan, type TrimRequest } from "../lib/trim";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
+import type { Asset } from "../types/vedia";
+import { Modal, hasBlockingModal } from "./Modal";
+import { acceptsTimelineShortcut } from "./useTimelineView";
+
 function Boundary({
-  path,
+  asset,
   time,
   label,
   title,
 }: {
-  path: string;
+  asset: Asset;
   time: number;
   label: string;
   title: string;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
+  const preview = usePreviewMedia(asset);
+  useLayoutEffect(() => {
     const video = ref.current!;
     const update = () => {
       video.currentTime = Math.max(0, time) / 1e6;
@@ -25,42 +30,49 @@ function Boundary({
     if (video.readyState >= 1) update();
     else video.addEventListener("loadedmetadata", update, { once: true });
     return () => video.removeEventListener("loadedmetadata", update);
-  }, [time]);
+  }, [time, preview.url]);
+
   return (
-    <figure className="min-w-0">
-      <figcaption className="mb-2 flex items-center gap-2">
-        <span className="text-indigo-300 shrink-0">{label}</span>
-        <span className="truncate text-slate-300" title={title}>
-          {title}
-        </span>
-        <span className="ml-auto font-mono text-slate-400">{formatTimecode(time)}</span>
+    <figure>
+      <figcaption>
+        <strong>{label}</strong>
+        <span title={title}>{title}</span>
+        <time>{formatTimecode(time)}</time>
       </figcaption>
-      <div className="relative bg-black rounded overflow-hidden">
+      <div>
         <video
-          className="w-full h-[min(36vh,310px)] object-contain"
           ref={ref}
-          src={toPlayableUrl(path) ?? undefined}
-          onError={() => setFailed(true)}
+          aria-label={title + "的" + label}
+          src={preview.url ?? undefined}
+          onError={preview.onError}
           muted
           playsInline
           preload="auto"
         />
-        {failed && (
-          <p className="absolute inset-0 grid place-items-center text-amber-300">
-            无法预览，请检查原片
-          </p>
+        {(preview.status === "preparing" || preview.status === "error") && (
+          <p role="status">{preview.message}</p>
         )}
       </div>
     </figure>
   );
 }
+
+function signed(value: number) {
+  return (value > 0 ? "+" : "") + value;
+}
+
 function Editor({ initial, close }: { initial: TrimRequest; close: () => void }) {
   const [request, setRequest] = useState(initial);
-  const ref = useRef<HTMLDialogElement>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const description = useId();
+  const slider = useRef<HTMLInputElement>(null);
   const shots = useMemo(() => assembleEpisode(initial.project), [initial.project]);
   const plan = trimPlan(shots, request);
   const stale = useWorkbenchStore((s) => s.project !== initial.project || !!s.busyLabel);
-  const applicable = !stale && !("error" in plan) && !!request.frames;
+  const valid =
+    draft == null ||
+    (!("error" in plan) && /^[+-]?\d+$/.test(draft) && +draft >= plan.min && +draft <= plan.max);
+  const applicable = valid && !stale && !("error" in plan) && !!request.frames;
   const apply = () => {
     if (!applicable) return;
     useWorkbenchStore.getState().applyTrim(request);
@@ -70,131 +82,169 @@ function Editor({ initial, close }: { initial: TrimRequest; close: () => void })
     if ("error" in plan) return;
     setRequest((s) => ({ ...s, frames: Math.max(plan.min, Math.min(plan.max, s.frames + d)) }));
   };
-  useEffect(() => {
-    const el = ref.current!;
-    el.showModal();
-    return () => el.close();
+  useLayoutEffect(() => {
+    slider.current?.focus({ preventScroll: true });
   }, []);
+
   return (
-    <dialog
-      ref={ref}
-      aria-label="双画面精修"
-      onCancel={close}
-      className="m-auto w-[min(92vw,880px)] max-h-[92vh] overflow-auto rounded-xl bg-surface-900 border border-surface-700 text-slate-200 text-xs p-5 shadow-2xl backdrop:bg-black/65"
-      onKeyDown={(e) => {
-        if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
-        if (["ArrowLeft", "ArrowRight", "Comma", "Period"].includes(e.code)) {
-          e.preventDefault();
-          move((e.shiftKey ? 10 : 1) * (["ArrowLeft", "Comma"].includes(e.code) ? -1 : 1));
-        }
-      }}
-    >
-      <header className="flex gap-3 items-center mb-5">
-        <h2 className="text-sm font-semibold mr-2">双画面精修</h2>
-        {(["roll", "slip"] as const).map((mode) => (
-          <button
-            key={mode}
-            aria-pressed={request.mode === mode}
-            onClick={() => setRequest({ ...request, mode, frames: 0 })}
-            className="px-3 py-1.5 rounded bg-surface-800 hover:text-white aria-pressed:bg-indigo-500/20 aria-pressed:text-indigo-200"
-          >
-            {mode === "roll" ? "滚动修剪" : "滑移画面"}
-          </button>
-        ))}
-        <button className="ml-auto p-1 hover:text-white" aria-label="关闭精修" onClick={close}>
-          <X size={16} />
-        </button>
-      </header>
-      {"error" in plan ? (
-        <p className="text-center p-8 text-slate-400">{plan.error}</p>
-      ) : (
-        <>
-          <div className="grid grid-cols-2 gap-2">
-            <Boundary
-              key={"a" + plan.a.asset.id}
-              path={plan.a.asset.source_path}
-              title={plan.a.shot.title}
-              label={plan.roll ? "前镜末帧" : "首帧"}
-              time={plan.left}
-            />
-            <Boundary
-              key={"b" + plan.b.asset.id}
-              path={plan.b.asset.source_path}
-              title={plan.b.shot.title}
-              label={plan.roll ? "后镜首帧" : "末帧"}
-              time={plan.right}
-            />
-          </div>
-          <div className="flex items-center gap-4 mt-5 tabular-nums">
-            <span>{plan.min} 帧</span>
-            <input
-              className="flex-1 accent-indigo-400 cursor-ew-resize"
-              aria-label="精修帧偏移"
-              type="range"
-              min={plan.min}
-              max={plan.max}
-              disabled={plan.max === plan.min}
-              value={request.frames}
-              onChange={(e) => setRequest({ ...request, frames: e.target.valueAsNumber })}
-            />
-            <span>+{plan.max} 帧</span>
-          </div>
-          <div className="flex justify-center items-center gap-2 mt-3">
-            {[-10, -1, 0, 1, 10].map((n) => (
+    <Modal label="双画面精修" describedBy={description} close={close} className="vtl-trim">
+      <div
+        onKeyDown={(e) => {
+          if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing || e.defaultPrevented)
+            return;
+          if (e.target instanceof HTMLInputElement && e.target.type === "text") return;
+          if (["ArrowLeft", "ArrowRight", "Comma", "Period"].includes(e.code)) {
+            e.preventDefault();
+            move((e.shiftKey ? 10 : 1) * (["ArrowLeft", "Comma"].includes(e.code) ? -1 : 1));
+          } else if (e.key === "Enter" && e.target === slider.current) {
+            e.preventDefault();
+            apply();
+          }
+        }}
+      >
+        <div className="vtl-trim-heading">
+          <h2>双画面精修</h2>
+          <div role="group" aria-label="精修方式">
+            {(["roll", "slip"] as const).map((mode) => (
               <button
-                key={n}
-                disabled={
-                  n === 0
-                    ? !request.frames
-                    : n < 0
-                      ? request.frames <= plan.min
-                      : request.frames >= plan.max
-                }
-                className="px-3 py-1.5 rounded bg-surface-800 hover:bg-surface-700 disabled:opacity-40"
-                onClick={() => (n ? move(n) : setRequest({ ...request, frames: 0 }))}
+                key={mode}
+                aria-pressed={request.mode === mode}
+                onClick={() => {
+                  if (request.mode !== mode) setRequest({ ...request, mode, frames: 0 });
+                }}
               >
-                {n === 0 ? "复位" : (n > 0 ? "+" : "") + n + " 帧"}
+                {mode === "roll" ? "滚动修剪" : "滑移画面"}
               </button>
             ))}
-            <output className="ml-2 font-mono text-indigo-200 min-w-16">
-              {request.frames > 0 ? "+" : ""}
-              {request.frames} 帧
-            </output>
           </div>
-          <p className="mt-4 text-slate-400 leading-relaxed">
-            {plan.roll
-              ? "切点 " + formatTimecode(plan.at) + " · 前后镜头一长一短，后镜配音和字幕从新切点开始。"
-              : "调整当前镜头的原片区间，配音与字幕位置保持不变。"}
-            原声随画面移动，本集总时长不变。
+          <button className="vd-icon" aria-label="关闭精修" onClick={close}>
+            <X size={16} />
+          </button>
+        </div>
+        {"error" in plan ? (
+          <p id={description} className="vtl-trim-error">
+            {plan.error}
           </p>
-          {plan.min === plan.max && (
-            <p className="mt-2 text-amber-300">没有可用余量。请先在源监视器裁掉部分片头或片尾。</p>
-          )}
-        </>
-      )}
-      <footer className="flex items-center gap-3 mt-5 border-t border-surface-700 pt-4">
-        <span className="mr-auto text-slate-400">
-          {stale ? "工程状态已变化，请关闭后重试。" : "← → 逐帧　Shift 加速　Esc 取消"}
-        </span>
-        <button className="px-3 py-2 hover:text-white" onClick={close}>
-          取消
-        </button>
-        <button
-          className="rounded px-4 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40"
-          disabled={!applicable}
-          onClick={apply}
-        >
-          应用精修
-        </button>
-      </footer>
-    </dialog>
+        ) : (
+          <>
+            <div className="vtl-boundaries">
+              <Boundary
+                key={"a" + plan.a.asset.id}
+                asset={plan.a.asset}
+                title={plan.a.shot.title}
+                label={plan.roll ? "前镜末帧" : "首帧"}
+                time={plan.left}
+              />
+              <Boundary
+                key={"b" + plan.b.asset.id}
+                asset={plan.b.asset}
+                title={plan.b.shot.title}
+                label={plan.roll ? "后镜首帧" : "末帧"}
+                time={plan.right}
+              />
+            </div>
+            <div className="vtl-trim-slider">
+              <span>{signed(plan.min)} 帧</span>
+              <input
+                ref={slider}
+                aria-label="精修帧偏移"
+                aria-valuetext={signed(request.frames) + " 帧"}
+                type="range"
+                min={plan.min}
+                max={plan.max}
+                disabled={plan.max === plan.min}
+                value={request.frames}
+                onChange={(e) => setRequest({ ...request, frames: e.target.valueAsNumber })}
+              />
+              <span>{signed(plan.max)} 帧</span>
+            </div>
+            <div className="vtl-trim-steps">
+              {[-10, -1, 0, 1, 10].map((n) =>
+                n ? (
+                  <button
+                    className="vd-button"
+                    key={n}
+                    disabled={n < 0 ? request.frames <= plan.min : request.frames >= plan.max}
+                    onClick={() => move(n)}
+                  >
+                    {signed(n)} 帧
+                  </button>
+                ) : (
+                  <label key={n}>
+                    <input
+                      type="text"
+                      aria-label="输入帧偏移"
+                      inputMode="numeric"
+                      aria-invalid={!valid}
+                      value={draft ?? signed(request.frames)}
+                      disabled={plan.min === plan.max}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onChange={(e) => {
+                        const text = e.target.value.trim();
+                        setDraft(text);
+                        if (/^[+-]?\d+$/.test(text) && +text >= plan.min && +text <= plan.max)
+                          setRequest({ ...request, frames: +text });
+                      }}
+                      onBlur={() => setDraft(null)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && valid && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          slider.current?.focus();
+                        }
+                      }}
+                    />
+                    帧
+                  </label>
+                ),
+              )}
+              <button
+                className="vd-button is-quiet"
+                disabled={!request.frames}
+                onClick={() => setRequest({ ...request, frames: 0 })}
+              >
+                复位
+              </button>
+            </div>
+            <p id={description} className="vtl-trim-note">
+              {plan.roll ? (
+                <>
+                  <strong>切点 {formatTimecode(plan.at)}</strong>
+                  后镜配音和字幕从新切点开始，本集总时长不变。
+                </>
+              ) : (
+                <>画面和原声同步滑移，配音、字幕和镜头时长保持不变。</>
+              )}
+            </p>
+            {plan.min === plan.max && (
+              <p className="vtl-trim-warning">没有可用余量。请先在源监视器裁掉部分片头或片尾。</p>
+            )}
+            {!valid && (
+              <p role="alert">
+                请输入 {plan.min} 到 {plan.max} 之间的整数。
+              </p>
+            )}
+          </>
+        )}
+        {stale && <p role="alert">工程状态已变化，请关闭后重试。</p>}
+        <footer className="vd-modal-actions">
+          <span>← → 逐帧　Shift 加速　Esc 取消</span>
+          <button className="vd-button" onClick={close}>
+            取消
+          </button>
+          <button className="vd-button is-primary" disabled={!applicable} onClick={apply}>
+            应用精修
+          </button>
+        </footer>
+      </div>
+    </Modal>
   );
 }
+
 export function TrimEditor() {
   const [initial, setInitial] = useState<TrimRequest | null>(null);
   const open = useCallback(() => {
     const { project, playheadUs: time, busyLabel, setIsPlaying } = useWorkbenchStore.getState();
-    if (busyLabel || document.querySelector('dialog[open],[role="dialog"]')) return;
+    if (busyLabel || hasBlockingModal()) return;
     setIsPlaying(false);
     const request: TrimRequest = { project, time, frames: 0, mode: "roll" };
     const shots = assembleEpisode(project);
@@ -204,22 +254,16 @@ export function TrimEditor() {
       request.mode = "slip";
     setInitial(request);
   }, []);
+  useWorkbenchCommand("trim", open);
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (
         e.code !== "KeyT" ||
-        e.altKey ||
         e.metaKey ||
         e.ctrlKey ||
         e.shiftKey ||
-        e.defaultPrevented ||
         e.repeat ||
-        e.isComposing
-      )
-        return;
-      if (
-        e.target instanceof HTMLElement &&
-        (e.target.isContentEditable || e.target.closest('input,select,textarea,[role="textbox"]'))
+        !acceptsTimelineShortcut(e)
       )
         return;
       e.preventDefault();
@@ -231,14 +275,14 @@ export function TrimEditor() {
   return (
     <>
       <button
-        className="flex items-center gap-1 px-2 py-1 rounded hover:bg-surface-800 text-slate-300"
+        className="vtl-action"
         onClick={open}
         aria-label="双画面精修"
         aria-keyshortcuts="T"
         title="滚动修剪 / 滑移画面 (T)"
       >
-        <Columns2 size={14} />
-        <span className="hidden 2xl:inline">精修</span>
+        <Columns2 size={16} />
+        <span>精修</span>
       </button>
       {initial && <Editor initial={initial} close={() => setInitial(null)} />}
     </>
