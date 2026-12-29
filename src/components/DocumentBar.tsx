@@ -179,6 +179,7 @@ function PanelToggle({
       aria-label={label}
       aria-pressed={selected}
       aria-controls={"workspace-" + panel}
+      aria-keyshortcuts={"Control+Alt+" + number + " Meta+Alt+" + number}
       className={"vd-icon doc-toggle is-" + panel}
       title={(selected ? "隐藏" : "显示") + label + "  " + shortcutText("⌥⌘" + number)}
       onClick={() => layout.toggle(panel)}

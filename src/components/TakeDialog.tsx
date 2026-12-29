@@ -18,7 +18,15 @@ export type Session = {
   offset: number;
 };
 
-export default function TakeDialog({ session, close }: { session: Session; close: () => void }) {
+export default function TakeDialog({
+  session,
+  close,
+  onChoose,
+}: {
+  session: Session;
+  close: () => void;
+  onChoose?: () => void;
+}) {
   const { kind, project, shot, slot, take, asset, current, offset } = session;
   const stale = useWorkbenchStore((s) => s.project !== project || s.selectedShotId !== shot.id);
   const busy = useWorkbenchStore((s) => !!s.busyLabel);
@@ -35,6 +43,7 @@ export default function TakeDialog({ session, close }: { session: Session; close
       <SourceMonitor
         session={{ slot, project, shotId: shot.id, asset, take, active: selected }}
         close={close}
+        onChoose={onChoose}
       />
     );
   if (kind === "note")
@@ -109,7 +118,12 @@ export default function TakeDialog({ session, close }: { session: Session; close
       busy={busy}
       stale={stale}
       close={close}
-      choose={(id) => commit(() => useWorkbenchStore.getState().activateTake(shot.id, "picture", id))}
+      choose={(id) =>
+        commit(() => {
+          useWorkbenchStore.getState().activateTake(shot.id, "picture", id);
+          onChoose?.();
+        })
+      }
     />
   );
 }

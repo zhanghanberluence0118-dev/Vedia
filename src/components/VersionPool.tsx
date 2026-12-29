@@ -78,7 +78,13 @@ function ShotText({ shot }: { shot: Shot }) {
 const normalize = (v: string) => v.trim().normalize("NFKC").toLocaleLowerCase();
 const noTakes: Take[] = [];
 
-export function VersionPool({ selecting = false }: { selecting?: boolean }) {
+export function VersionPool({
+  selecting = false,
+  onChoose,
+}: {
+  selecting?: boolean;
+  onChoose?: () => void;
+}) {
   const project = useWorkbenchStore((s) => s.project);
   const id = useWorkbenchStore((s) => s.selectedShotId);
   const busy = useWorkbenchStore((s) => !!s.busyLabel);
@@ -158,6 +164,7 @@ export function VersionPool({ selecting = false }: { selecting?: boolean }) {
     }
     if (action === "choose") {
       activateTake(shot.id, kind, take.id);
+      onChoose?.();
       return;
     }
     const current =
@@ -255,7 +262,7 @@ export function VersionPool({ selecting = false }: { selecting?: boolean }) {
       {session && (
         <DeferredDialog
           load={loadTakeDialog}
-          props={{ session, close: closeDialog }}
+          props={{ session, close: closeDialog, onChoose }}
           close={closeDialog}
         />
       )}

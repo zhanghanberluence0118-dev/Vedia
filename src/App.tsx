@@ -232,6 +232,10 @@ export default function App() {
       const action = editingKey(e);
       if (action) {
         e.preventDefault();
+        if (layout.drawer && (action === "trim-start" || action === "trim-end")) {
+          if (!e.repeat) state.showToast("info", "请先按 Esc 收起面板，确认播放头位置后再裁剪。");
+          return;
+        }
         if (
           !e.repeat ||
           [
@@ -244,15 +248,17 @@ export default function App() {
             "go-start",
             "go-end",
           ].includes(action)
-        )
-          editActions[action]();
+        ) {
+          const changed = editActions[action]();
+          if (changed && action.startsWith("take-") && layout.drawer) layout.dismiss();
+        }
         return;
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [importOpen, addReview]);
+  }, [importOpen, addReview, layout.drawer, layout.dismiss]);
 
   return (
     <div
@@ -288,7 +294,10 @@ export default function App() {
           ) : transcriptOpen ? (
             <TranscriptPanel close={() => setTranscriptOpen(false)} />
           ) : (
-            <VersionPool selecting={layout.mode === "select"} />
+            <VersionPool
+              selecting={layout.mode === "select"}
+              onChoose={layout.drawer === "inspector" ? layout.dismiss : undefined}
+            />
           )}
         </WorkspacePanel>
       </div>

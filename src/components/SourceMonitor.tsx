@@ -25,7 +25,15 @@ export interface SourceSession extends Pick<SourceTrim, "project" | "shotId" | "
   active: boolean;
 }
 
-export function SourceMonitor({ session, close }: { session: SourceSession; close: () => void }) {
+export function SourceMonitor({
+  session,
+  close,
+  onChoose,
+}: {
+  session: SourceSession;
+  close: () => void;
+  onChoose?: () => void;
+}) {
   const { take, asset, project, shotId, slot, active } = session;
   const duration = asset.duration_us;
   const grid = useMemo(
@@ -152,6 +160,7 @@ export function SourceMonitor({ session, close }: { session: SourceSession; clos
       choose,
     });
     close();
+    if (choose) onChoose?.();
   }
 
   function key(e: KeyboardEvent<HTMLDivElement>) {

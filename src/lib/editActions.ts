@@ -2,33 +2,7 @@ import { requestDeleteShots } from "./commands";
 import { assembleEpisode, useWorkbenchStore as store } from "../store/useWorkbenchStore";
 import { seekFrames, seekShot, seekTo, togglePlayback } from "./monitor";
 import { episodeLength } from "./transport";
-import { frameUs } from "./time";
 import { selectedShot } from "./shotSelection";
-import { shotAt } from "./timeline";
-
-function trimSide(left: boolean) {
-  const state = store.getState();
-  const { project, playheadUs } = state;
-  const shots = assembleEpisode(project);
-  const shot = shots[shotAt(shots, playheadUs)];
-  state.setIsPlaying(false);
-  const take = shot?.picture_take;
-  if (!take || playheadUs >= shot.timeline_start_us + shot.duration_us) return;
-  const offset = playheadUs - shot.timeline_start_us;
-  const end = Math.min(shot.duration_us, offset + Math.round(frameUs(project.settings.fps)));
-  // The frame under the playhead belongs to the kept side for both Q and W.
-  if ((left ? shot.duration_us - offset : end) < 100000) {
-    state.showToast("info", "请至少保留 0.1 秒画面");
-    return;
-  }
-  state.updateTake(
-    shot.shot_id,
-    "picture",
-    take.id,
-    left ? { trim_in_us: take.trim_in_us + offset } : { trim_out_us: take.trim_in_us + end },
-  );
-  state.selectShot(shot.shot_id, left);
-}
 
 export const takeKeys = ["1", "2", "3", "4", "5", "6", "7", "8", "9"] as const;
 type TakeKey = (typeof takeKeys)[number];
@@ -39,11 +13,13 @@ function selectPicture(index: number) {
   const state = store.getState();
   const shot = selectedShot(state.project, state.selectedShotId);
   const take = shot?.picture_takes[index];
-  if (shot && take) state.activateTake(shot.id, "picture", take.id);
+  if (!shot || !take) return false;
+  state.activateTake(shot.id, "picture", take.id);
+  return true;
 }
 const pictureActions = Object.fromEntries(
   takeKeys.map((key, index) => [pictureCommand(key), () => selectPicture(index)]),
-) as Record<`take-${TakeKey}`, () => void>;
+) as Record<`take-${TakeKey}`, () => boolean>;
 
 export const editActions = {
   ...pictureActions,
@@ -56,8 +32,8 @@ export const editActions = {
   remove: () => requestDeleteShots(store.getState().selectedShotIds),
   split: () => store.getState().splitAtPlayhead(),
   join: () => store.getState().joinAtPlayhead(),
-  "trim-start": () => trimSide(true),
-  "trim-end": () => trimSide(false),
+  "trim-start": () => store.getState().trimPicture("start"),
+  "trim-end": () => store.getState().trimPicture("end"),
   "mark-in": () => store.getState().setMark("in"),
   "mark-out": () => store.getState().setMark("out"),
   "mark-clear": () => store.getState().setMark("clear"),

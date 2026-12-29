@@ -27,7 +27,8 @@ import {
 } from "../lib/transport";
 import { snapshot, sameCut, shotLength } from "../lib/cuts";
 import { create } from "zustand";
-import { uid } from "../lib/time";
+import { frameUs, nearestFrame, uid } from "../lib/time";
+import { shotAt } from "../lib/timeline";
 import { setAspect } from "../lib/formats";
 import type {
   AssembledShot,
@@ -216,6 +217,7 @@ interface WorkbenchState extends ShotSelection {
   setBusy: (label: string | null, action?: BusyAction) => void;
   setPlayheadUs: (us: number) => void;
   setIsPlaying: (playing: boolean) => void;
+  trimPicture: (side: "start" | "end") => void;
   applyTrim: (request: TrimRequest) => void;
   toggleContextLoop: () => void;
   loopReview: (id: string, time: number) => void;
@@ -467,6 +469,67 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   clearToast: () => set({ toast: null }),
   setBusy: (busyLabel, busyAction) => set({ busyLabel, busyAction }),
   setPlayheadUs: (playheadUs) => set({ playheadUs: Math.max(0, playheadUs) }),
+  trimPicture: (side) =>
+    set((state) => {
+      const { project, playheadUs, loopRange } = state;
+      if (state.busyLabel || !Number.isFinite(playheadUs)) return state;
+      const shots = assembleEpisode(project);
+      const shot = shots[shotAt(shots, playheadUs)];
+      if (!shot) return state;
+      const stopped = { isPlaying: false, playbackRate: 1, loopRange: null };
+      // Context playback includes one second of each neighbour. Never cut
+      // that neighbour while the editor is auditioning a different shot.
+      if (
+        loopRange &&
+        !loopRange.marked &&
+        !loopRange.reviewId &&
+        state.selectedShotId !== shot.shot_id
+      )
+        return {
+          ...stopped,
+          toast: { type: "info", text: "播放头在相邻镜头，请先定位要裁剪的镜头。" },
+        };
+      const { picture_take: take, picture_asset: asset, timeline_start_us: start, duration_us } = shot;
+      if (
+        !take ||
+        !asset ||
+        asset.kind === "audio" ||
+        playheadUs < start ||
+        playheadUs >= start + duration_us ||
+        !validTrim(take.trim_in_us, take.trim_out_us, asset.duration_us)
+      )
+        return state;
+      // Both commands keep the current frame. Round the two project-clock
+      // positions independently to avoid a one-microsecond drift at 29.97.
+      const frame = frameUs(project.settings.fps);
+      const index = nearestFrame(playheadUs, frame);
+      // Existing cuts can sit between ticks. The first and last visible
+      // frames must not shave a fractional frame off untouched boundaries.
+      const tail = start + duration_us;
+      const at = index <= nearestFrame(start, frame) ? start : Math.round(index * frame);
+      const end = index + 1 >= nearestFrame(tail, frame) ? tail : Math.round((index + 1) * frame);
+      const from = side === "start" ? take.trim_in_us + (at - start) : take.trim_in_us;
+      const to = side === "end" ? take.trim_in_us + (end - start) : take.trim_out_us;
+      if (from === take.trim_in_us && to === take.trim_out_us)
+        return state.isPlaying || loopRange ? stopped : state;
+      if (!validTrim(from, to, asset.duration_us))
+        return { ...stopped, toast: { type: "info", text: "请至少保留 0.1 秒画面" } };
+      // Commit the new bounds, playback state and selection together so
+      // the decoder never seeks a new playhead against the old source in.
+      const next = mutateProject(state, "裁剪素材", (p) => {
+        const source = findShot(p, shot.shot_id)!;
+        const target = source.picture_takes.find((t) => t.id === take.id)!;
+        target.trim_in_us = from;
+        target.trim_out_us = to;
+      });
+      return {
+        ...next,
+        ...restoreSelection(next.project!, shot.shot_id, {
+          playheadUs: side === "start" ? start : at,
+          marks: state.marks,
+        }),
+      };
+    }),
   applyTrim: (request) =>
     set((state) => {
       if (state.busyLabel || !request.frames) return state;

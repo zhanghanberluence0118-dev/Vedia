@@ -76,8 +76,22 @@ export function WorkspacePanel({
       if (previous && previous.isConnected && !el.contains(previous) && !hasBlockingModal()) {
         previous.focus({ preventScroll: true });
       }
+      // Keyboard toggles can start on the document body. A closing native
+      // dialog may also return focus to a control that was just hidden.
+      queueMicrotask(() => {
+        if (
+          el.isConnected &&
+          el.hidden &&
+          (document.activeElement === document.body || el.contains(document.activeElement)) &&
+          !hasBlockingModal() &&
+          !root?.querySelector("[data-workbench-drawer]")
+        )
+          root
+            ?.querySelector<HTMLButtonElement>(`button[aria-controls="workspace-${panel}"]`)
+            ?.focus({ preventScroll: true });
+      });
     };
-  }, [open, dismiss]);
+  }, [open, dismiss, panel]);
   return (
     <div
       id={"workspace-" + panel}
