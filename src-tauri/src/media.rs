@@ -25,6 +25,83 @@ pub struct Mp4ExportResult {
     pub duration_us: i64,
 }
 
+pub(crate) struct EncodedVideo {
+    pub width: u32,
+    pub height: u32,
+    pub frames: u64,
+    pub has_audio: bool,
+}
+
+fn incomplete_video() -> VediaError {
+    VediaError::new(
+        "incomplete_video",
+        "生成的视频不完整，原文件已保留。请检查原片是否被替换或裁短，再试一次。",
+    )
+}
+
+/// Read the MP4 sample table without decoding a second time. FFmpeg can exit
+/// successfully with just the audio bed when the source no longer covers a trim.
+pub(crate) fn inspect_mp4(path: &Path) -> Result<EncodedVideo, VediaError> {
+    #[derive(serde::Deserialize)]
+    struct Stream {
+        codec_type: String,
+        codec_name: String,
+        width: Option<u32>,
+        height: Option<u32>,
+        nb_frames: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Probe {
+        streams: Vec<Stream>,
+    }
+    let ffprobe = resolve_binary("ffprobe")
+        .ok_or_else(|| VediaError::new("ffprobe_missing", "找不到媒体检查工具，无法验证视频。"))?;
+    let output = Command::new(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            "mov",
+            "-show_entries",
+            "stream=codec_type,codec_name,width,height,nb_frames",
+            "-of",
+            "json",
+            "-i",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| VediaError::io("检查视频", e))?;
+    if !output.status.success() {
+        return Err(incomplete_video());
+    }
+    let probe: Probe = serde_json::from_slice(&output.stdout).map_err(|_| incomplete_video())?;
+    let frames = |stream: &Stream| {
+        stream
+            .nb_frames
+            .as_deref()
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let video = probe
+        .streams
+        .iter()
+        .find(|s| s.codec_type == "video" && s.codec_name == "h264" && frames(s) > 0)
+        .ok_or_else(incomplete_video)?;
+    let audio = probe.streams.iter().find(|s| s.codec_type == "audio");
+    if audio.is_some_and(|s| s.codec_name != "aac" || frames(s) == 0) {
+        return Err(incomplete_video());
+    }
+    Ok(EncodedVideo {
+        width: video.width.ok_or_else(incomplete_video)?,
+        height: video.height.ok_or_else(incomplete_video)?,
+        frames: frames(video),
+        has_audio: audio.is_some(),
+    })
+}
+
 /// Locate bundled sidecar binary first (inside `.app/Contents/MacOS/`), then fall back to PATH.
 pub fn resolve_binary(name: &str) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
@@ -649,7 +726,20 @@ pub fn render_mp4_range(
         fs::create_dir_all(parent).map_err(|e| VediaError::io("创建导出目录", e))?;
     }
 
-    let result = run_encoder(&ffmpeg, &args, script, total_duration_us, cancel, &progress);
+    let result = run_encoder(&ffmpeg, &args, script, total_duration_us, cancel, &progress)
+        .and_then(|()| {
+            if cancel.load(Ordering::Acquire) {
+                return Err(cancelled());
+            }
+            let encoded = inspect_mp4(&stage)?;
+            if !encoded.has_audio
+                || (encoded.width, encoded.height) != (width, height)
+                || i128::from(encoded.frames) != frame_at(end_us) - frame_at(start_us)
+            {
+                return Err(incomplete_video());
+            }
+            Ok(())
+        });
     if let Err(error) = result {
         let _ = fs::remove_file(&stage);
         return Err(error);
