@@ -7,12 +7,12 @@ import {
   type SyntheticEvent,
 } from "react";
 import { Aperture, CircleAlert, FileVideo, Film, ImagePlus, LoaderCircle, Plus } from "lucide-react";
-import { errorMessage, pickAndProbeMedia } from "../lib/api";
+import { importShotMedia } from "../lib/drop";
 import { runWorkbenchCommand } from "../lib/commands";
 import { videoPosition } from "../lib/monitor";
 import type { usePreviewMedia } from "../lib/preview";
 import { frameUs } from "../lib/time";
-import { assembleEpisode, useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
+import { useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
 import type { AssembledShot } from "../types/vedia";
 import { ShotStill } from "./ShotReel";
 import { syncMedia } from "./AudioClip";
@@ -20,31 +20,6 @@ import { syncMedia } from "./AudioClip";
 type Preview = ReturnType<typeof usePreviewMedia>;
 type Shot = AssembledShot;
 export type ViewScale = 1 | 2 | 4;
-
-async function addPicture(shot: Shot) {
-  const before = useStore.getState();
-  if (before.busyLabel) return;
-  before.setIsPlaying(false);
-  before.setBusy("正在读取画面…");
-  try {
-    const assets = await pickAndProbeMedia("video");
-    if (!assets.length) return;
-    const current = useStore.getState();
-    if (
-      current.project.id !== before.project.id ||
-      !assembleEpisode(current.project).some((s) => s.shot_id === shot.shot_id)
-    ) {
-      before.showToast("info", "目标镜头已变化，未添加画面。");
-      return;
-    }
-    current.attachAssetsToShot(shot.shot_id, "picture", assets);
-    current.selectShot(shot.shot_id);
-  } catch (err) {
-    before.showToast("error", errorMessage(err));
-  } finally {
-    before.setBusy(null);
-  }
-}
 
 function EmptyFrame({ shot, example }: { shot: Shot | null; example: boolean }) {
   const busy = useStore((s) => !!s.busyLabel);
@@ -61,7 +36,11 @@ function EmptyFrame({ shot, example }: { shot: Shot | null; example: boolean }) 
       {shot ? (
         <>
           <ImagePlus size={30} strokeWidth={1.5} aria-hidden="true" />
-          <button className="vd-button" disabled={busy} onClick={() => void addPicture(shot)}>
+          <button
+            className="vd-button"
+            disabled={busy}
+            onClick={() => void importShotMedia(shot.shot_id, "picture", true)}
+          >
             <Plus size={15} />
             导入画面
           </button>

@@ -11,7 +11,7 @@ import {
   Video,
   X,
 } from "lucide-react";
-import { errorMessage, pickAndProbeMedia } from "../lib/api";
+import { importShotMedia } from "../lib/drop";
 import { useWorkbenchCommand } from "../lib/commands";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Shot, Take } from "../types/vedia";
@@ -79,8 +79,7 @@ export function VersionPool({ selecting = false }: { selecting?: boolean }) {
   const project = useWorkbenchStore((s) => s.project);
   const id = useWorkbenchStore((s) => s.selectedShotId);
   const busy = useWorkbenchStore((s) => !!s.busyLabel);
-  const { setBusy, showToast, attachAssetsToShot, updateTake, activateTake } =
-    useWorkbenchStore.getState();
+  const { showToast, updateTake, activateTake } = useWorkbenchStore.getState();
   const episode =
     project.episodes.find((ep) => ep.id === project.active_episode_id) ?? project.episodes[0];
   const shot = useMemo(() => {
@@ -139,25 +138,7 @@ export function VersionPool({ selecting = false }: { selecting?: boolean }) {
   }, [activeId, active, matches]);
 
   async function add(target: Shot, slot: TakeSlot) {
-    if (useWorkbenchStore.getState().busyLabel) return;
-    const name = slot === "voice" ? "配音" : "画面";
-    try {
-      setBusy(`正在读取${name}素材…`);
-      const incoming = await pickAndProbeMedia(slot === "picture" ? "video" : "audio");
-      if (!incoming.length) return;
-      const state = useWorkbenchStore.getState();
-      if (state.project !== project || state.selectedShotId !== target.id) {
-        showToast("info", "工程或镜头已切换，未添加素材。");
-        return;
-      }
-      attachAssetsToShot(target.id, slot, incoming);
-      clearFilter();
-      showToast("success", `已添加 ${incoming.length} 个${name}版本，可撤销`);
-    } catch (error) {
-      showToast("error", errorMessage(error));
-    } finally {
-      setBusy(null);
-    }
+    if (await importShotMedia(target.id, slot)) clearFilter();
   }
 
   function act(action: TakeAction, take: Take, kind: TakeSlot = slot) {
