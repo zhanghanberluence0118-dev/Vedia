@@ -1,5 +1,7 @@
-// Match preview_sheet's eight 128×72 cells without inserting a video into the
-// document or playing the source. Only browser-owned local blobs are eligible.
+import { mountFrameDecoder } from "../lib/browserMediaFrame";
+
+// Match preview_sheet's eight 128×72 cells without playing the source.
+// Only browser-owned local blobs are eligible.
 export function localFilmstrip(path: string, startUs: number, endUs: number, signal: AbortSignal) {
   return new Promise<Blob | null>((resolve) => {
     if (
@@ -18,6 +20,7 @@ export function localFilmstrip(path: string, startUs: number, endUs: number, sig
     sheet.height = 72;
     const context = sheet.getContext("2d");
     if (!context) return resolve(null);
+    const unmount = mountFrameDecoder(video);
     let index = 0;
     let finished = false;
     const stop = () => finish(null);
@@ -29,15 +32,23 @@ export function localFilmstrip(path: string, startUs: number, endUs: number, sig
       window.clearTimeout(timer);
       signal.removeEventListener("abort", stop);
       video.onloadedmetadata = video.onseeked = video.onerror = null;
-      video.pause();
-      video.removeAttribute("src");
-      video.load();
-      resolve(image);
+      try {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+      } finally {
+        unmount();
+        resolve(image);
+      }
     }
 
     function seek() {
       const us = startUs + ((index + 0.5) * (endUs - startUs)) / 8;
-      video.currentTime = us / 1e6;
+      try {
+        video.currentTime = us / 1e6;
+      } catch {
+        stop();
+      }
     }
 
     signal.addEventListener("abort", stop, { once: true });
@@ -60,6 +71,13 @@ export function localFilmstrip(path: string, startUs: number, endUs: number, sig
         if (index < 8) seek();
         else {
           video.onseeked = null;
+          // A failed decoder can signal seeked while drawImage silently
+          // writes nothing. JPEG would flatten an empty sheet to solid black.
+          // Check alpha before encoding so real black shots are retained.
+          const pixels = context.getImageData(0, 0, sheet.width, sheet.height).data;
+          let alpha = 3;
+          while (alpha < pixels.length && !pixels[alpha]) alpha += 4;
+          if (alpha >= pixels.length) return stop();
           sheet.toBlob(finish, "image/jpeg", 0.86);
         }
       } catch {
