@@ -1,3 +1,4 @@
+import { useWorkbenchCommand } from "../lib/commands";
 import { useEffect, useState, useRef } from "react";
 import { formatTimecode, formatDropTimecode, parsePosition, frameUs, nearestFrame } from "../lib/time";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
@@ -27,6 +28,7 @@ export function Timecode({ shots }: { shots: AssembledShot[] }) {
     input.current?.focus();
     requestAnimationFrame(() => input.current?.select());
   }
+  useWorkbenchCommand("timecode", open);
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (
@@ -50,15 +52,9 @@ export function Timecode({ shots }: { shots: AssembledShot[] }) {
   }, []);
   return (
     <>
-      <button
-        onClick={open}
-        aria-keyshortcuts="G"
-        title="跳转时间码 (G)"
-        className="ml-1 font-mono text-xs text-slate-200 hover:text-indigo-300 whitespace-nowrap"
-      >
-        {formatTimecode(time)}{" "}
-        <span className="text-slate-500 max-[1190px]:hidden">/ {formatTimecode(total)}</span>
-        {rate !== 1 && <span className="text-amber-300 ml-2">{rate}×</span>}
+      <button onClick={open} aria-keyshortcuts="G" title="跳转时间码 (G)" className="viewer-timecode">
+        {formatTimecode(time)} <span className="viewer-total">/ {formatTimecode(total)}</span>
+        {rate !== 1 && <span className="viewer-speed">{rate}×</span>}
       </button>
       <dialog
         ref={dialog}
@@ -85,7 +81,7 @@ export function Timecode({ shots }: { shots: AssembledShot[] }) {
             onChange={(e) => setQuery(e.currentTarget.value)}
           />
           <p className="text-slate-400 leading-relaxed">
-            支持秒数、01:23.400、时:分:秒:帧或相对移动 +12f、-2。
+            可输入秒数、01:23.400 或时分秒帧。输入 +12f 前进 12 帧，-2 后退 2 秒。
             {formatDropTimecode(0, fps) && "丢帧时间码可用 00:10:00;00。"}
           </p>
           {valid && shot ? (

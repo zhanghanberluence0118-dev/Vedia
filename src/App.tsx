@@ -1,6 +1,7 @@
 import { useDirectorReview, ReviewPanel, ReviewEditor } from "./components/DirectorReview";
 import { useShotDrop } from "./lib/drop";
-import { frameUs, nearestFrame } from "./lib/time";
+import { frameUs } from "./lib/time";
+import { seekTo, seekFrames, seekShot, togglePlayback } from "./lib/monitor";
 import { requestDeleteShots, runWorkbenchCommand } from "./lib/commands";
 import { ShotDeletion } from "./components/ShotDeletion";
 import { Notices } from "./components/Notices";
@@ -47,6 +48,13 @@ export default function App() {
       .catch(() => {});
   }, [setToolchain]);
 
+  function showSidebar(locate: "locate-shot" | "search-shots") {
+    flushSync(() => {
+      window.dispatchEvent(new Event("vedia:leave-cinema"));
+      layout.reveal("sidebar");
+    });
+    runWorkbenchCommand(locate);
+  }
   useEffect(() => {
     function onWorkspaceKey(e: KeyboardEvent) {
       if (
@@ -67,11 +75,11 @@ export default function App() {
       if (e.code === "KeyF" && !e.altKey) {
         e.preventDefault();
         if (e.repeat) return;
-        flushSync(() => layout.reveal("sidebar"));
-        runWorkbenchCommand("search-shots");
+        showSidebar("search-shots");
       } else if (e.altKey && ["Digit0", "Digit1", "Digit2", "Digit3"].includes(e.code)) {
         e.preventDefault();
         if (e.repeat) return;
+        window.dispatchEvent(new Event("vedia:leave-cinema"));
         if (e.code === "Digit0") layout.reset();
         else
           layout.toggle(
@@ -94,32 +102,27 @@ export default function App() {
         document.querySelector('[role="menu"]')
       )
         return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-
+      const target = e.target instanceof HTMLElement ? e.target : null;
       const state = useWorkbenchStore.getState();
-
       if (state.busyLabel) return;
-      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyX") {
-        e.preventDefault();
-        state.setMark("clear");
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+      const textField =
+        target?.isContentEditable ||
+        target?.matches(
+          "textarea, input:not([type=range]):not([type=checkbox]):not([type=radio]):not([type=button])",
+        );
+      if (textField) return;
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "z") {
         e.preventDefault();
         if (e.shiftKey) state.redo();
         else state.undo();
         return;
       }
-
+      if (target?.matches("input,select")) return;
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyX") {
+        e.preventDefault();
+        state.setMark("clear");
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.code === "KeyD") {
         e.preventDefault();
         if (!e.repeat) state.duplicateShots(state.selectedShotIds);
@@ -152,10 +155,8 @@ export default function App() {
       }
       if (e.code === "Space") {
         if (e.repeat) return;
-        const total = assembleEpisode(state.project).reduce((n, s) => n + s.duration_us, 0);
-        if (!state.isPlaying && state.playheadUs >= total) state.setPlayheadUs(0);
         e.preventDefault();
-        state.setIsPlaying(!state.isPlaying);
+        togglePlayback();
         return;
       }
 
@@ -185,29 +186,15 @@ export default function App() {
           );
           state.selectShot(shot.shot_id, left);
         } else {
-          const step = (e.shiftKey ? 10 : 1) * (e.code === "Comma" ? -1 : 1);
-          const us =
-            e.code === "Home"
-              ? 0
-              : e.code === "End"
-                ? total
-                : Math.min(total, Math.max(0, Math.round((nearestFrame(t, frame) + step) * frame)));
-          const next =
-            shots.find((s) => us < s.timeline_start_us + s.duration_us) ?? shots[shots.length - 1];
-          if (next) state.selectShot(next.shot_id, false);
-          state.setPlayheadUs(us);
+          if (e.code === "Home" || e.code === "End") seekTo(e.code === "Home" ? 0 : total);
+          else seekFrames((e.shiftKey ? 10 : 1) * (e.code === "Comma" ? -1 : 1));
         }
         return;
       }
 
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
-        const assembled = assembleEpisode(state.project);
-        const idx = assembled.findIndex((s) => s.shot_id === state.selectedShotId);
-        const nextIdx = e.key === "ArrowLeft" ? idx - 1 : idx + 1;
-        if (assembled[nextIdx]) {
-          state.selectShot(assembled[nextIdx].shot_id, true);
-        }
+        seekShot(e.key === "ArrowLeft" ? -1 : 1, "selection");
         return;
       }
 
@@ -252,7 +239,7 @@ export default function App() {
         </WorkspacePanel>
         <SplitHandle panel="sidebar" layout={layout} />
         <main aria-label="画面预览" className="vd-viewer">
-          <PreviewStage />
+          <PreviewStage revealShot={() => showSidebar("locate-shot")} />
         </main>
         <SplitHandle panel="inspector" layout={layout} />
         <WorkspacePanel panel="inspector" layout={layout}>

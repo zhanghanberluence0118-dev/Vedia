@@ -1,3 +1,4 @@
+import { useWorkbenchCommand } from "../lib/commands";
 import { useEffect, useRef, useState } from "react";
 import { SlidersHorizontal, Volume2, VolumeX, X } from "lucide-react";
 import { type Bus, musicDuration } from "../lib/audio";
@@ -20,7 +21,8 @@ export function Mixer({ shot, music, totalUs, gain, solo, setSolo }: MixerProps)
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const now = useWorkbenchStore((s) => s.playheadUs);
+  const now = useWorkbenchStore((s) => (open ? s.playheadUs : 0));
+  useWorkbenchCommand("mixer", () => setOpen((v) => !v));
   const updateTake = useWorkbenchStore((s) => s.updateTake);
   const updateBgm = useWorkbenchStore((s) => s.updateBgm);
   useEffect(() => {
@@ -29,7 +31,8 @@ export function Mixer({ shot, music, totalUs, gain, solo, setSolo }: MixerProps)
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
     }
     function close(e: KeyboardEvent) {
-      if (e.key === "Escape") {
+      if (!e.defaultPrevented && e.key === "Escape") {
+        e.preventDefault();
         setOpen(false);
         trigger.current?.focus();
       }
@@ -44,7 +47,7 @@ export function Mixer({ shot, music, totalUs, gain, solo, setSolo }: MixerProps)
 
   const attenuation = gain < 1 ? ` −${(-20 * Math.log10(gain)).toFixed(1)} dB` : "";
   return (
-    <div ref={ref} className="absolute top-3 right-3 z-20 text-xs">
+    <div ref={ref} className="viewer-mix">
       <div className="flex gap-1 justify-end">
         {solo && (
           <button
@@ -60,17 +63,15 @@ export function Mixer({ shot, music, totalUs, gain, solo, setSolo }: MixerProps)
           aria-label="调音台"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
-          className={`flex items-center gap-1 rounded px-2 py-1.5 border shadow ${open ? "bg-indigo-900 border-indigo-400" : "bg-surface-900/90 border-surface-700 hover:bg-surface-800"}`}
+          title={"调音台" + attenuation}
+          className="vd-icon viewer-mix-open"
         >
-          <SlidersHorizontal size={13} />
-          调音台{attenuation}
+          <SlidersHorizontal size={16} />
+          <span>调音台{attenuation}</span>
         </button>
       </div>
       {open && (
-        <section
-          aria-label="混音监听"
-          className="absolute top-full right-0 mt-1.5 w-[302px] max-h-[55vh] overflow-y-auto rounded-lg border border-surface-700 bg-surface-900 p-3 shadow-xl"
-        >
+        <section aria-label="混音监听" className="viewer-mix-panel vd-glass">
           <div className="flex items-center justify-between gap-3">
             <strong className="truncate">{shot?.title ?? "无镜头"}</strong>
             <button aria-label="关闭调音台" onClick={() => setOpen(false)}>
@@ -174,7 +175,7 @@ function Channel({
       </div>
       <div className="flex gap-2 items-center mt-1.5">
         <input
-          className="flex-1 h-1 accent-indigo-400"
+          className="viewer-mix-slider"
           type="range"
           aria-label={name + "音量"}
           min="0"
@@ -184,7 +185,7 @@ function Channel({
           onChange={(e) => update({ volume: Number(e.target.value) })}
         />
         <button
-          className="w-10 text-right font-mono text-[11px]"
+          className="w-12 text-right font-mono text-xs"
           title="恢复至 100%"
           onClick={() => update({ volume: 1 })}
         >
