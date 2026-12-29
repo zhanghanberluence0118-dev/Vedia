@@ -1,5 +1,6 @@
 mod paths;
 mod storage;
+mod validate;
 mod write;
 
 use crate::model::{Scene, Shot};

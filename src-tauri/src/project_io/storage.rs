@@ -1,4 +1,4 @@
-use super::{paths, write};
+use super::{paths, validate, write};
 use crate::{
     error::VediaError,
     model::{Project, SCHEMA_VERSION},
@@ -70,10 +70,6 @@ pub(super) fn bytes(path: &Path) -> Result<Vec<u8>, VediaError> {
     Ok(data)
 }
 
-fn unsupported(version: u32) -> VediaError {
-    VediaError::new("unsupported_schema",format!("工程版本为 {version}，当前支持版本 {SCHEMA_VERSION}。请保留原文件并使用匹配的 Vedia 打开。"))
-}
-
 pub(super) fn decode(data: &[u8]) -> Result<Project, VediaError> {
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     let project: Project = serde_json::from_slice(data).map_err(|error| {
@@ -85,7 +81,7 @@ pub(super) fn decode(data: &[u8]) -> Result<Project, VediaError> {
             }
             if let Ok(header) = serde_json::from_slice::<Header>(data) {
                 if header.schema_version != SCHEMA_VERSION {
-                    return unsupported(header.schema_version);
+                    return validate::unsupported(header.schema_version);
                 }
             }
         }
@@ -105,16 +101,7 @@ pub(super) fn decode(data: &[u8]) -> Result<Project, VediaError> {
             ),
         )
     })?;
-    if project.schema_version != SCHEMA_VERSION {
-        return Err(unsupported(project.schema_version));
-    }
-    if !project
-        .episodes
-        .iter()
-        .any(|ep| ep.id == project.active_episode_id)
-    {
-        return Err(VediaError::new("invalid_episode", "工程没有有效的当前集。"));
-    }
+    validate::project(&project)?;
     Ok(project)
 }
 
@@ -125,7 +112,16 @@ type Versions = VecDeque<(PathBuf, u64)>;
 static RECENT: Mutex<Versions> = Mutex::new(VecDeque::new());
 
 fn identity(path: &Path) -> PathBuf {
+    // A file deleted outside Vedia can no longer be canonicalized. Resolve
+    // its parent too so folder aliases still find the last opened version.
     path.canonicalize()
+        .or_else(|_| {
+            let absolute = std::path::absolute(path)?;
+            match (absolute.parent(), absolute.file_name()) {
+                (Some(dir), Some(name)) => dir.canonicalize().map(|parent| parent.join(name)),
+                _ => Ok(absolute),
+            }
+        })
         .or_else(|_| std::path::absolute(path))
         .unwrap_or_else(|_| path.to_owned())
 }
@@ -158,6 +154,7 @@ pub fn load_project_file(path: &Path) -> Result<Project, VediaError> {
 }
 
 pub fn save_project_file(path: &Path, project: &mut Project) -> Result<(), VediaError> {
+    validate::project(project)?;
     let mut versions = RECENT.lock().unwrap_or_else(|e| e.into_inner());
     let key = identity(path);
     let expected = versions

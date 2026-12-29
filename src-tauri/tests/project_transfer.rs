@@ -348,3 +348,136 @@ fn integer_project_rate_survives_reopening_and_all_three_native_exports() {
     assert_eq!(info["streams"][0]["avg_frame_rate"], "12/1");
     assert_eq!(info["streams"][0]["nb_frames"], "12");
 }
+
+#[test]
+fn invalid_edits_are_located_before_open_or_save_and_never_mutate_the_project() {
+    use serde_json::json;
+    let root = Folder::new();
+    let (file, mut packed) = transfer(&root.0);
+    let shot = &mut packed.episodes[0].scenes[0].shots[0];
+    shot.picture_takes.push(
+        serde_json::from_value(json!({
+            "id":"picture", "asset_id": packed.assets[0].id, "label":"第一版",
+            "trim_in_us":0, "trim_out_us": 1_000_000, "created_at":""
+        }))
+        .unwrap(),
+    );
+    shot.active_picture_id = Some("picture".into());
+    let document = serde_json::to_value(packed).unwrap();
+    let live = fs::read(&file).unwrap();
+    let broken = file.with_file_name("受损副本.vedia.json");
+    let shot = "/episodes/0/scenes/0/shots/0";
+    for (field, value, marker) in [
+        ("/settings/fps".to_owned(), json!("0/0"), "帧率"),
+        ("/settings/width".to_owned(), json!(0), "画面"),
+        ("/settings/aspect".to_owned(), json!("0:9"), "画幅"),
+        ("/settings/audio_sample_rate".to_owned(), json!(0), "采样率"),
+        ("/assets/0/duration_us".to_owned(), json!(-1), "时长"),
+        (
+            "/assets/1/id".to_owned(),
+            document["assets"][0]["id"].clone(),
+            "重复",
+        ),
+        (
+            format!("{shot}/active_picture_id"),
+            json!("不存在"),
+            "第 1 镜",
+        ),
+        (
+            format!("{shot}/picture_takes/0/trim_in_us"),
+            json!(i64::MIN),
+            "入点",
+        ),
+        (
+            format!("{shot}/picture_takes/0/trim_out_us"),
+            json!(1_000_001),
+            "超出素材",
+        ),
+        (format!("{shot}/picture_takes/0/volume"), json!(2.1), "音量"),
+        (
+            format!("{shot}/fallback_duration_us"),
+            json!(1_i64 << 53),
+            "占位时长",
+        ),
+    ] {
+        let mut changed = document.clone();
+        *changed.pointer_mut(&field).unwrap() = value;
+        let bytes = serde_json::to_vec(&changed).unwrap();
+        fs::write(&broken, &bytes).unwrap();
+        let opening = load_project_file(&broken).unwrap_err();
+        assert_eq!(opening.code, "invalid_project");
+        assert!(opening.message.contains(marker), "{field}: {opening:?}");
+        assert_eq!(fs::read(&broken).unwrap(), bytes);
+        let mut project: Project = serde_json::from_value(changed).unwrap();
+        project.updated_at = "2024-01-01T00:00:00Z".into();
+        let saving = save_project_file(&file, &mut project).unwrap_err();
+        assert_eq!(opening.message, saving.message);
+        assert_eq!(project.updated_at, "2024-01-01T00:00:00Z");
+        assert_eq!(fs::read(&file).unwrap(), live);
+    }
+}
+
+#[test]
+fn validates_saved_edits_separately_and_keeps_stills_short_alternates_and_legacy_audio() {
+    use serde_json::json;
+    use vedia_lib::model::EpisodeCut;
+    let root = Folder::new();
+    let (file, mut packed) = transfer(&root.0);
+    packed.assets[0].kind = AssetKind::Image;
+    packed.assets[1].has_audio = true;
+    let shot = &mut packed.episodes[0].scenes[0].shots[0];
+    let take = |id: &str, asset: usize, duration: i64| {
+        serde_json::from_value(json!({
+            "id":id, "asset_id":packed.assets[asset].id, "label":"候选",
+            "trim_in_us":0, "trim_out_us":duration, "created_at":""
+        }))
+        .unwrap()
+    };
+    shot.picture_takes.push(take("still", 0, 5_000_000));
+    shot.picture_takes.push(take("short", 2, 33_333));
+    shot.voice_takes.push(take("voice", 1, 10_000));
+    shot.active_picture_id = Some("still".into());
+    shot.active_voice_id = Some("voice".into());
+    let episode = &mut packed.episodes[0];
+    episode.cuts.push(EpisodeCut {
+        id: new_id(),
+        name: "粗剪".into(),
+        created_at: String::new(),
+        scenes: episode.scenes.clone(),
+        bgm_clips: vec![serde_json::from_value(json!({
+            "id":"music", "asset_id":packed.assets[1].id, "label":"片尾",
+            "timeline_start_us": 8_000_000, "trim_in_us":0, "trim_out_us": 500_000,
+            "fade_in_us":300_000, "fade_out_us":500_000
+        }))
+        .unwrap()],
+    });
+    save_project_file(&file, &mut packed).unwrap();
+    let mut reopened = load_project_file(&file).unwrap();
+    assert_eq!(reopened.assemble_active_episode()[0].duration_us, 5_000_000);
+    let live = fs::read(&file).unwrap();
+    let clip = &mut reopened.episodes[0].cuts[0].bgm_clips[0];
+    clip.timeline_start_us = (1_i64 << 53) - 200;
+    let error = save_project_file(&file, &mut reopened).unwrap_err();
+    assert!(error.message.contains("剪辑方案 1 · 配乐 1"));
+    assert_eq!(fs::read(&file).unwrap(), live);
+}
+
+#[cfg(unix)]
+#[test]
+fn deleting_a_project_seen_through_a_directory_alias_requires_save_as() {
+    let root = Folder::new();
+    let (file, _) = transfer(&root.0);
+    let alias = root.0.join("拍摄卷");
+    std::os::unix::fs::symlink(file.parent().unwrap(), &alias).unwrap();
+    let viewed = alias.join(file.file_name().unwrap());
+    let mut project = load_project_file(&viewed).unwrap();
+    fs::remove_file(&file).unwrap();
+    assert_eq!(
+        save_project_file(&viewed, &mut project).unwrap_err().code,
+        "project_changed"
+    );
+    assert!(!file.exists());
+    let copy = alias.join("备用.vedia.json");
+    save_project_file(&copy, &mut project).unwrap();
+    originals(&load_project_file(&copy).unwrap());
+}
