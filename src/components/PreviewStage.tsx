@@ -13,17 +13,13 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useWorkbenchCommands } from "../lib/commands";
-import { monitorGain, musicDuration, type Bus } from "../lib/audio";
+import { monitorGain, type Bus } from "../lib/audio";
 import { usePreviewMedia } from "../lib/preview";
 import { episodeLength } from "../lib/transport";
 import { shotAt } from "../lib/timeline";
-import {
-  assembleEpisode,
-  indexAssets,
-  useWorkbenchStore as useStore,
-} from "../store/useWorkbenchStore";
-import type { AssembledShot, BgmClip } from "../types/vedia";
-import { AudioClip } from "./AudioClip";
+import { assembleEpisode, useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
+import type { AssembledShot } from "../types/vedia";
+import { ProgramAudio } from "./AudioClip";
 import { LibraryMenu, menuBelow, type MenuAction, type MenuPosition } from "./LibraryControls";
 import { Mixer } from "./Mixer";
 import { MonitorCanvas, type ViewScale } from "./MonitorCanvas";
@@ -31,37 +27,6 @@ import { MonitorTransport } from "./MonitorTransport";
 import { useProgramClock } from "./useProgramClock";
 import { useCinema } from "./useCinema";
 import "../styles/viewer.css";
-
-// Preload adjacent cues, without opening hundreds of media elements for a
-// long episode. Only this subtree updates when entering another second.
-function Music({ clips, total, gain }: { clips: BgmClip[]; total: number; gain: number }) {
-  const assets = useStore((s) => s.project.assets);
-  const index = indexAssets(assets);
-  const second = useStore((s) => Math.floor(s.playheadUs / 1e6));
-  return (
-    <>
-      {clips.map((clip) => {
-        if (
-          clip.muted ||
-          clip.timeline_start_us > (second + 2) * 1e6 ||
-          clip.timeline_start_us + musicDuration(clip, total) < (second - 1) * 1e6
-        )
-          return null;
-        const asset = index.get(clip.asset_id);
-        return asset ? (
-          <AudioClip
-            key={clip.id}
-            clip={clip}
-            path={asset.source_path}
-            startUs={clip.timeline_start_us}
-            endUs={total}
-            gain={gain}
-          />
-        ) : null;
-      })}
-    </>
-  );
-}
 
 function ShotTitle({ shot, locate }: { shot: AssembledShot | null; locate: () => void }) {
   if (!shot) return <span className="viewer-title">节目监视器</span>;
@@ -100,6 +65,7 @@ export function PreviewStage({
   const index = useStore((s) => shotAt(shots, s.playheadUs));
   const shot = shots[index] ?? null;
   const playing = useProgramClock(total);
+  const hasVideo = useMemo(() => shots.some((s) => s.picture_asset?.kind === "video"), [shots]);
   const preview = usePreviewMedia(shot?.picture_asset);
   const stage = useRef<HTMLElement>(null);
   const { cinema, idle, toggle, wake } = useCinema(stage, playing);
@@ -261,6 +227,7 @@ export function PreviewStage({
         }
         shot={shot}
         preview={preview}
+        reserveVideo={playing && hasVideo}
         gain={channel("picture")}
         scale={scale}
         grid={grid}
@@ -269,17 +236,13 @@ export function PreviewStage({
         large={toggle}
       />
       <MonitorTransport shots={shots} index={index} cinema={cinema} large={toggle} />
-      {shot?.voice_asset && shot.voice_take && (
-        <AudioClip
-          key={shot.voice_take.id}
-          clip={shot.voice_take}
-          path={shot.voice_asset.source_path}
-          startUs={shot.timeline_start_us}
-          endUs={shot.timeline_start_us + shot.duration_us}
-          gain={channel("voice")}
-        />
-      )}
-      {!!music?.length && <Music clips={music} total={total} gain={channel("music")} />}
+      <ProgramAudio
+        shots={shots}
+        clips={music}
+        total={total}
+        voiceGain={channel("voice")}
+        musicGain={channel("music")}
+      />
       {menu && (
         <LibraryMenu label="监视器视图" at={menu} actions={options} close={() => showMenu(null)} />
       )}

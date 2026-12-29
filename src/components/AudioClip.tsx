@@ -1,16 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { toPlayableUrl } from "../lib/api";
 import { envelope, musicDuration } from "../lib/audio";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
-import type { BgmClip, Take } from "../types/vedia";
-
-interface Props {
-  clip: BgmClip | Take;
-  startUs: number;
-  endUs: number;
-  gain: number;
-  path: string;
-}
+import { indexAssets, useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
+import type { AssembledShot, Asset, BgmClip, Take } from "../types/vedia";
 
 const lastTarget = new WeakMap<HTMLMediaElement, number>();
 
@@ -36,36 +28,167 @@ export function syncMedia(
   }
   if (!forward) return;
   if (el.playbackRate !== rate) el.playbackRate = rate;
-  if (el.paused && !el.ended) void el.play().catch(() => {});
+  if (el.paused && !el.ended) {
+    const source = el.src;
+    void el.play().catch((error) => {
+      // Pauses and cuts can abort an earlier play request. Only a real
+      // permission denial on the current player needs a fresh user gesture.
+      if (error?.name !== "NotAllowedError" || !el.isConnected || !el.paused || el.src !== source)
+        return;
+      const state = useStore.getState();
+      if (!state.isPlaying || state.playbackRate <= 0) return;
+      state.setIsPlaying(false);
+      state.showToast("error", "浏览器阻止了媒体播放。请允许此页面播放声音，再按空格继续。");
+    });
+  }
 }
 
-export function AudioClip({ clip, startUs, endUs, path, gain }: Props) {
+export function clearIdleMedia(el: HTMLMediaElement) {
+  if (!el.paused) el.pause();
+  lastTarget.delete(el);
+  // React has removed src, but the media pipeline can still retain the old
+  // source until a new resource selection is requested.
+  if (el.currentSrc || el.networkState !== el.NETWORK_EMPTY) el.load();
+}
+
+interface Cue {
+  clip: BgmClip | Take;
+  startUs: number;
+  endUs: number;
+  url: string;
+}
+
+// Reserve empty players during the user's play action. WebKit checks
+// playback permission per element even for cues several minutes later.
+// The limit applies to idle elements only, never to active overlapping clips.
+const MAX_IDLE_MUSIC = 16;
+
+function audioTracks(
+  shots: AssembledShot[],
+  clips: BgmClip[] | undefined,
+  assets: Asset[],
+  total: number,
+) {
+  const voice: Cue[] = [];
+  for (const shot of shots) {
+    const clip = shot.voice_take;
+    if (!clip || !shot.voice_asset) continue;
+    const url = toPlayableUrl(shot.voice_asset.source_path);
+    const startUs = shot.timeline_start_us;
+    const length = Math.min(shot.duration_us, clip.trim_out_us - clip.trim_in_us);
+    if (url && length > 0) voice.push({ clip, url, startUs, endUs: startUs + length });
+  }
+  const index = indexAssets(assets);
+  const music: Cue[][] = [];
+  const sorted = (clips ?? [])
+    .filter((c) => !c.muted)
+    .sort((a, b) => a.timeline_start_us - b.timeline_start_us);
+  for (const clip of sorted) {
+    const startUs = clip.timeline_start_us;
+    const endUs = startUs + musicDuration(clip, total);
+    if (endUs <= startUs) continue;
+    const url = toPlayableUrl(index.get(clip.asset_id)?.source_path);
+    if (!url) continue;
+    // Reuse one player for non-overlapping cues, with bounded search even
+    // when an imported project contains thousands of simultaneous clips.
+    const limit = Math.min(music.length, MAX_IDLE_MUSIC);
+    let i = 0;
+    while (i < limit && music[i][music[i].length - 1].endUs > startUs) i++;
+    const cue = { clip, startUs, endUs, url };
+    if (i < limit) music[i].push(cue);
+    else music.push([cue]);
+  }
+  return { voice, music };
+}
+
+function cueAt(cues: Cue[], time: number, preload: boolean) {
+  let lo = 0,
+    hi = cues.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (cues[mid].endUs <= time) lo = mid + 1;
+    else hi = mid;
+  }
+  const cue = cues[lo];
+  return cue && cue.startUs <= time + (preload ? 1e6 : 0) ? cue : null;
+}
+
+function Player({ cue, gain }: { cue: Cue | null; gain: number }) {
   const ref = useRef<HTMLAudioElement>(null);
-  const elapsed = useWorkbenchStore((s) => s.playheadUs) - startUs;
-  const playing = useWorkbenchStore((s) => s.isPlaying);
-  const rate = useWorkbenchStore((s) => s.playbackRate);
-  const music = "timeline_start_us" in clip;
-  const duration = music
-    ? musicDuration(clip, endUs)
-    : Math.min(endUs - startUs, clip.trim_out_us - clip.trim_in_us);
-  const volume = clip.muted ? 0 : clip.volume * gain * (music ? envelope(clip, duration, elapsed) : 1);
-  const sync = () => {
+  function sync() {
+    const el = ref.current;
+    if (!el || !cue) return;
+    const s = useStore.getState();
+    const { clip, startUs, endUs } = cue;
+    const elapsed = s.playheadUs - startUs;
+    const duration = endUs - startUs;
+    if (elapsed < 0 || elapsed >= duration) {
+      if (!el.paused) el.pause();
+      return;
+    }
+    const fade = "timeline_start_us" in clip ? envelope(clip, duration, elapsed) : 1;
+    const volume = clip.muted ? 0 : clip.volume * gain * fade;
+    syncMedia(el, (clip.trim_in_us + elapsed) / 1e6, s.isPlaying, volume, s.playbackRate);
+  }
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (elapsed < 0 || elapsed >= duration) el.pause();
-    else syncMedia(el, (clip.trim_in_us + elapsed) / 1e6, playing, volume, rate);
-  };
-  useEffect(sync, [elapsed, duration, playing, clip, volume, rate]);
+    if (!cue) {
+      clearIdleMedia(el);
+      return;
+    }
+    sync();
+    return useStore.subscribe((state, prev) => {
+      if (state.project !== prev.project) return;
+      if (
+        state.playheadUs !== prev.playheadUs ||
+        state.isPlaying !== prev.isPlaying ||
+        state.playbackRate !== prev.playbackRate
+      )
+        sync();
+    });
+  }, [cue, gain]);
   useEffect(() => {
     const el = ref.current;
-    return () => el?.pause();
+    return () => {
+      if (!el || el.isConnected) return;
+      el.removeAttribute("src");
+      clearIdleMedia(el);
+    };
   }, []);
+  return <audio ref={ref} src={cue?.url} preload="metadata" onLoadedMetadata={sync} />;
+}
+
+function Track({ cues, gain, reserve }: { cues: Cue[]; gain: number; reserve: boolean }) {
+  const cue = useStore((s) => cueAt(cues, s.playheadUs, s.isPlaying && s.playbackRate > 0 && reserve));
+  const idle = useStore((s) => reserve && s.isPlaying);
+  return cue || idle ? <Player cue={cue} gain={gain} /> : null;
+}
+
+export function ProgramAudio({
+  shots,
+  clips,
+  total,
+  voiceGain,
+  musicGain,
+}: {
+  shots: AssembledShot[];
+  clips: BgmClip[] | undefined;
+  total: number;
+  voiceGain: number;
+  musicGain: number;
+}) {
+  const assets = useStore((s) => s.project.assets);
+  const { voice, music } = useMemo(
+    () => audioTracks(shots, clips, assets, total),
+    [shots, clips, assets, total],
+  );
   return (
-    <audio
-      ref={ref}
-      src={toPlayableUrl(path) ?? undefined}
-      preload="metadata"
-      onLoadedMetadata={sync}
-    />
+    <>
+      {!!voice.length && <Track cues={voice} gain={voiceGain} reserve />}
+      {music.map((cues, i) => (
+        <Track key={i} cues={cues} gain={musicGain} reserve={i < MAX_IDLE_MUSIC} />
+      ))}
+    </>
   );
 }

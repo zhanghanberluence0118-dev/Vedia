@@ -27,7 +27,7 @@ import { useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
 import type { AssembledShot } from "../types/vedia";
 import { ExampleCovers } from "./ExampleCovers";
 import { ShotStill } from "./ShotReel";
-import { syncMedia } from "./AudioClip";
+import { clearIdleMedia, syncMedia } from "./AudioClip";
 
 type Preview = ReturnType<typeof usePreviewMedia>;
 type Shot = AssembledShot;
@@ -115,7 +115,7 @@ function PictureVideo({
   fail,
   ready,
 }: {
-  url: string;
+  url: string | null;
   shot: Shot;
   gain: number;
   fail: (e: SyntheticEvent<HTMLVideoElement>) => void;
@@ -128,7 +128,7 @@ function PictureVideo({
   function sync() {
     const el = ref.current;
     const state = useStore.getState();
-    if (!el || el.readyState === 0 || el.error) return;
+    if (!url || !el || el.readyState === 0 || el.error) return;
     syncMedia(
       el,
       videoPosition(shot, state.playheadUs, frame),
@@ -138,6 +138,10 @@ function PictureVideo({
     );
   }
   useLayoutEffect(() => {
+    if (!url) {
+      if (ref.current) clearIdleMedia(ref.current);
+      return;
+    }
     sync();
     return useStore.subscribe((s, prev) => {
       if (
@@ -166,12 +170,14 @@ function PictureVideo({
   return (
     <video
       ref={ref}
-      preload={url.startsWith("blob:") ? "metadata" : undefined}
-      src={url}
+      preload={url?.startsWith("blob:") ? "metadata" : undefined}
+      src={url ?? undefined}
+      style={url ? undefined : { display: "none" }}
       playsInline
-      aria-label={shot.title + " · 节目画面"}
-      onError={fail}
+      aria-label={url ? shot.title + " · 节目画面" : undefined}
+      onError={url ? fail : undefined}
       onLoadedMetadata={(e) => {
+        if (!url || e.currentTarget.getAttribute("src") !== url) return;
         if (!e.currentTarget.videoWidth) fail(e);
         else sync();
       }}
@@ -208,6 +214,7 @@ export function MonitorCanvas({
   shot,
   adjacent,
   preview,
+  reserveVideo,
   gain,
   scale,
   guides,
@@ -218,6 +225,7 @@ export function MonitorCanvas({
   shot: Shot | null;
   adjacent?: { previous?: Shot; next?: Shot };
   preview: Preview;
+  reserveVideo: boolean;
   gain: number;
   scale: ViewScale;
   guides: boolean;
@@ -274,6 +282,7 @@ export function MonitorCanvas({
     preview.onError(e);
   }
   const broken = !!shot?.picture_asset && (!preview.url || failed === preview.url);
+  const videoUrl = shot?.picture_asset?.kind === "video" ? preview.url : null;
   const offset = (scale - 1) * 50;
   const style = { "--viewer-ratio": ratio } as CSSProperties;
   return (
@@ -315,27 +324,28 @@ export function MonitorCanvas({
               : undefined
           }
         >
-          {preview.url && shot ? (
-            shot.picture_asset?.kind === "image" ? (
-              <img
-                src={preview.url}
-                onLoad={() => setFailed(null)}
-                onError={fail}
-                alt={shot.title}
-                draggable={false}
-              />
-            ) : (
-              <PictureVideo
-                shot={shot}
-                url={preview.url}
-                gain={gain}
-                fail={fail}
-                ready={() => setFailed(null)}
-              />
-            )
-          ) : (
-            !broken && (starter && shot ? <StartFrame shot={shot} /> : <EmptyFrame shot={shot} />)
+          {/* Keep one user-started player across stills and gaps. An empty
+              player has no source and consumes no decoder. */}
+          {shot && (videoUrl || reserveVideo) && (
+            <PictureVideo
+              shot={shot}
+              url={videoUrl}
+              gain={gain}
+              fail={fail}
+              ready={() => setFailed(null)}
+            />
           )}
+          {preview.url && shot
+            ? shot.picture_asset?.kind === "image" && (
+                <img
+                  src={preview.url}
+                  onLoad={() => setFailed(null)}
+                  onError={fail}
+                  alt={shot.title}
+                  draggable={false}
+                />
+              )
+            : !broken && (starter && shot ? <StartFrame shot={shot} /> : <EmptyFrame shot={shot} />)}
         </div>
         {!broken && (
           <>
