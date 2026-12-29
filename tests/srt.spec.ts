@@ -122,3 +122,45 @@ test("本地文件预览禁止重复行，工程变化后阻止过期回填", as
   await page.keyboard.press("Escape");
   await expect(page.getByLabel("第1镜台词")).toHaveValue("新台词");
 });
+
+test("按导出的选段时钟回填，先截取再取整，跨边界的镜头即使准确也需逐条确认", async () => {
+  const { subtitles } = await import("../src/lib/browserDocuments");
+  const shots = Array.from(
+    { length: 5 },
+    (_, index) =>
+      ({
+        shot_id: "shot" + index,
+        timeline_start_us: 999 + index * 3000000,
+        duration_us: 3000000,
+        dialogue_text: "原文" + index,
+        subtitle_enabled: true,
+        shot_number: index + 1,
+        scene_number: 1,
+        title: "窗外",
+      }) as AssembledShot,
+  );
+  const rows = shots.map(cue);
+  const range = { startUs: 3500154, endUs: 11250310 };
+  const text = (await subtitles(shots, range).text()).replaceAll("原文", "已校对");
+  expect(text).toContain("00:00:02,500 --> 00:00:05,500");
+  const aligned = alignSrt(text, rows, "25", range);
+  expect(aligned.map((i) => i.state)).toEqual(["需确认", "准确", "需确认"]);
+  expect(aligned.map((i) => i.change?.id)).toEqual(["shot1", "shot2", "shot3"]);
+  expect(aligned[0].reason).toContain("整镜台词");
+  expect(aligned[2].row).toBe(rows[3]);
+  expect(aligned[1].change).toEqual({ id: "shot2", before: "原文2", after: "已校对2" });
+  expect(alignSrt(text, rows, "25").every((i) => i.state === "跳过")).toBe(true);
+  const duplicate = alignSrt(text + "\n" + text, rows, "25", range);
+  expect(duplicate.every((i) => !i.change)).toBe(true);
+  const slice = { startUs: 3000999, endUs: 9000999 };
+  expect(
+    alignSrt(first + "\n\n" + second, rows, "25", slice).map((i) => [i.change?.id, i.state]),
+  ).toEqual([
+    ["shot1", "准确"],
+    ["shot2", "准确"],
+  ]);
+  expect(() => alignSrt(text, rows, "25", { startUs: 5, endUs: 5 })).toThrow(/选段已失效/);
+  expect(() => alignSrt(text, rows, "25", { startUs: 0, endUs: rows[4].end + 1 })).toThrow(
+    /选段已失效/,
+  );
+});

@@ -84,7 +84,7 @@ function candidates(rows: Cue[], { startMs, endMs }: TimeRange, margin: number) 
   return hits;
 }
 
-export function alignSrt(source: string, rows: Cue[], fps: string): Alignment[] {
+function alignWithClock(source: string, rows: Cue[], fps: string): Alignment[] {
   const margin = Math.ceil(frameUs(fps) / 1000);
   const claims = new Map<string, number>();
   const entries = parseSrt(source).map((entry) => {
@@ -114,6 +114,46 @@ export function alignSrt(source: string, rows: Cue[], fps: string): Alignment[] 
       change: { id: row.id, before: row.text, after: text },
       state: reasons.length ? "需确认" : "准确",
       reason: reasons.join(" · ") || "起止时间一致",
+    };
+  });
+}
+
+export type SubtitleRange = { startUs: number; endUs: number };
+
+// A review export clips captions to the marked output and shifts the origin
+// *before* dropping microseconds. Never infer that clock from the file itself.
+// The editor keeps one dialogue per full shot. Changes to its visible fragment
+// must therefore be explicitly approved even when the timestamps match.
+export function alignSrt(source: string, rows: Cue[], fps: string, range?: SubtitleRange): Alignment[] {
+  if (!range) return alignWithClock(source, rows, fps);
+  const { startUs, endUs } = range;
+  if (
+    !Number.isSafeInteger(startUs) ||
+    !Number.isSafeInteger(endUs) ||
+    startUs < 0 ||
+    endUs <= startUs ||
+    endUs > (rows[rows.length - 1]?.end ?? 0)
+  )
+    throw Error("选段已失效，请重新标记入出点。");
+  const targets = new Map<string, Cue>();
+  const excerpt: Cue[] = [];
+  for (const row of rows) {
+    const start = Math.max(row.start, startUs),
+      end = Math.min(row.end, endUs);
+    if (start >= end) continue;
+    targets.set(row.id, row);
+    excerpt.push({ ...row, start: start - startUs, end: end - startUs });
+  }
+  return alignWithClock(source, excerpt, fps).map((item) => {
+    if (!item.row) return item;
+    const row = targets.get(item.row.id)!;
+    if (!item.change || (row.start >= startUs && row.end <= endUs)) return { ...item, row };
+    const reason = "选段只含部分画面，回填将修改整镜台词";
+    return {
+      ...item,
+      row,
+      state: "需确认",
+      reason: item.state === "准确" ? reason : reason + " · " + item.reason,
     };
   });
 }
