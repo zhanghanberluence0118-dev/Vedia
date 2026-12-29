@@ -12,6 +12,17 @@ pub(super) const INPUT_LIMIT: usize = 16;
 const SHOT_LIMIT: usize = 32;
 const PIXEL_LIMIT: u64 = 8 * 1920 * 1080;
 
+/// ffmpeg has already removed the container start time. Keep the remaining
+/// stream offset, including a camera track that starts after its sound.
+/// 'end_frame=1' also retains a first frame beyond a very early out-point.
+/// The fps filter holds that picture back to zero, including in still exports.
+pub(super) fn picture_timing(end_us: i64, rate: &str, skip: i128, frames: i128) -> String {
+    format!(
+        "trim=end={}:end_frame=1,fps={rate}:start_time=0:eof_action=pass,tpad=stop_mode=clone:stop=-1,trim=start_frame={skip}:end_frame={},setpts=PTS-STARTPTS",
+        us_to_ffmpeg(end_us), skip + frames
+    )
+}
+
 struct Clip {
     offset: i64,
     skip: i128,
@@ -364,10 +375,10 @@ impl<'a> Plan<'a> {
                         // Convert from the source origin before cutting. A VFR
                         // frame can start before the mark and remain visible
                         // throughout the entire selected interval.
-                        graph.filters.push(format!(
-                            "[{input}:V:0]setpts=PTS-STARTPTS,trim=end={},fps={rate}:eof_action=pass,tpad=stop_mode=clone:stop=-1,trim=start_frame={skip}:end_frame={},setpts=PTS-STARTPTS,{scale}{video}",
-                            us_to_ffmpeg(take.trim_out_us),skip+frames
-                        ));
+                        let timing = picture_timing(take.trim_out_us, rate, skip, frames);
+                        graph
+                            .filters
+                            .push(format!("[{input}:V:0]{timing},{scale}{video}"));
                     }
                     if clip.original_audio {
                         graph.audio(take_audio(input, take));

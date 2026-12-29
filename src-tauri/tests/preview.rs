@@ -129,6 +129,136 @@ fn decode_luma(path: &Path) -> Vec<u8> {
     data.stdout
 }
 
+// The selected pair need not carry the container's "default" flags. The
+// alternate pair (yellow and silent) begins at time zero in both fixtures.
+fn offset_camera(dir: &Path, name: &str, video: &str, audio: &str) -> Project {
+    let path = dir.join(name);
+    let status = ffmpeg()
+        .args([
+            "-itsoffset",
+            video,
+            "-f",
+            "lavfi",
+            "-i",
+            "nullsrc=s=320x180:r=25:d=2,geq=lum=32+4*N:cb=128:cr=128",
+            "-itsoffset",
+            audio,
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=430:r=48000:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=yellow:s=320x180:r=25:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:d=2",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:v",
+            "-map",
+            "3:a",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "1",
+            "-threads:v",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+            "-fps_mode",
+            "passthrough",
+            "-avoid_negative_ts",
+            "disabled",
+            "-disposition:v:0",
+            "0",
+            "-disposition:a:0",
+            "0",
+            "-disposition:v:1",
+            "default",
+            "-disposition:a:1",
+            "default",
+        ])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let asset = probe_asset(&path, dir).unwrap();
+    let mut project = Project::new("相机时钟", "16:9", "25");
+    project.settings.width = 320;
+    project.settings.height = 180;
+    let shot = &mut project.episodes[0].scenes[0].shots[0];
+    let take = Take {
+        id: new_id(),
+        asset_id: asset.id.clone(),
+        label: "现场".into(),
+        trim_in_us: 0,
+        trim_out_us: 1_000_000,
+        volume: 1.0,
+        muted: false,
+        rating: TakeRating::Normal,
+        note: String::new(),
+        created_at: String::new(),
+    };
+    shot.active_picture_id = Some(take.id.clone());
+    shot.picture_takes.push(take);
+    project.assets.push(asset);
+    project
+}
+
+#[test]
+fn a_late_picture_preserves_the_camera_clock_in_full_and_marked_renders() {
+    let temp = Temp::new();
+    for (name, video, audio) in [
+        ("双机.mov", "0.320", "0.125"),
+        ("负起点.mkv", "0.200", "-0.120"),
+    ] {
+        let mut project = offset_camera(&temp.0, name, video, audio);
+        let take = &mut project.episodes[0].scenes[0].shots[0].picture_takes[0];
+        take.muted = true;
+        let full = temp.0.join(format!("{name} 整集.mp4"));
+        export_mp4(&project, &full).unwrap();
+        let all = decode_luma(&full);
+        assert_eq!(all.len(), 25);
+        // The first frame extends to the original start at 320 ms.
+        assert!(
+            all[..=8].iter().all(|&y| y.abs_diff(all[0]) <= 3),
+            "{all:?}"
+        );
+        assert!(all[16] > all[0] + 24 && all[16] < 85, "{all:?}");
+        let selected = temp.0.join(format!("{name} 选段.mp4"));
+        render_mp4_range(
+            &project,
+            &selected,
+            Some(RenderRange {
+                start_us: 160_000,
+                end_us: 680_000,
+            }),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        let marked = decode_luma(&selected);
+        assert_eq!(marked.len(), 13);
+        assert!(marked
+            .iter()
+            .zip(&all[4..17])
+            .all(|(a, b)| a.abs_diff(*b) <= 5));
+        // A cut wholly before the first picture still has a frame to hold.
+        project.episodes[0].scenes[0].shots[0].picture_takes[0].trim_out_us = 120_000;
+        let held = temp.0.join(format!("{name} 片头.mp4"));
+        export_mp4(&project, &held).unwrap();
+        let short = decode_luma(&held);
+        assert_eq!(short.len(), 3);
+        assert!(short.iter().all(|&y| y.abs_diff(all[0]) <= 3));
+    }
+}
+
 #[test]
 fn marked_frames_match_the_full_render_across_a_fractional_cut() {
     let temp = Temp::new();
