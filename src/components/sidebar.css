@@ -267,7 +267,7 @@
   color: var(--ink);
   background: var(--raised);
   padding: 4px 12px;
-  box-shadow: 0 4px 16px #0005;
+  box-shadow: var(--float-shadow);
   border: 1px solid var(--line);
   border-radius: 6px;
 }

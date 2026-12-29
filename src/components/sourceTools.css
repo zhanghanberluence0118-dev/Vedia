@@ -50,7 +50,7 @@
   display: grid;
   place-items: center;
   overflow: hidden;
-  background: #080809;
+  background: var(--media-matte, var(--divider));
   color: var(--secondary);
 }
 .source-stage {
@@ -82,7 +82,7 @@
   place-items: center;
   padding: 20px;
   text-align: center;
-  background: #0d0d0fdd;
+  background: var(--media-scrim, var(--glass));
 }
 .source-memo {
   color: var(--secondary);
@@ -131,10 +131,10 @@
   border-block: 2px solid var(--accent);
 }
 .source-needle {
-  background: white;
+  background: var(--media-ink, var(--ink));
   width: 2px;
   pointer-events: none;
-  box-shadow: 0 0 3px #0009;
+  box-shadow: 0 0 3px var(--divider);
 }
 .source-range .source-needle {
   top: -3px;
@@ -149,7 +149,7 @@
   left: -4px;
   width: 10px;
   height: 5px;
-  background: white;
+  background: var(--media-ink, var(--ink));
   border-radius: 2px 2px 4px 4px;
 }
 .source-range input,
@@ -190,7 +190,7 @@
   content: "";
   width: 3px;
   height: 14px;
-  background: white;
+  background: var(--on-action, var(--ink));
   border-radius: 2px;
 }
 .source-markers {
@@ -307,7 +307,7 @@
 .compare-mode button[aria-pressed="true"] {
   color: var(--ink);
   background: var(--control);
-  box-shadow: 0 1px 3px #0005;
+  box-shadow: 0 1px 3px var(--divider);
 }
 .compare-mode button:hover {
   color: var(--ink);
@@ -388,15 +388,15 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: white;
-  box-shadow: 0 0 3px #000;
+  background: var(--media-ink, var(--ink));
+  box-shadow: 0 0 3px var(--divider);
 }
 .compare-divider svg {
-  background: white;
+  background: var(--media-ink, var(--ink));
   border-radius: 50%;
   padding: 3px;
   color: var(--canvas);
-  box-shadow: 0 1px 4px #0006;
+  box-shadow: 0 1px 4px var(--divider);
 }
 .compare-stage:has(.compare-wipe:focus-visible) .compare-divider svg {
   outline: 3px solid var(--focus);

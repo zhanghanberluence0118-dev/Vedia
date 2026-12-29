@@ -29,6 +29,7 @@ function open(host: HTMLSpanElement, url: string, start: number, end: number, im
     window.removeEventListener("keydown", stop, true);
     window.removeEventListener("pointerdown", leave, true);
     delete host.dataset.time;
+    host.style.removeProperty("--skim-progress");
     window.removeEventListener("scroll", stop, true);
     if (video) {
       video.onloadeddata = null;
@@ -96,16 +97,17 @@ function open(host: HTMLSpanElement, url: string, start: number, end: number, im
     const w = video.videoWidth * scale,
       h = video.videoHeight * scale;
     try {
-      ctx.fillStyle = "#080809";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(video, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
     } catch {
       stop();
       return;
     }
     host.dataset.time = formatTimecode(us);
-    ctx.fillStyle = "#60b2ff";
-    ctx.fillRect(0, canvas.height - 5, (canvas.width * (us - start)) / Math.max(1, end - start), 5);
+    host.style.setProperty(
+      "--skim-progress",
+      Math.max(0, (100 * (us - start)) / Math.max(1, end - start)) + "%",
+    );
   }
   function leave(e: Event) {
     if (!(e.target instanceof Node) || !host.contains(e.target)) stop();
