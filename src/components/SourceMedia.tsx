@@ -13,13 +13,19 @@ export function useSourceMedia(asset: Asset, initialUs: number, volume = 1) {
   const preview = usePreviewMedia(asset);
   const media = useRef<HTMLMediaElement | null>(null);
   const cursor = useRef(initialUs);
+  const pending = useRef<number | null>(null);
+  const frame = useRef(0);
   const attach = useCallback((node: HTMLMediaElement | null) => {
     media.current = node;
   }, []);
   const seek = useCallback((us: number) => {
     cursor.current = us;
     const el = media.current;
-    if (el?.readyState) el.currentTime = us / 1e6;
+    // WebKit can silently drop a paused seek that overlaps another one.
+    // Keep the newest destination separate from the playback clock, which
+    // may advance before seeked if the user immediately presses play.
+    pending.current = frame.current || (el?.paused && el.seeking) ? us : null;
+    if (el?.readyState && pending.current === null) el.currentTime = us / 1e6;
   }, []);
   useLayoutEffect(() => {
     const el = media.current;
@@ -27,6 +33,9 @@ export function useSourceMedia(asset: Asset, initialUs: number, volume = 1) {
     el.volume = Math.max(0, Math.min(1, volume));
     if (preview.url) el.src = preview.url;
     return () => {
+      cancelAnimationFrame(frame.current);
+      frame.current = 0;
+      pending.current = null;
       el.pause();
       el.removeAttribute("src");
       el.load();
@@ -37,6 +46,14 @@ export function useSourceMedia(asset: Asset, initialUs: number, volume = 1) {
     preload: asset.kind === "video" && preview.url?.startsWith("blob:") ? "metadata" : "auto",
     onError: preview.onError,
     onLoadedMetadata: () => seek(cursor.current),
+    onSeeked: () => {
+      if (pending.current === null || frame.current) return;
+      // Let WebKit finish presenting this frame before the next seek.
+      frame.current = requestAnimationFrame(() => {
+        frame.current = 0;
+        if (pending.current !== null) seek(pending.current);
+      });
+    },
   };
   const failed = !preview.url || preview.status === "error";
   const waiting = preview.status === "preparing";
