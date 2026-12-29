@@ -2,50 +2,68 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Latin numerals and labels fall back to local Inter outside Apple platforms.
+   Inter variable Latin from @fontsource-variable/inter 6.0.1, SIL OFL 1.1. */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/inter-latin.woff2") format("woff2");
+}
+
 @layer base {
   :root {
     color-scheme: dark;
-    --canvas: #101012;
-    --panel: #1e1e21;
-    --raised: #29292d;
-    --control: #353539;
-    --line: rgba(255, 255, 255, 0.1);
-    --hairline: rgba(255, 255, 255, 0.06);
-    --divider: #0a0a0b;
-    --ink: #f5f5f7;
-    --secondary: #b5b5bd;
-    --muted: #99999f;
-    --accent: #0a84ff;
-    --accent-ink: #60b2ff;
-    --action: #0068d8;
-    --tint: rgba(10, 132, 255, 0.18);
-    --focus: #62b2ff;
-    --danger: #ff6e65;
-    --success: #4cda89;
-    --warning: #ffd260;
-    --hover: rgba(255, 255, 255, 0.075);
-    --pressed: rgba(255, 255, 255, 0.13);
+    --canvas: #09090a;
+    --panel: #111113;
+    --layer: #171719;
+    --raised: #1e1e21;
+    --control: #2b2b2f;
+    --line: rgb(255 255 255 / 11%);
+    --hairline: rgb(255 255 255 / 6%);
+    --divider: #242426;
+    --ink: #f5f5f6;
+    --secondary: #babac0;
+    --muted: #93939c;
+    --accent: #eeeeef;
+    --accent-ink: #fafafa;
+    --action: #efeff0;
+    --action-hover: #fff;
+    --on-action: #161618;
+    --tint: rgb(255 255 255 / 10%);
+    --focus: #c0d5f5;
+    --danger: #ff8178;
+    --success: #79c7a0;
+    --warning: #f3bd78;
+    --hover: rgb(255 255 255 / 6%);
+    --pressed: rgb(255 255 255 / 13%);
+    --media-matte: #000;
+    --media-ink: #fff;
+    --media-scrim: rgb(4 4 6 / 64%);
+    --playhead: #ff9468;
     --ease: cubic-bezier(0.22, 0.75, 0.2, 1);
-    --quick: 140ms;
+    --quick: 125ms;
     --settle: 210ms;
-    --glass: rgba(45, 45, 48, 0.87);
-    --float-shadow: 0 12px 32px rgba(0, 0, 0, 0.32), 0 1px 4px rgba(0, 0, 0, 0.22);
-    --modal-shadow: 0 24px 68px rgba(0, 0, 0, 0.47), 0 0 0 1px rgba(0, 0, 0, 0.36);
+    --glass: rgb(31 31 34 / 84%);
+    --float-shadow: 0 12px 32px rgb(0 0 0 / 38%), 0 1px 4px rgb(0 0 0 / 24%);
+    --modal-shadow: 0 24px 68px rgb(0 0 0 / 55%), 0 0 0 1px rgb(0 0 0 / 36%);
     --space-1: 4px;
     --space-2: 8px;
     --space-3: 12px;
     --space-4: 16px;
     --space-5: 20px;
     --space-6: 24px;
-    --radius-field: 6px;
-    --radius-popover: 12px;
-    --radius-sheet: 16px;
+    --radius-field: 8px;
+    --radius-popover: 14px;
+    --radius-sheet: 18px;
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-left: env(safe-area-inset-left, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --safe-right: env(safe-area-inset-right, 0px);
     --ui-font:
-      -apple-system, BlinkMacSystemFont, system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+      -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC",
+      sans-serif;
     --time-font: "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
     -webkit-text-size-adjust: 100%;
   }
@@ -69,6 +87,7 @@
   body {
     font-family: var(--ui-font);
     font-size: 13px;
+    font-optical-sizing: auto;
     line-height: 1.46;
     -webkit-user-select: none;
     user-select: none;
@@ -76,7 +95,7 @@
   }
   ::selection {
     color: #fff;
-    background-color: #135ba5;
+    background-color: #505463;
   }
   input,
   textarea,
@@ -143,7 +162,7 @@
     flex-shrink: 0;
   }
   :where(svg.lucide) {
-    stroke-width: 1.8;
+    stroke-width: 1.7;
   }
   ::-webkit-scrollbar {
     width: 8px;
@@ -224,7 +243,7 @@ dialog[open]::backdrop {
     --secondary: #e7e7eb;
     --muted: #d1d1d6;
     --focus: #9adaff;
-    --accent-ink: #a2d7ff;
+    --accent-ink: #fff;
   }
 }
 @media (prefers-reduced-motion: reduce) {

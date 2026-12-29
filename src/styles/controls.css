@@ -1,7 +1,7 @@
 /* Solid chrome by default. Translucency is confined to small, elevated tools. */
 .vd-glass {
   color: var(--ink);
-  background: #2d2d30;
+  background: var(--raised);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow:
     0 1px 0 rgba(255, 255, 255, 0.055) inset,
@@ -19,7 +19,7 @@
   .vd-glass {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-    background: #2d2d30;
+    background: var(--raised);
     border-color: var(--line);
   }
 }
@@ -57,7 +57,7 @@
 }
 .vd-button.is-primary {
   background-color: var(--action);
-  color: white;
+  color: var(--on-action);
 }
 .vd-button.is-danger {
   background-color: #c83028;
@@ -70,7 +70,7 @@
 }
 @media (hover: hover) {
   .vd-button:hover:enabled {
-    background-color: #424247;
+    background-color: #37373b;
   }
   .vd-icon:hover:enabled,
   .vd-button.is-quiet:hover:enabled {
@@ -78,7 +78,7 @@
     background-color: var(--hover);
   }
   .vd-button.is-primary:hover:enabled {
-    background-color: #0871df;
+    background-color: var(--action-hover);
   }
   .vd-button.is-danger:hover:enabled {
     background-color: #d33730;

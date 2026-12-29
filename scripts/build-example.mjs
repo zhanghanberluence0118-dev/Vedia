@@ -15,7 +15,7 @@ const result = await build({
   publicDir: false,
   build: {
     write: false,
-    assetsInlineLimit: 16384,
+    assetsInlineLimit: 65536,
     cssCodeSplit: false,
     modulePreload: false,
     rollupOptions: { output: { inlineDynamicImports: true } },
@@ -52,7 +52,8 @@ if (
   /<(?:script|link)\s+[^>]*(?:src|href)="(?:\.\/|\/)/.test(html)
 )
   throw Error("离线应用入口检查失败");
-const tags = [];
+const license = await readFile(join(root, "public", "licenses", "Inter.txt"), "utf8");
+const tags = ['<script type="text/plain" id="inter-ofl">' + license + "</script>"];
 for (const folder of ["", "media", "strips"]) {
   const files = folder ? (await readdir(join(sample, folder))).sort() : ["project.vedia.json"];
   for (const file of files) {
