@@ -137,9 +137,10 @@ function Player({ cue, gain }: { cue: Cue | null; gain: number }) {
       clearIdleMedia(el);
       return;
     }
+    const project = useStore.getState().project;
     sync();
     return useStore.subscribe((state, prev) => {
-      if (state.project !== prev.project) return;
+      if (state.project !== project) return;
       if (
         state.playheadUs !== prev.playheadUs ||
         state.isPlaying !== prev.isPlaying ||

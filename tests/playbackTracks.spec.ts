@@ -203,3 +203,45 @@ test("播放权限拒绝时停止重试，手动恢复后正常出声", async ({
     )
     .toBe(true);
 });
+
+test("同一轮裁剪并定位时，旧画面不会按过期入点跳回再折返", async ({ page }) => {
+  await openExample(page);
+  await page.evaluate(async () => {
+    const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    store.getState().setPlayheadUs(1360000);
+  });
+  const video = page.locator(".viewer-canvas video");
+  const settled = () =>
+    video.evaluate(
+      (v: HTMLVideoElement) =>
+        v.readyState >= 2 && !v.seeking && Math.abs(v.currentTime - 1.36) < 0.001,
+    );
+  await expect.poll(settled).toBe(true);
+  const targets = await video.evaluate(async (v: HTMLVideoElement) => {
+    const { useWorkbenchStore: store, assembleEpisode } =
+      await import("/src/store/useWorkbenchStore.ts");
+    const s = store.getState();
+    const shot = assembleEpisode(s.project)[0];
+    const targets: number[] = [];
+    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime")!;
+    // An extra seek to zero may hang the decoder even if the final time
+    // appears correct. Record requests on this one element for a single turn.
+    Object.defineProperty(v, "currentTime", {
+      ...time,
+      set(value: number) {
+        targets.push(value);
+        time.set!.call(v, value);
+      },
+    });
+    try {
+      s.updateTake(shot.shot_id, "picture", shot.picture_take.id, { trim_in_us: s.playheadUs });
+      s.selectShot(shot.shot_id, true);
+      await new Promise(requestAnimationFrame);
+      return targets;
+    } finally {
+      Reflect.deleteProperty(v, "currentTime");
+    }
+  });
+  expect(targets.filter((t) => Math.abs(t - 1.36) > 0.001)).toEqual([]);
+  await expect.poll(settled).toBe(true);
+});

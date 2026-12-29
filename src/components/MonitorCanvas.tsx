@@ -142,10 +142,14 @@ function PictureVideo({
       if (ref.current) clearIdleMedia(ref.current);
       return;
     }
+    // An edit and a seek can arrive before React has replaced this binding.
+    // Comparing consecutive notifications would let the second one seek
+    // with the old trim, which can leave Chromium stuck in "seeking".
+    const project = useStore.getState().project;
     sync();
     return useStore.subscribe((s, prev) => {
       if (
-        s.project !== prev.project ||
+        s.project !== project ||
         (s.playheadUs === prev.playheadUs &&
           s.isPlaying === prev.isPlaying &&
           s.playbackRate === prev.playbackRate)
