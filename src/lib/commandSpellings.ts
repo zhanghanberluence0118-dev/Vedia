@@ -83,6 +83,7 @@ const pronunciation: Partial<Record<WorkbenchCommand, string>> = {
   palette: "MingLingSouSuo",
   shortcuts: "JianPanKuaiJieJian KuaiJieJian",
   "export-srt": "DaoChuZiMu",
+  "export-board": "DaoChuFenJingTu FenJingTu PinTu",
   "export-csv": "DaoChuFenJingBiao",
   "export-fcpxml": "DaFenQi",
   "export-jianying": "DaoChuJianYingCaoGao JianYing",

@@ -286,6 +286,7 @@ export function commandCatalog(layout: WorkspaceLayout): PaletteCommand[] {
     "导出",
     ["export-srt", "导出字幕 SRT", Subtitles, "保存 下载 字幕文件 captions subtitles"],
     ["export-csv", "导出分镜表 CSV", ListVideo, "保存 下载 表格 shot list"],
+    ["export-board", "导出分镜图 PNG", Grid2X2, "拼图 画面 联络表 故事板 contact sheet storyboard"],
   );
   if (desktop)
     group(

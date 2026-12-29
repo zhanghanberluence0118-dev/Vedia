@@ -6,6 +6,7 @@ import {
   Film,
   FolderOpen,
   GalleryHorizontal,
+  Grid2X2,
   MessageSquareText,
   PanelsTopLeft,
   PanelBottom,
@@ -281,14 +282,13 @@ export function DocumentBar({
         { label: "导出 MP4", icon: Share, run: () => check("mp4"), hint: "⌘E" },
         { label: "导出剪映草稿", icon: Scissors, run: () => check("jianying") },
         { label: "导出 FCPXML", icon: Film, run: () => check("fcpxml") },
-        { label: "字幕 SRT", icon: Subtitles, run: () => deliver("srt"), separator: true },
-        { label: "分镜表 CSV", icon: FileText, run: () => deliver("csv") },
       ]
-    : [
-        { label: "导出 WebM 或 MP4", icon: Share, run: () => check("webm"), hint: "⌘E" },
-        { label: "字幕 SRT", icon: Subtitles, run: () => deliver("srt"), separator: true },
-        { label: "分镜表 CSV", icon: FileText, run: () => deliver("csv") },
-      ];
+    : [{ label: "导出 WebM 或 MP4", icon: Share, run: () => check("webm"), hint: "⌘E" }];
+  exportItems.push(
+    { label: "字幕 SRT", icon: Subtitles, run: () => deliver("srt"), separator: true },
+    { label: "分镜表 CSV", icon: FileText, run: () => deliver("csv") },
+    { label: "分镜图 PNG", icon: Grid2X2, run: () => runWorkbenchCommand("export-board") },
+  );
   const tools: MenuAction[] = [
     { label: "打开工程", icon: FolderOpen, hint: "⌘O", run: open },
     { label: "保存工程", icon: Save, hint: "⌘S", run: save },

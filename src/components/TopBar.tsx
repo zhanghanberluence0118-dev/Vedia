@@ -37,6 +37,7 @@ import type { Project } from "../types/vedia";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
 
 const loadReview = () => import("./ExportReview");
+const loadSheet = () => import("./ContactSheet");
 const loadHome = () => import("./ProjectMenu");
 
 interface TopBarProps {
@@ -47,6 +48,8 @@ interface TopBarProps {
 
 export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   const [job, setJob] = useState<{ id: string; percent: number } | null>(null);
+  const [sheet, setSheet] = useState<{ project: Project; documentSerial: number } | null>(null);
+  const closeSheet = () => setSheet(null);
   const [review, setReview] = useState<DeliveryFormat | null>(null);
   const web = useReviewDelivery();
   const project = useWorkbenchStore((s) => s.project);
@@ -412,6 +415,12 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     "export-fcpxml": () => check("fcpxml"),
     "export-srt": () => deliver("srt"),
     "export-csv": () => deliver("csv"),
+    "export-board": () => {
+      const state = finishDocumentInput();
+      if (!state || review || sheet) return;
+      state.setIsPlaying(false);
+      setSheet({ project: state.project, documentSerial: state.documentSerial });
+    },
     "import-script": importScript,
     "import-board": () => showPanel("board"),
     "manage-media": () => showPanel("media"),
@@ -466,6 +475,9 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
         check={check}
         deliver={deliver}
       />
+      {sheet && (
+        <DeferredDialog load={loadSheet} close={closeSheet} props={{ ...sheet, close: closeSheet }} />
+      )}
       {review && (
         <DeferredDialog
           load={loadReview}

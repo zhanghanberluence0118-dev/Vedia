@@ -78,13 +78,14 @@ async function movie(ctx: CanvasRenderingContext2D, frame: StillPlan, job: Rende
   await withMedia(asset, job, read(clock.originalAnchor));
 }
 
-/** Decode the original into a detached, full project-size PNG surface.
- * No player, proxy, monitor overlays, audio or video encoder is involved. */
-export async function renderStill(
+/** Keep decoder ownership here. A contact sheet can copy the live canvas
+ * directly without encoding and decoding a separate PNG for each tile. */
+export async function withStillCanvas<T>(
   frame: StillPlan,
   resolve: BrowserRenderResolver,
-  signal?: AbortSignal,
-) {
+  signal: AbortSignal | undefined,
+  consume: (canvas: HTMLCanvasElement, job: RenderJob) => T | Promise<T>,
+): Promise<T> {
   const { asset, width, height } = frame;
   if ((asset.width ?? 0) * (asset.height ?? 0) > maxSourcePixels) throw Error(badSize);
   const job = new RenderJob({ signal });
@@ -110,6 +111,18 @@ export async function renderStill(
       }
     } else await movie(ctx, frame, job);
     job.check();
+    // Await before releasing the surface, including asynchronous encoders.
+    return await consume(canvas, job);
+  } finally {
+    canvas.width = canvas.height = 0;
+    job.release();
+  }
+}
+
+/** Decode the original into a detached, full project-size PNG surface.
+ * No player, proxy, monitor overlays, audio or video encoder is involved. */
+export function renderStill(frame: StillPlan, resolve: BrowserRenderResolver, signal?: AbortSignal) {
+  return withStillCanvas(frame, resolve, signal, async (canvas, job) => {
     const failure = "浏览器未能生成 PNG，请检查画幅或改用桌面版。";
     const png = await job.wait(
       new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png")),
@@ -117,8 +130,5 @@ export async function renderStill(
     );
     if (!png?.size || png.type !== "image/png") throw Error(failure);
     return png;
-  } finally {
-    canvas.width = canvas.height = 0;
-    job.release();
-  }
+  });
 }
