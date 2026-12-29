@@ -58,6 +58,7 @@ export function PreviewStage({
   fullTimeline: boolean;
 }) {
   const project = useStore((s) => s.project);
+  const documentSerial = useStore((s) => s.documentSerial);
   const episode =
     project.episodes.find((ep) => ep.id === project.active_episode_id) ?? project.episodes[0];
   const shots = assembleEpisode(project);
@@ -78,7 +79,7 @@ export function PreviewStage({
   useEffect(() => {
     setSolo(null);
     zoom(1);
-  }, [project.id, episode?.id]);
+  }, [documentSerial, project.id, episode?.id]);
   const music = episode?.bgm_clips;
   const gain = useMemo(() => monitorGain(shots, music ?? [], total), [shots, music, total]);
   const channel = (bus: Bus) => (!solo || solo === bus ? gain : 0);

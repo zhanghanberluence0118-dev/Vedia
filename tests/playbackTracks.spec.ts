@@ -13,6 +13,32 @@ async function openExample(page: Page) {
     .toBeGreaterThanOrEqual(2);
 }
 
+test("修改工程时保留独听和缩放，重新打开同一工程时恢复全混与适合窗口", async ({ page }) => {
+  await openExample(page);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("监视器视图").click();
+  await page.getByRole("menuitem", { name: "放大至 2 倍" }).click();
+  await button("调音台").click();
+  await button("独听配乐").click();
+  await button("关闭调音台").click();
+  await page.evaluate(async () => {
+    const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    store.getState().updateProjectMeta({ name: "末班车 · 修改" });
+  });
+  const canvas = page.locator(".viewer-canvas");
+  await expect(button("退出独听")).toBeVisible();
+  await expect(canvas).toHaveAttribute("data-scale", "2");
+  await page.evaluate(async () => {
+    const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    const s = store.getState();
+    s.loadProject(structuredClone(s.project), null);
+  });
+  await expect(button("退出独听")).toHaveCount(0);
+  await expect(canvas).toHaveAttribute("data-scale", "1");
+  await button("调音台").click();
+  await expect(button("全混监听")).toHaveAttribute("aria-pressed", "true");
+});
+
 // Give one of the existing silent sample shots production sound. Use a
 // finalized seekable file so both WebKit and Chromium can play the fixture.
 function withLocationSound() {
