@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "../lib/api";
 import { downloadBlob } from "../lib/browserFiles";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { formats, type BrowserFormat } from "../lib/delivery";
 import type { Project } from "../types/vedia";
 import type { BrowserRenderRange } from "../lib/browserRenderPlan";
 
@@ -9,14 +10,21 @@ export function useReviewDelivery() {
   const controller = useRef<AbortController>();
   const [progress, setProgress] = useState<number | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
-  async function render(output: Project, range?: BrowserRenderRange, subtitle = false) {
+  const [format, setFormat] = useState<BrowserFormat>("webm");
+  async function render(
+    output: Project,
+    range?: BrowserRenderRange,
+    subtitle = false,
+    container: BrowserFormat = "webm",
+  ) {
     const state = useWorkbenchStore.getState();
     if (controller.current || state.busyLabel) return;
     const current = new AbortController();
     controller.current = current;
     const { signal } = current;
     state.setIsPlaying(false);
-    state.setBusy("正在导出 WebM…");
+    setFormat(container);
+    state.setBusy("正在导出 " + formats[container] + "…");
     setProgress(0);
     try {
       const { buildReviewFile } = await import("../lib/browserDelivery");
@@ -24,6 +32,7 @@ export function useReviewDelivery() {
       const { file, name } = await buildReviewFile(output, subtitle, {
         range,
         signal,
+        format: container,
         onProgress: (value) => {
           if (!signal.aborted) setProgress(value);
         },
@@ -45,5 +54,5 @@ export function useReviewDelivery() {
       }
     }
   }
-  return { progress, render, cancel: () => controller.current?.abort() };
+  return { progress, format, render, cancel: () => controller.current?.abort() };
 }

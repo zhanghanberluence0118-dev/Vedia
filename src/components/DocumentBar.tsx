@@ -279,7 +279,7 @@ export function DocumentBar({
         { label: "分镜表 CSV", icon: FileText, run: () => deliver("csv") },
       ]
     : [
-        { label: "导出 WebM", icon: Share, run: () => check("webm"), hint: "⌘E" },
+        { label: "导出 WebM 或 MP4", icon: Share, run: () => check("webm"), hint: "⌘E" },
         { label: "字幕 SRT", icon: Subtitles, run: () => deliver("srt"), separator: true },
         { label: "分镜表 CSV", icon: FileText, run: () => deliver("csv") },
       ];
@@ -350,8 +350,8 @@ export function DocumentBar({
         <PanelToggle layout={layout} panel="inspector" number={2} />
         <div className="doc-export">
           <button
-            aria-label={desktop ? "导出 MP4" : "导出 WebM"}
-            title={desktop ? "导出 H.264 MP4 + SRT 字幕" : "导出 WebM 审片视频"}
+            aria-label={desktop ? "导出 MP4" : "导出 WebM 或 MP4"}
+            title={desktop ? "导出 H.264 MP4 + SRT 字幕" : "导出审片视频 · WebM 或 MP4"}
             disabled={busy}
             onClick={() => check(desktop ? "mp4" : "webm")}
           >

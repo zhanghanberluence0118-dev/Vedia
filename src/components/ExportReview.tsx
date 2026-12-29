@@ -2,8 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, X } from "lucide-react";
 import { errorMessage, isTauriEnv, pickAndProbeMedia } from "../lib/api";
-import { planBrowserRender } from "../lib/browserRenderPlan";
-import { type Deliver, type DeliveryFormat, formats, videoOutput } from "../lib/delivery";
+import { planBrowserRender, type BrowserRenderPlan } from "../lib/browserRenderPlan";
+import {
+  type BrowserFormat,
+  type Deliver,
+  type DeliveryFormat,
+  formats,
+  videoOutput,
+} from "../lib/delivery";
 import type { ReviewItem } from "../lib/director";
 import { offlineIds } from "../lib/projectMedia";
 import { replacementFor } from "../lib/mediaManager";
@@ -74,6 +80,38 @@ function useMediaCheck(project: Project) {
   return { working, error, relink, missing: checked?.source === project ? checked.missing : null };
 }
 
+// A capability answer belongs only to the exact range, resolution and
+// soundtrack that were checked. Never let an old test unlock a new encode.
+function useMp4Check(plan?: BrowserRenderPlan) {
+  const [result, setResult] = useState<{ plan: BrowserRenderPlan; error: string }>();
+  useEffect(() => {
+    if (!plan) {
+      setResult(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function check(proposed: BrowserRenderPlan) {
+      try {
+        const { checkBrowserMp4 } = await import("../lib/browserRender");
+        if (signal.aborted) return;
+        const support = await checkBrowserMp4(proposed, signal);
+        if (!signal.aborted)
+          setResult({ plan: proposed, error: support.supported ? "" : support.reason });
+      } catch (error) {
+        if (!signal.aborted)
+          setResult({ plan: proposed, error: "无法检查 MP4 支持情况。" + errorMessage(error) });
+      }
+    }
+    void check(plan);
+    return () => controller.abort();
+  }, [plan]);
+  return {
+    checking: !!plan && result?.plan !== plan,
+    error: result && result.plan === plan ? result.error : "",
+  };
+}
+
 const subtitleHelp = "字幕与视频一起下载为 ZIP，解压后同名放置。";
 
 export default function ExportReview({ format, inspect, cancel, proceed }: Props) {
@@ -83,6 +121,8 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
   const { missing, working, error, relink } = useMediaCheck(project);
   const browser = format === "webm";
   const video = browser || format === "mp4";
+  const [container, setContainer] = useState<BrowserFormat>("webm");
+  const mp4 = browser && container === "mp4";
   const [selection, selectRange] = useState(false);
   const [size, setSize] = useState(0);
   const [subtitle, includeSubtitle] = useState<boolean>();
@@ -119,7 +159,14 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
     () => (missing ? reviewEpisode(output, missing, range, video, !video || attach) : []),
     [output, missing, range, video, attach],
   );
-  const blocked = !missing || working || !!web.error || issues.some((i) => i.blocking);
+  const support = useMp4Check(mp4 ? web.plan : undefined);
+  const blocked =
+    !missing ||
+    working ||
+    !!web.error ||
+    support.checking ||
+    !!support.error ||
+    issues.some((i) => i.blocking);
   const { width, height, fps } = project.settings;
   const rate = Number((1e6 / frameUs(fps)).toFixed(3));
   const dimensions = web.plan ?? output.settings;
@@ -146,7 +193,7 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
       <header>
         <h2>
           导出{format === "jianying" ? "" : " "}
-          {formats[format]}
+          {formats[browser ? container : format]}
         </h2>
         <button className="vd-icon" aria-label="关闭出片检查" disabled={working} onClick={close}>
           <X size={16} />
@@ -166,6 +213,24 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
             </div>
             {video ? (
               <>
+                {browser && (
+                  <div className="delivery-field">
+                    <span>格式</span>
+                    <div role="radiogroup" aria-label="视频格式" className="delivery-ranges">
+                      {(["webm", "mp4"] as const).map((value) => (
+                        <label key={value}>
+                          <input
+                            type="radio"
+                            name="container"
+                            checked={container === value}
+                            onChange={() => setContainer(value)}
+                          />
+                          {formats[value]}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="delivery-field">
                   <span>范围</span>
                   <div role="radiogroup" aria-label="导出范围" className="delivery-ranges">
@@ -257,14 +322,25 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
         </div>
         <div className="delivery-spec">
           <span>{rate} fps</span>
-          {video && <span>{browser ? "VP8" : "H.264"}</span>}
-          {video && <span>{browser ? (web.plan?.hasAudio === false ? "无音轨" : "Opus") : "AAC"}</span>}
+          {video && <span>{browser && !mp4 ? "VP8" : "H.264"}</span>}
+          {video && (
+            <span>{web.plan?.hasAudio === false ? "无音轨" : browser && !mp4 ? "Opus" : "AAC"}</span>
+          )}
           {web.plan && <span>{web.plan.frames} 帧</span>}
           {browser && <span className="delivery-limit">单次最长 60 秒</span>}
         </div>
+        {support.checking && <p role="status">正在检查此设备的 MP4 编码能力…</p>}
+        {support.error && (
+          <div className="delivery-unsupported" role="alert">
+            <span>{support.error}</span>
+            <button className="vd-button" onClick={() => setContainer("webm")}>
+              改用 WebM
+            </button>
+          </div>
+        )}
         {(error || web.error) && <p role="alert">{error || web.error}</p>}
         {!missing && !error && <p role="status">正在核对本地素材…</p>}
-        {missing && (!web.error || issues.length > 0) && (
+        {missing && (!blocked || issues.length > 0) && (
           <DeliveryIssues issues={issues} working={working} visit={visit} />
         )}
       </div>
@@ -276,12 +352,12 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
           className="vd-button is-primary"
           disabled={blocked}
           onClick={() => {
-            if (!blocked) proceed(output, range, attach);
+            if (!blocked) proceed(output, range, attach, browser ? container : undefined);
           }}
         >
-          {working
+          {working || support.checking || (!missing && !error)
             ? "正在核对…"
-            : web.error
+            : web.error || support.error || (!missing && error)
               ? "暂时无法导出"
               : blocked
                 ? "请先处理缺失项"

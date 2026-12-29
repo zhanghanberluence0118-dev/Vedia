@@ -1,10 +1,13 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { errorMessage } from "../lib/api";
+import type { BrowserFormat } from "../lib/delivery";
 import { Modal } from "./Modal";
 import "../styles/exportProgress.css";
 
-type Props = { job: { id: string; percent: number } } | { percent: number; cancel: () => void };
+type Props =
+  | { job: { id: string; percent: number } }
+  | { percent: number; format: BrowserFormat; cancel: () => void };
 
 export function RenderProgress(props: Props) {
   const [stopping, setStopping] = useState(false);
@@ -32,7 +35,7 @@ export function RenderProgress(props: Props) {
             ? "正在停止编码…"
             : percent === 0
               ? "正在准备素材…"
-              : desktop
+              : desktop || props.format === "mp4"
                 ? "导出 H.264 MP4"
                 : "导出 WebM"}
         </h2>

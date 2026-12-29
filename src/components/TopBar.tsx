@@ -386,7 +386,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     setReview(kind);
   };
   const closeReview = () => setReview(null);
-  const proceed: Deliver = (output, range, subtitle) => {
+  const proceed: Deliver = (output, range, subtitle, container) => {
     if (!review) return;
     closeReview();
     const render: Record<DeliveryFormat, Deliver> = {
@@ -395,7 +395,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
       jianying: handleExportJianying,
       fcpxml: handleExportFcpxml,
     };
-    render[review](output, range, subtitle);
+    render[review](output, range, subtitle, container);
   };
 
   const importScript = () => {
@@ -429,7 +429,9 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   return (
     <header className="doc-toolbar" aria-label="工程工具栏">
       {job && <RenderProgress job={job} />}
-      {web.progress !== null && <RenderProgress percent={web.progress} cancel={web.cancel} />}
+      {web.progress !== null && (
+        <RenderProgress percent={web.progress} format={web.format} cancel={web.cancel} />
+      )}
       {menu && (
         <DeferredDialog
           load={loadHome}

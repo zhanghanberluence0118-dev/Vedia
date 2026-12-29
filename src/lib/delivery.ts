@@ -8,7 +8,13 @@ export const formats = {
 } as const;
 export type DeliveryFormat = keyof typeof formats;
 export type DeliveryRange = { startUs: number; endUs: number };
-export type Deliver = (output: Project, range?: DeliveryRange, subtitle?: boolean) => void;
+export type BrowserFormat = "webm" | "mp4";
+export type Deliver = (
+  output: Project,
+  range?: DeliveryRange,
+  subtitle?: boolean,
+  container?: BrowserFormat,
+) => void;
 
 /** Derive export-only settings. Never mark the source edit dirty. */
 export function videoOutput(

@@ -14,12 +14,13 @@ export async function buildReviewFile(
   const caption = includeSubtitles
     ? (await import("./browserDocuments")).subtitles(assembleEpisode(project), range)
     : null;
-  const { blob } = await renderBrowser(project, projectBlob, {
+  const { blob, extension } = await renderBrowser(project, projectBlob, {
     signal,
     range,
+    format: options.format,
     onProgress: (percent) => onProgress?.(caption ? Math.floor(percent * 0.95) : percent),
   });
-  if (!caption) return { file: blob, name: name + ".webm" };
+  if (!caption) return { file: blob, name: name + "." + extension };
   const [{ writeReviewZip }, { PortableJob }] = await Promise.all([
     import("./portableZip"),
     import("./portableIO"),
@@ -31,6 +32,7 @@ export async function buildReviewFile(
       signal,
       onProgress: (p) => onProgress?.(95 + Math.floor((5 * p.loaded) / Math.max(1, p.total))),
     }),
+    extension,
   );
   return { file: zip, name: name + "-审片.zip" };
 }

@@ -140,3 +140,164 @@ test("取消导出不触发下载，重试可只保存 WebM，窄屏不丢按钮
   execFileSync("ffmpeg", ["-v", "error", "-i", path, "-f", "null", "-"]);
   await snapshotKept(page);
 });
+
+test("按实际能力导出 H.264 和 AAC 选段，缺少任一编码器时保留声音并明确返回 WebM", async ({
+  page,
+}, info) => {
+  test.setTimeout(80000);
+  const panel = await load(page);
+  const selected = panel.getByRole("radio", { name: "MP4", exact: true });
+  await expect(panel.getByRole("radio", { name: "WebM", exact: true })).toBeChecked();
+  await panel.getByText("标记区间", { exact: true }).click();
+  await panel.getByLabel("输出尺寸").selectOption("640");
+  await panel.getByLabel("附带 SRT 字幕").check();
+  await selected.check();
+  await expect(panel).toContainText("H.264");
+  await expect(panel).toContainText("AAC");
+  await expect(panel.getByText("正在核对…")).toHaveCount(0, { timeout: 25000 });
+  const fallback = panel.getByRole("button", { name: "改用 WebM", exact: true });
+  if (await fallback.count()) {
+    await expect(panel.getByRole("alert")).toContainText(/(AAC|H\.264)/);
+    await expect(panel.getByRole("button", { name: "暂时无法导出" })).toBeDisabled();
+    await expect(selected).toBeChecked();
+    await expect(panel.getByText("出片检查通过")).toHaveCount(0);
+    await fallback.click();
+    await expect(panel.getByRole("radio", { name: "WebM", exact: true })).toBeChecked();
+    await expect(panel).toContainText("Opus");
+    await expect(panel.getByLabel("附带 SRT 字幕")).toBeChecked();
+    await expect(panel.getByRole("button", { name: "继续导出" })).toBeEnabled();
+    await page.keyboard.press("Escape");
+  } else {
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      panel.getByRole("button", { name: "继续导出" }).click(),
+    ]);
+    expect(download.suggestedFilename()).toBe("晚潮-选段-审片.zip");
+    const file = info.outputPath("av-review.zip");
+    await download.saveAs(file);
+    expect(execFileSync("unzip", ["-Z1", file], { encoding: "utf8" }).trim().split("\n")).toEqual([
+      "Vedia.mp4",
+      "Vedia.srt",
+    ]);
+    execFileSync("unzip", ["-q", file, "-d", info.outputPath("av")]);
+    const captions = await readFile(info.outputPath("av", "Vedia.srt"), "utf8");
+    expect(captions).toContain("00:00:00,680 --> 00:00:01,040");
+    const { streams } = JSON.parse(
+      execFileSync(
+        "ffprobe",
+        [
+          "-v",
+          "error",
+          "-count_frames",
+          "-show_streams",
+          "-of",
+          "json",
+          info.outputPath("av", "Vedia.mp4"),
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    expect(streams[0]).toMatchObject({
+      codec_name: "h264",
+      width: 640,
+      height: 360,
+      nb_read_frames: "26",
+    });
+    expect(streams[1]).toMatchObject({ codec_name: "aac", sample_rate: "48000", channels: 2 });
+    expect(Number(streams[0].duration)).toBeCloseTo(1.04, 4);
+    expect(Number(streams[1].duration)).toBeCloseTo(1.04, 4);
+  }
+  await snapshotKept(page);
+});
+
+test("明确无声的工程可独立导出 MP4，文件扩展名和实际编码一致", async ({ page }, info) => {
+  test.setTimeout(60000);
+  const dialog = await load(page);
+  await page.keyboard.press("Escape");
+  await page.evaluate(async () => {
+    // @ts-expect-error Browser-resolved Vite module.
+    const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    const p = structuredClone(store.getState().project);
+    p.episodes[0].bgm_clips = [];
+    store.getState().loadProject(p, null);
+    store.getState().setMark("in");
+    store.getState().setPlayheadUs(360000);
+    store.getState().setMark("out");
+    Object.assign(window, { beforeDelivery: store.getState() });
+  });
+  await page.keyboard.press("Control+e");
+  await dialog.getByText("标记区间", { exact: true }).click();
+  await expect(dialog).toContainText("无音轨");
+  await dialog.getByRole("radio", { name: "MP4" }).check();
+  await expect(dialog.getByText("正在核对…")).toHaveCount(0, { timeout: 20000 });
+  if (await dialog.getByRole("button", { name: "改用 WebM" }).count()) {
+    await expect(dialog.getByRole("alert")).toContainText("H.264");
+    await expect(dialog.getByRole("button", { name: "暂时无法导出" })).toBeDisabled();
+    return;
+  }
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    dialog.getByRole("button", { name: "仍然导出" }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe("晚潮-选段.mp4");
+  const file = info.outputPath("still.mp4");
+  await download.saveAs(file);
+  const { streams } = JSON.parse(
+    execFileSync("ffprobe", ["-v", "error", "-count_frames", "-show_streams", "-of", "json", file], {
+      encoding: "utf8",
+    }),
+  );
+  expect(streams).toHaveLength(1);
+  expect(streams[0]).toMatchObject({
+    codec_name: "h264",
+    width: 1280,
+    height: 720,
+    nb_read_frames: "10",
+  });
+  await snapshotKept(page);
+});
+
+test("切换格式会取消检查，迟来的失败不能禁用 WebM 或越过已关闭的窗口", async ({ page }) => {
+  const panel = await load(page);
+  await page.evaluate(() => {
+    let release!: (result: { supported: boolean }) => void;
+    const pending = new Promise<{ supported: boolean }>((resolve) => (release = resolve));
+    (window as any).releaseAvc = () => release({ supported: false });
+    Object.defineProperty(window, "VideoEncoder", {
+      value: class {
+        static isConfigSupported() {
+          (window as any).checkingAvc = true;
+          return pending;
+        }
+      },
+    });
+  });
+  await panel.getByRole("radio", { name: "MP4" }).check();
+  await page.waitForFunction(() => (window as any).checkingAvc);
+  await expect(panel.getByRole("button", { name: "正在核对…" })).toBeDisabled();
+  await panel.getByRole("radio", { name: "WebM" }).check();
+  await page.evaluate(() => (window as any).releaseAvc());
+  await expect(panel.getByRole("button", { name: "仍然导出" })).toBeEnabled();
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await page.evaluate(() => {
+    let finish!: (result: { supported: boolean }) => void;
+    const mock = window as any;
+    mock.newProbe = new Promise((resolve) => (finish = resolve));
+    mock.releaseAvc = () => finish({ supported: false });
+    mock.checkingAvc = false;
+    mock.VideoEncoder.isConfigSupported = () => {
+      mock.checkingAvc = true;
+      return mock.newProbe;
+    };
+  });
+  await panel.getByRole("radio", { name: "MP4" }).check();
+  await page.waitForFunction(() => (window as any).checkingAvc);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await page.evaluate(() => (window as any).releaseAvc());
+  await page.keyboard.press("Control+e");
+  await expect(panel.getByRole("radio", { name: "WebM" })).toBeChecked();
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await snapshotKept(page);
+});

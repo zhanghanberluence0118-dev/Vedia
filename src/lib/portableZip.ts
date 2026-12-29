@@ -90,9 +90,15 @@ export async function writeZip(files: ReadonlyMap<string, Blob>, updated: string
 
 // A review delivery is a video with its sidecar subtitle. Keep the two names
 // fixed and separate from the path policy for a portable project.
-export async function writeReviewZip(video: Blob, subtitles: Blob, job: PortableJob) {
+export async function writeReviewZip(
+  video: Blob,
+  subtitles: Blob,
+  job: PortableJob,
+  extension: "mp4" | "webm" = "webm",
+) {
+  if (extension !== "mp4" && extension !== "webm") throw Error("无法识别视频格式。");
   const files = new Map([
-    ["Vedia.webm", video],
+    ["Vedia." + extension, video],
     ["Vedia.srt", subtitles],
   ]);
   return writeEntries(files, new Date().toISOString(), job, false);
