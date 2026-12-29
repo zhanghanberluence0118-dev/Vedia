@@ -1,3 +1,4 @@
+/// <reference lib="es2022.intl" />
 import type { AssembledShot } from "../types/vedia";
 import type { WorkbenchCommand } from "./commands";
 import { shortcutText } from "./keys";
@@ -13,7 +14,8 @@ export interface SearchCommand {
   disabled?: string;
 }
 
-const normalize = (s: string) => s.normalize("NFKC").toLowerCase().trim();
+const fold = (s: string) => s.normalize("NFKC").toLowerCase();
+const normalize = (s: string) => fold(s).trim();
 const terms = (s: string) => normalize(s).split(/\s+/).filter(Boolean);
 
 // Mac symbols, written key names and the other platform's equivalents all
@@ -110,4 +112,43 @@ export function searchShots(shots: AssembledShot[], input: string, limit = 24) {
     hits.push({ shot, number: i + 1 });
   }
   return { hits, more: false };
+}
+
+let graphemes: Intl.Segmenter | undefined;
+
+// Keep the original spelling around the most specific search term. This
+// runs for visible rows only. A ligature or combining accent can change the
+// number of code units before a hit, so map the folded offsets back first.
+export function shotMatch(source: string, query: string) {
+  const pattern = normalize(query).replace(/^#/, "").trim();
+  if (!pattern || /^\d+$/.test(pattern)) return null;
+  const folded = fold(source);
+  const match = terms(pattern)
+    .sort((a, b) => b.length - a.length)
+    .find((term) => folded.includes(term));
+  if (!match) return null;
+  let start = folded.indexOf(match);
+  let end = start + match.length;
+  if (source.length !== folded.length || fold(source.slice(start, end)) !== match) {
+    const prefix = (length: number) => {
+      let low = 0,
+        high = source.length;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (fold(source.slice(0, mid)).length < length) low = mid + 1;
+        else high = mid;
+      }
+      return low;
+    };
+    start = prefix(start + 1) - 1;
+    end = prefix(end);
+  }
+  if (typeof Intl.Segmenter === "function") {
+    graphemes ??= new Intl.Segmenter("zh", { granularity: "grapheme" });
+    const segments = graphemes.segment(source);
+    start = segments.containing(start)?.index ?? start;
+    const last = segments.containing(end - 1);
+    if (last) end = last.index + last.segment.length;
+  }
+  return { before: source.slice(0, start), hit: source.slice(start, end), after: source.slice(end) };
 }

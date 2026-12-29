@@ -115,6 +115,39 @@ dialog.quick[open] {
   line-height: 18px;
   margin-top: 2px;
 }
+/* The hit stays in view. Clip the start of the lead-in and the end
+   of the following line, keeping even a narrow result on one line. */
+.quick-title,
+.quick-match {
+  display: flex;
+  align-items: baseline;
+}
+/* Leave room for WebKit to round the fractional edge of nested clips. */
+.quick-match {
+  padding-inline-end: 2px;
+}
+.quick-title > span:first-child {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.quick-title > span:last-child,
+.quick-match > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.quick-match > [dir="rtl"] {
+  text-align: left;
+}
+.quick-match mark {
+  flex: none;
+  max-width: 86%;
+  color: var(--ink);
+  background-color: var(--tint);
+  box-shadow: inset 0 -1px var(--secondary);
+  border-radius: 2px;
+}
 .quick-still {
   width: 52px;
   height: 33px;

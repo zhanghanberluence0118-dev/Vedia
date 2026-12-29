@@ -1,6 +1,6 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowDown, ArrowUp, CornerDownLeft, Keyboard, Search, Timer, X } from "lucide-react";
-import { searchCommands, searchPosition, searchShots } from "../lib/commandSearch";
+import { searchCommands, searchPosition, searchShots, shotMatch } from "../lib/commandSearch";
 import type { WorkbenchCommand } from "../lib/commands";
 import { shortcutText } from "../lib/keys";
 import { formatTimecode } from "../lib/time";
@@ -14,7 +14,7 @@ import { ShotStill } from "./ShotReel";
 import type { WorkspaceLayout } from "./useWorkspaceLayout";
 import "../styles/commands.css";
 
-type Destination = { time: number; label: string; shot?: AssembledShot };
+type Destination = { time: number; label: string; number?: string; shot?: AssembledShot };
 type Result = { group: string; target: PaletteCommand | Destination };
 type Props = {
   layout: WorkspaceLayout;
@@ -92,7 +92,8 @@ function resultsFor(
         target: {
           time: shot.timeline_start_us,
           shot,
-          label: String(number).padStart(2, "0") + "　" + (shot.title || "未命名镜头"),
+          number: String(number).padStart(2, "0"),
+          label: shot.title || "未命名镜头",
         },
       });
     }
@@ -107,7 +108,21 @@ function resultsFor(
   return { results, info };
 }
 
-function ResultContent({ target }: { target: Result["target"] }) {
+const MatchedText = memo(function MatchedText({ text, query }: { text: string; query: string }) {
+  const match = shotMatch(text.replace(/\s+/gu, " "), query);
+  if (!match) return text;
+  return (
+    <span className="quick-match" title={text}>
+      <span dir="rtl">
+        <bdi>{match.before}</bdi>
+      </span>
+      <mark>{match.hit}</mark>
+      <span>{match.after}</span>
+    </span>
+  );
+});
+
+function ResultContent({ target, query }: { target: Result["target"]; query: string }) {
   if ("time" in target) {
     return (
       <>
@@ -119,8 +134,21 @@ function ResultContent({ target }: { target: Result["target"] }) {
           <Timer size={18} aria-hidden />
         )}
         <span className="quick-label">
-          {target.label}
-          {target.shot?.dialogue_text && <small>{target.shot.dialogue_text}</small>}
+          {target.shot ? (
+            <span className="quick-title">
+              <span>{target.number}　</span>
+              <span>
+                <MatchedText text={target.label} query={query} />
+              </span>
+            </span>
+          ) : (
+            target.label
+          )}
+          {target.shot?.dialogue_text && (
+            <small>
+              <MatchedText text={target.shot.dialogue_text} query={query} />
+            </small>
+          )}
         </span>
         <time>{formatTimecode(target.time)}</time>
       </>
@@ -285,7 +313,7 @@ export function CommandPalette({ layout, shortcuts, close, run }: Props) {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => choose(row)}
               >
-                <ResultContent target={target} />
+                <ResultContent target={target} query={query} />
               </div>
             </div>
           );

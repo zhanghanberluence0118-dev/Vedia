@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import {
   searchCommands,
   searchShots,
+  shotMatch,
   searchPosition,
   type SearchCommand,
 } from "../src/lib/commandSearch";
@@ -315,4 +316,57 @@ test("拼音、首字母和中英文按键能定位同一动作，短词保留�
   await expect(page.getByRole("dialog", { name: "出片检查" })).toBeVisible();
   await page.keyboard.press("Escape");
   expect(await state(page)).toMatchObject({ time: 0, undo: 0, shots: 4 });
+});
+
+test("匹配提示保留原片名写法和完整字形，按序号搜索时不标记数字", () => {
+  const row = "🎬Ｖｅｄｉａ：oﬃce café e\u0301 👩‍🔬 回到了车站";
+  for (const [key, expected] of [
+    ["vEdia", "Ｖｅｄｉａ"],
+    ["offic", "oﬃc"],
+    ["office", "oﬃce"],
+    ["#ＶＥＤＩＡ", "Ｖｅｄｉａ"],
+    ["é 👩", "👩‍🔬"],
+    ["＃站 回到了", "回到了"],
+  ]) {
+    const match = shotMatch(row, key)!;
+    expect(match.hit, key).toBe(expected);
+    expect(match.before + match.hit + match.after).toBe(row);
+  }
+  expect(shotMatch("e\u0301cole", "é")?.hit).toBe("e\u0301");
+  expect(shotMatch("第 02 镜", "#02")).toBeNull();
+  expect(shotMatch(row, "未命中")).toBeNull();
+});
+
+test("窄窗也能看见长片名和多行台词末尾的命中词，不改变镜号与跳转", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByLabel("工程名称")).toBeVisible();
+  await page.evaluate(async () => {
+    // @ts-expect-error Browser-resolved module
+    const { blankProject, useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    const p = blankProject();
+    const shots = p.episodes[0].scenes[0].shots;
+    shots.push({
+      ...shots[0],
+      id: "station",
+      number: 2,
+      title: "来自海边的故事".repeat(30) + "海边车站",
+      dialogue_text: "车窗里看不清的身影。\n".repeat(60) + "只剩下那扇窗。",
+    });
+    store.getState().loadProject(p, null);
+  });
+  await open(page);
+  await field(page).fill("车站 那扇窗");
+  const option = palette(page).getByRole("option", { selected: true });
+  await expect(option).toContainText("02");
+  await expect(option.locator("mark")).toHaveText(["车站", "那扇窗"]);
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 680 });
+    await expect(option.locator("mark").first()).toBeInViewport({ ratio: 0.98 });
+    await expect(option.locator("mark").last()).toBeInViewport({ ratio: 0.98 });
+    const rect = await option.boundingBox();
+    expect(rect!.height).toBeLessThan(64);
+    expect(await option.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+  await field(page).press("Enter");
+  expect(await state(page)).toMatchObject({ time: 3_000_000, undo: 0 });
 });
