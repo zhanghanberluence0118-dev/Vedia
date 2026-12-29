@@ -177,3 +177,27 @@ fn broken_selected_references_are_not_exported_as_gaps_or_missing_audio() {
         assert!(!out.exists() && !drafts.exists());
     }
 }
+
+#[test]
+fn long_unicode_titles_and_repeated_exports_keep_distinct_usable_drafts() {
+    let temp = Temp::new();
+    let mut project = cut(&temp.0);
+    project.name = format!("...分镜\0{}", "雨巷🎬".repeat(60));
+    project.episodes[0].title = "终章\r\n回放 / 萤火".into();
+    let first = export_jianying_draft(&project, &temp.0).unwrap();
+    let original = Path::new(&first.draft_dir).join("draft_content.json");
+    fs::write(&original, b"manually revised").unwrap();
+    let second = export_jianying_draft(&project, &temp.0).unwrap();
+    let second = Path::new(&second.draft_dir);
+    let name = second.file_name().unwrap().to_str().unwrap();
+    assert!(name.len() <= 255 && name.starts_with("分镜") && name.ends_with("萤火_2"));
+    assert!(!name.chars().any(char::is_control));
+    let file =
+        |file| serde_json::from_slice::<Value>(&fs::read(second.join(file)).unwrap()).unwrap();
+    let meta = file("draft_meta_info.json");
+    let content = file("draft_content.json");
+    assert_eq!(meta["draft_name"], name);
+    assert_eq!(meta["draft_id"], content["id"]);
+    assert_eq!(meta["draft_fold_path"], second.to_str().unwrap());
+    assert_eq!(fs::read(original).unwrap(), b"manually revised");
+}

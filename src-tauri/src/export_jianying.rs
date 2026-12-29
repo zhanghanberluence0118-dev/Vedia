@@ -5,7 +5,8 @@ use crate::timeutil::{new_id, parse_fps};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs;
-use std::path::Path;
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct JianyingExportResult {
@@ -29,28 +30,6 @@ pub fn export_jianying_draft(
     if assembled.is_empty() {
         return Err(empty());
     }
-    let draft_name = format!(
-        "{}_{}",
-        sanitize_name(&project.name),
-        sanitize_name(&ep.title)
-    );
-    fs::create_dir_all(parent_dir).map_err(|e| VediaError::io("创建草稿父目录", e))?;
-    // A previous draft may already contain manual edits from Jianying.
-    let mut suffix = 1;
-    let (draft_name, draft_dir) = loop {
-        let name = if suffix == 1 {
-            draft_name.clone()
-        } else {
-            format!("{draft_name}_{suffix}")
-        };
-        let dir = parent_dir.join(&name);
-        match fs::create_dir(&dir) {
-            Ok(()) => break (name, dir),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => suffix += 1,
-            Err(e) => return Err(VediaError::io("创建剪映草稿目录", e)),
-        }
-    };
-
     let (fps_n, fps_d) = parse_fps(&project.settings.fps);
     let fps_f = (fps_n as f64) / (fps_d as f64);
     let total_duration_us: i64 = assembled.iter().map(|s| s.duration_us).sum();
@@ -269,6 +248,7 @@ pub fn export_jianying_draft(
         }));
     }
 
+    let (draft_name, draft_dir) = reserve_draft(parent_dir, &project.name, &ep.title)?;
     let draft_id = new_id().to_uppercase();
     let draft_content = json!({
         "id": draft_id,
@@ -303,18 +283,7 @@ pub fn export_jianying_draft(
         "draft_removable_storage_device": ""
     });
 
-    let content_path = draft_dir.join("draft_content.json");
-    let meta_path = draft_dir.join("draft_meta_info.json");
-    fs::write(
-        &content_path,
-        serde_json::to_string_pretty(&draft_content).unwrap(),
-    )
-    .map_err(|e| VediaError::io("写入 draft_content.json", e))?;
-    fs::write(
-        &meta_path,
-        serde_json::to_string_pretty(&draft_meta).unwrap(),
-    )
-    .map_err(|e| VediaError::io("写入 draft_meta_info.json", e))?;
+    write_draft(&draft_dir, &draft_content, &draft_meta)?;
 
     Ok(JianyingExportResult {
         draft_dir: draft_dir.to_string_lossy().into_owned(),
@@ -325,15 +294,79 @@ pub fn export_jianying_draft(
     })
 }
 
+fn reserve_draft(
+    parent_dir: &Path,
+    title: &str,
+    episode: &str,
+) -> Result<(String, PathBuf), VediaError> {
+    let mut title = sanitize_name(title);
+    let mut episode = sanitize_name(episode);
+    // Leave room for the separator and numeric suffix on filesystems
+    // with 255-byte names. Retain both names without splitting UTF-8.
+    const BUDGET: usize = 230;
+    episode.truncate(episode.floor_char_boundary(BUDGET - title.len().min(BUDGET / 2)));
+    title.truncate(title.floor_char_boundary(BUDGET - episode.len()));
+    let draft_name = format!("{title}_{episode}");
+    fs::create_dir_all(parent_dir).map_err(|e| VediaError::io("创建草稿父目录", e))?;
+    // A previous draft may already contain manual edits from Jianying.
+    let mut suffix = 1;
+    loop {
+        let name = if suffix == 1 {
+            draft_name.clone()
+        } else {
+            format!("{draft_name}_{suffix}")
+        };
+        let dir = parent_dir.join(&name);
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok((name, dir)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => suffix += 1,
+            Err(e) => return Err(VediaError::io("创建剪映草稿目录", e)),
+        }
+    }
+}
+
+// Existing drafts are never opened for writing. Publish metadata last,
+// after the complete timeline has reached disk. Roll back only the files
+// this attempt actually created, never recurse into the user's directory.
+fn write_draft(dir: &Path, content: &Value, metadata: &Value) -> Result<(), VediaError> {
+    let mut created = Vec::new();
+    let result = (|| -> io::Result<()> {
+        for (name, document) in [
+            ("draft_content.json", content),
+            ("draft_meta_info.json", metadata),
+        ] {
+            let path = dir.join(name);
+            let file = fs::File::create_new(&path)?;
+            created.push(path);
+            let mut writer = BufWriter::new(file);
+            serde_json::to_writer_pretty(&mut writer, document)?;
+            writer.flush()?;
+            writer.get_ref().sync_all()?;
+        }
+        Ok(())
+    })();
+    result.map_err(|_| {
+        for path in created {
+            let _ = fs::remove_file(path);
+        }
+        let _ = fs::remove_dir(dir);
+        VediaError::new(
+            "io_error",
+            "未能保存完整的剪映草稿。请检查可用空间和文件夹权限，再试一次。",
+        )
+    })
+}
+
 fn sanitize_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => '_',
             _ => c,
         })
         .collect();
-    let trimmed = cleaned.trim();
+    let trimmed = cleaned.trim_matches(|c: char| c.is_whitespace() || c == '.');
     if trimmed.is_empty() {
         "VediaDraft".to_string()
     } else {
@@ -345,6 +378,19 @@ fn sanitize_name(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::model::{Asset, Take, TakeRating};
+
+    #[test]
+    fn failed_second_file_removes_only_our_own_incomplete_timeline() {
+        let root = std::env::temp_dir().join(new_id());
+        let (_, dir) = reserve_draft(&root, "剪辑", "同名").unwrap();
+        let occupied = dir.join("draft_meta_info.json");
+        fs::write(&occupied, b"another writer").unwrap();
+        let error = write_draft(&dir, &json!({"duration":1}), &json!({})).unwrap_err();
+        assert_eq!(error.code, "io_error");
+        assert_eq!(fs::read(occupied).unwrap(), b"another writer");
+        assert!(!dir.join("draft_content.json").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn generates_valid_jianying_draft_json() {
