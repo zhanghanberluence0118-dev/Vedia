@@ -5,7 +5,12 @@ import type { BrowserRenderRange } from "../src/lib/browserRender";
 import type { Asset, Project, Take } from "../src/types/vedia";
 
 type Renderer = typeof import("../src/lib/browserRender");
-type Host = Window & { renderer: Renderer; files: Map<string, Blob> };
+type Host = Window & {
+  renderer: Renderer;
+  files: Map<string, Blob>;
+  probeBrowserAsset: typeof import("../src/lib/browserMediaProbe").probeBrowserAsset;
+  localFilmstrip: typeof import("../src/components/localFilmstrip").localFilmstrip;
+};
 
 function example() {
   const project = blankProject();
@@ -125,8 +130,10 @@ async function offline(page: Page, paths: string[] = []) {
   if (paths.length) await page.locator("input").setInputFiles(paths);
   await page.evaluate(async () => {
     const renderer = await import("/src/lib/browserRender.ts");
+    const { probeBrowserAsset } = await import("/src/lib/browserMediaProbe.ts");
+    const { localFilmstrip } = await import("/src/components/localFilmstrip.ts");
     const files = new Map([...document.querySelector("input")!.files!].map((f) => [f.name, f]));
-    Object.assign(window, { renderer, files });
+    Object.assign(window, { renderer, files, probeBrowserAsset, localFilmstrip });
   });
   const requests: string[] = [];
   page.on("request", (request) => {
@@ -730,5 +737,122 @@ test("本机 AAC 可用时，H.264 选段保留分数帧率与声画同步，不
   expect(sound.amplitude(0.25, 1500)).toBeCloseTo(0.022, 2);
   expect(sound.amplitude(0.05, 700)).toBeCloseTo(0.022, 2);
   expect(sound.amplitude(1.45, 700)).toBeCloseTo(0.031, 2);
+  expect(requests).toEqual([]);
+});
+
+// Exercise the same File -> URL -> probe -> filmstrip route for the original
+// and the downloaded review copy. No source path is ever used as a network URL.
+async function importReview(page: Page, path: string, duration: number) {
+  await page.locator("input").setInputFiles(path);
+  const result = await page.evaluate(async () => {
+    const { files, probeBrowserAsset, localFilmstrip } = window as unknown as Host;
+    const file = document.querySelector("input")!.files![0];
+    const register = (blob: Blob) => {
+      const url = URL.createObjectURL(blob);
+      files.set(url, blob);
+      return url;
+    };
+    const signal = new AbortController().signal;
+    const asset = await probeBrowserAsset(file, "video", register, signal);
+    const sheet = await localFilmstrip(asset.source_path, 0, asset.duration_us, signal);
+    if (!sheet) throw new Error("未能读取胶片");
+    const image = new Image();
+    image.src = register(sheet);
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = 1024;
+    canvas.height = 72;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(image, 0, 0);
+    const cells = Array.from({ length: 8 }, (_, i) => {
+      const [r, g, b] = ctx.getImageData(i * 128 + 64, 36, 1, 1).data;
+      return (r > 125 ? 4 : 0) + (g > 125 ? 2 : 0) + (b > 125 ? 1 : 0);
+    });
+    return { asset, cells, size: file.size, poster: files.get(asset.thumbnail_path!)?.size };
+  });
+  const { asset } = result;
+  expect(asset).toMatchObject({ duration_us: duration, has_audio: true, width: 320, height: 180 });
+  expect(result.poster).toBeGreaterThan(0);
+  expect(result.cells).toEqual([4, 4, 2, 2, 1, 1, 3, 3]); // red, green, blue, cyan
+  await expect(page.locator("[data-frame-decoder]")).toHaveCount(0);
+  const project = blankProject();
+  Object.assign(project.settings, { width: 320, height: 180, fps: "25/1", aspect: "16:9" });
+  project.assets = [asset];
+  const shot = project.episodes[0].scenes[0].shots[0];
+  const take = example().episodes[0].scenes[0].shots[0].picture_takes[0];
+  shot.picture_takes = [{ ...take, asset_id: asset.id, trim_in_us: 0, trim_out_us: duration }];
+  shot.active_picture_id = take.id;
+  return { project, size: result.size };
+}
+
+test("大文件导入、胶片、带声下载、重新导入与尾段再导出全程离线", async ({ page }, info) => {
+  const source = info.outputPath("四秒.mp4");
+  // CBR filler makes an actual 7.5 MiB file without a large pixel buffer.
+  // The first seek into a fully preloaded blob can fail in WebKit/GStreamer.
+  const filters = ["color=red:s=320x180:r=25:d=4"];
+  for (const [i, color] of ["lime", "blue", "cyan"].entries())
+    filters.push("drawbox=w=iw:h=ih:t=fill:color=" + color + ":enable='gte(t," + (i + 1) + ")'");
+  execFileSync("ffmpeg", [
+    "-v",
+    "error",
+    "-y",
+    "-f",
+    "lavfi",
+    "-i",
+    filters.join(","),
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=f=500:r=48000:d=4",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "ultrafast",
+    "-g",
+    "25",
+    "-pix_fmt",
+    "yuv420p",
+    "-c:a",
+    "aac",
+    "-b:v",
+    "16M",
+    "-minrate",
+    "16M",
+    "-maxrate",
+    "16M",
+    "-bufsize",
+    "16M",
+    "-x264-params",
+    "nal-hrd=cbr",
+    "-movflags",
+    "+faststart",
+    "-threads",
+    "1",
+    source,
+  ]);
+  const requests = await offline(page);
+  const { project, size } = await importReview(page, source, 4_000_000);
+  expect(size).toBeGreaterThan(7 * 1024 * 1024);
+  const format = await page.evaluate(async (project) => {
+    const { renderer } = window as unknown as Host;
+    const support = await renderer.checkBrowserMp4(renderer.planBrowserRender(project));
+    return support.supported ? "mp4" : "webm";
+  }, project);
+  const copy = info.outputPath("审片." + format);
+  await save(page, project, copy, { startUs: 200_000, endUs: 3_800_000 }, format);
+  expect(frames(copy).colors).toBe("R".repeat(20) + "G".repeat(25) + "B".repeat(25) + "C".repeat(20));
+  expect(audio(copy).samples).toBe(172_800);
+  const again = await importReview(page, copy, 3_600_000);
+  const excerpt = info.outputPath("尾段.webm");
+  await save(page, again.project, excerpt, { startUs: 2_600_000, endUs: 3_000_000 });
+  expect(frames(excerpt).colors).toBe("BBBBBCCCCC");
+  const sound = audio(excerpt);
+  expect(sound.samples).toBe(19_200);
+  expect(sound.amplitude(0.2, 500)).toBeCloseTo(0.088, 2);
+  await page.evaluate(() => {
+    const { files } = window as unknown as Host;
+    for (const url of files.keys()) URL.revokeObjectURL(url);
+    files.clear();
+  });
   expect(requests).toEqual([]);
 });
