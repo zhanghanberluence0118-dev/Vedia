@@ -1,7 +1,7 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { blankProject } from "../src/store/useWorkbenchStore";
-import type { BrowserRenderRange } from "../src/lib/browserRender";
+import type { BrowserRenderMaxEdge, BrowserRenderRange } from "../src/lib/browserRender";
 import type { Asset, Project, Take } from "../src/types/vedia";
 
 type Renderer = typeof import("../src/lib/browserRender");
@@ -149,9 +149,10 @@ async function save(
   path: string,
   range?: BrowserRenderRange,
   format?: "webm" | "mp4",
+  maxEdge?: BrowserRenderMaxEdge,
 ) {
   const result = await page.evaluate(
-    async ({ project, range, format }) => {
+    async ({ project, range, format, maxEdge }) => {
       const { renderer, files } = window as unknown as Host;
       const progress: number[] = [],
         paths: string[] = [];
@@ -161,7 +162,7 @@ async function save(
           paths.push(path);
           return files.get(path);
         },
-        { range, format, onProgress: (p) => progress.push(p) },
+        { range, format, maxEdge, onProgress: (p) => progress.push(p) },
       );
       const a = document.querySelector("a")!;
       if (a.href) URL.revokeObjectURL(a.href);
@@ -174,7 +175,7 @@ async function save(
         remaining: document.querySelectorAll("[data-frame-decoder]").length,
       };
     },
-    { project, range, format },
+    { project, range, format, maxEdge },
   );
   expect(result.type).toBe("video/" + (format ?? "webm"));
   expect(result.progress[0]).toBe(0);
@@ -854,5 +855,47 @@ test("大文件导入、胶片、带声下载、重新导入与尾段再导出�
     for (const url of files.keys()) URL.revokeObjectURL(url);
     files.clear();
   });
+  expect(requests).toEqual([]);
+});
+
+test("明确选择高清后按实际横竖尺寸下载，59.94 的每一帧都按分数时钟定位", async ({ page }, info) => {
+  const requests = await offline(page, sources(info));
+  const p = example();
+  Object.assign(p.settings, { width: 3840, height: 2160, fps: "59.94" });
+  const movie = info.outputPath("横屏.webm");
+  await save(page, p, movie, { startUs: 0, endUs: 500_500 }, "webm", 1920);
+  const video = probe(movie).streams[0];
+  expect(video).toMatchObject({ width: 1920, height: 1080, codec_name: "vp8" });
+  expect(frames(movie).colors).toBe("R".repeat(12) + "G".repeat(18));
+  expect(audio(movie).samples).toBe(24_024);
+  // Matroska DefaultDuration is an integer number of nanoseconds. Some
+  // ffprobe versions describe 60000/1001 as 19001/317. Check actual timestamps.
+  const packets = JSON.parse(
+    execFileSync(
+      "ffprobe",
+      ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts", "-of", "json", movie],
+      { encoding: "utf8" },
+    ),
+  ).packets as { pts: number }[];
+  const [n, d] = video.time_base.split("/").map(Number);
+  expect(packets).toHaveLength(30);
+  for (const [i, packet] of packets.entries())
+    expect(Math.abs((packet.pts * n) / d - (i * 1001) / 60000)).toBeLessThan(0.0000501);
+
+  Object.assign(p.settings, { width: 2160, height: 3840, aspect: "9:16", fps: "29.97" });
+  p.episodes[0].bgm_clips[0].muted = true;
+  const range = { startUs: 800_000, endUs: 1_200_400 };
+  const portrait = info.outputPath("竖屏.mp4");
+  expect(await save(page, p, portrait, range, "mp4", 1920)).toEqual([]);
+  const { streams } = probe(portrait);
+  expect(streams).toHaveLength(1);
+  expect(streams[0]).toMatchObject({
+    codec_name: "h264",
+    width: 1080,
+    height: 1920,
+    avg_frame_rate: "30000/1001",
+    time_base: "1/30000",
+  });
+  expect(frames(portrait).colors).toBe("K".repeat(12));
   expect(requests).toEqual([]);
 });
