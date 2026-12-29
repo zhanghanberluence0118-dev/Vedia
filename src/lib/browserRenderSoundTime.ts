@@ -1,6 +1,6 @@
 import { ebml } from "./browserMediaWebm";
 import { sampleRate } from "./browserRenderPlan";
-import { box, children } from "./browserRenderTiming";
+import { box, children, duration, trackSpan } from "./browserRenderTiming";
 
 // decodeAudioData decodes a track in isolation. A delayed in-camera track
 // needs to be placed back on the picture's clock before applying a trim.
@@ -12,14 +12,6 @@ export interface SoundTime {
   priming?: number;
 }
 type View = DataView<ArrayBuffer>;
-
-function duration(header: View) {
-  const long = header.getUint8(0) === 1;
-  const rate = header.getUint32(long ? 20 : 12);
-  const units = long ? Number(header.getBigUint64(24)) : header.getUint32(16);
-  if (!rate || !units || !Number.isSafeInteger(units) || (!long && units === 0xffffffff)) return;
-  return { rate, seconds: units / rate };
-}
 
 function isoTime(data: View): SoundTime | undefined {
   let movie: View | undefined,
@@ -44,38 +36,12 @@ function isoTime(data: View): SoundTime | undefined {
     if (kind === 0x76696465) pictures++; // vide
     if (kind !== 0x736f756e) continue; // soun
     if (sound) return;
-    const header = duration(children(media, "mdhd")[0]);
-    if (!header) return;
-    const edit = children(children(track, "edts")[0], "elst")[0];
-    let start = 0,
-      seconds = header.seconds;
-    if (edit) {
-      const version = edit.getUint8(0),
-        count = edit.getUint32(4);
-      const stride = version === 1 ? 20 : 12;
-      // Standard edit lists contain one media edit and, optionally, a
-      // leading empty edit. Leave fragmented and compound edits alone.
-      if (version > 1 || count < 1 || count > 2 || edit.byteLength !== 8 + count * stride) return;
-      for (let i = 0; i < count; i++) {
-        const at = 8 + i * stride;
-        const length = version ? Number(edit.getBigUint64(at)) : edit.getUint32(at);
-        const from = version ? Number(edit.getBigInt64(at + 8)) : edit.getInt32(at + 4);
-        if (
-          !Number.isSafeInteger(length) ||
-          !Number.isSafeInteger(from) ||
-          edit.getUint32(at + stride - 4) !== 65536
-        )
-          return;
-        if (i < count - 1) {
-          if (from !== -1) return;
-          start = length / clock.rate;
-        } else {
-          if (from < 0 || !length) return;
-          // The movie timebase may round the last partial packet up.
-          seconds = Math.min(length / clock.rate, header.seconds - from / header.rate);
-        }
-      }
-    }
+    const span = trackSpan(track, clock);
+    if (!span) return;
+    const { start } = span;
+    // An audio edit can begin after codec priming. Keep the real samples
+    // if the coarser movie timebase rounds a partial packet up.
+    const seconds = Math.min(span.seconds, span.mediaSeconds - span.from / span.rate);
     if (!(seconds > 0) || start + seconds > clock.seconds + 1 / clock.rate + 0.001) return;
     sound = {
       start: Math.round(start * sampleRate),
