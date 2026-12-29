@@ -1,6 +1,6 @@
 //! Build every render from the same absolute cut and sample clocks. Batches
 //! only change the origin of a local delay, never which frames get selected.
-use super::{sources::Sources, RenderRange};
+use super::{details::CameraAudio, sources::Sources, RenderRange};
 use crate::{
     error::VediaError,
     model::{AssembledShot, Asset, AssetKind, BgmClip, Project, ProjectSettings, Take},
@@ -344,14 +344,19 @@ impl<'a> Plan<'a> {
             let start = self.sample_at(shot.timeline_start_us);
             let samples = self.sample_at(shot.timeline_start_us + shot.duration_us) - start;
             let delay = start - first_sample;
-            let take_audio = |input: usize, take: &Take| {
+            let take_audio = |input: usize, take: &Take, camera: Option<CameraAudio>| {
                 // Resample from the same original trim as the full edit.
                 // Starting a fresh resampler at the mark changes its phase.
                 let from = start - self.sample_at(shot.timeline_start_us - clip.offset);
                 let to = from + samples;
+                let end = camera.map_or(take.trim_out_us, |clock| clock.end(take.trim_out_us));
+                let timing = camera.map_or_else(
+                    || format!("asetpts=PTS-STARTPTS,aresample={audio_sample_rate}"),
+                    |clock| clock.filters(take.trim_in_us, *audio_sample_rate),
+                );
                 format!(
-                    "[{input}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.6},aresample={audio_sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample={from}:end_sample={to},asetpts=PTS-STARTPTS,adelay={delay}S:all=1",
-                    us_to_ffmpeg(take.trim_in_us), us_to_ffmpeg(take.trim_out_us), take.volume
+                    "[{input}:a:0]atrim=start={}:end={},volume={:.6},{timing},aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample={from}:end_sample={to},asetpts=PTS-STARTPTS,adelay={delay}S:all=1",
+                    us_to_ffmpeg(take.trim_in_us), us_to_ffmpeg(end), take.volume
                 )
             };
             let video = format!("[v{i}]");
@@ -381,7 +386,11 @@ impl<'a> Plan<'a> {
                             .push(format!("[{input}:V:0]{timing},{scale}{video}"));
                     }
                     if clip.original_audio {
-                        graph.audio(take_audio(input, take));
+                        let camera = self
+                            .sources
+                            .details(asset)
+                            .and_then(|info| info.camera_audio);
+                        graph.audio(take_audio(input, take, camera));
                     }
                 }
             } else if frames > 0 {
@@ -395,7 +404,7 @@ impl<'a> Plan<'a> {
             if clip.voice_audio {
                 if let (Some(take), Some(asset)) = (&shot.voice_take, &shot.voice_asset) {
                     let input = graph.file(&asset.source_path);
-                    graph.audio(take_audio(input, take));
+                    graph.audio(take_audio(input, take, None));
                 }
             }
         }

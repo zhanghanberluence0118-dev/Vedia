@@ -5,6 +5,7 @@ use crate::error::VediaError;
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
+    io::Read,
     path::Path,
     process::{Command, Stdio},
     sync::{
@@ -20,8 +21,59 @@ pub(super) struct Details {
     // Import's first-track clock can be shorter than the container. Keep
     // it separate from the span used to validate older projects on export.
     pub first_audio_us: Option<i64>,
+    pub camera_audio: Option<CameraAudio>,
     pub color_options: Vec<String>,
     pub scale_options: String,
+}
+
+/// Timing of the first camera mic on the container clock. A MOV may also
+/// have an earlier second track, and a Matroska start time can be negative.
+#[derive(Clone, Copy)]
+pub(super) struct CameraAudio {
+    start_us: i64,
+    end_us: Option<i64>,
+}
+
+impl CameraAudio {
+    fn from_probe(value: &Value) -> Option<Self> {
+        super::geometry::video_stream(value)?;
+        let audio = value["streams"]
+            .as_array()?
+            .iter()
+            .find(|s| s["codec_type"] == "audio")?;
+        let start = |stream: &Value| {
+            let seconds = stream["start_time"].as_str()?.parse::<f64>().ok()?;
+            seconds
+                .is_finite()
+                .then(|| (seconds * 1_000_000.).round() as i64)
+        };
+        let start_us = start(audio)?.saturating_sub(start(&value["format"])?);
+        // AAC decoding may produce an entire last coded packet even where
+        // the MOV edit list ends partway through it.
+        let end_us = duration_us(audio)
+            .and_then(|d| d.checked_add(start_us))
+            .filter(|&d| d > 0);
+        Some(Self { start_us, end_us })
+    }
+
+    pub(super) fn end(self, trim_out: i64) -> i64 {
+        self.end_us.map_or(trim_out, |time| time.min(trim_out))
+    }
+
+    pub(super) fn filters(self, trim_in: i64, rate: u32) -> String {
+        // Resampling relative to the requested trim (rather than the first
+        // packet) preserves sub-frame delays, decoder priming and preroll.
+        // swresample buffers a leading gap. Move whole seconds to an equal
+        // delay on all channels, which FFmpeg streams as silence instead.
+        let seconds = self.start_us.saturating_sub(trim_in).max(0) / 1_000_000;
+        let origin = crate::timeutil::us_to_ffmpeg(trim_in.saturating_add(seconds * 1_000_000));
+        let mut filter = format!("asetpts=PTS-round({origin}/TB),aresample={rate}:first_pts=0");
+        if seconds > 0 {
+            let samples = i128::from(seconds) * i128::from(rate);
+            filter.push_str(&format!(",adelay={samples}S:all=1"));
+        }
+        filter
+    }
 }
 
 // Even when the same take appears on many tracks or is imported repeatedly,
@@ -131,6 +183,7 @@ pub(super) fn remember(stamp: Option<u64>, value: &Value) -> Option<Details> {
     let details = Details {
         duration_us,
         first_audio_us: None,
+        camera_audio: CameraAudio::from_probe(value),
         color_options,
         scale_options,
     };
@@ -140,60 +193,69 @@ pub(super) fn remember(stamp: Option<u64>, value: &Value) -> Option<Details> {
     Some(details)
 }
 
+fn inspect(
+    ffprobe: &Path,
+    source: &Path,
+    stamp: u64,
+    cancel: &AtomicBool,
+    preview: bool,
+) -> Result<Details, VediaError> {
+    // Keep stream order and dispositions for V:0 / a:0, without arbitrary
+    // tags or frames. Drain the pipe while checking timeout and cancellation.
+    let mut command = Command::new(ffprobe);
+    command.args([
+        "-v",
+        "error",
+        "-threads",
+        "1",
+        "-protocol_whitelist",
+        "file",
+    ]);
+    if preview {
+        command.args(["-format_whitelist", "mov,matroska,webm,avi"]);
+    }
+    command
+        .args([
+            "-show_entries",
+            concat!(
+                "stream=codec_type,start_time,duration,color_range,color_space,color_transfer,color_primaries:",
+                "stream_disposition=attached_pic,timed_thumbnails,still_image:format=start_time,duration"
+            ),
+            "-of", "json", "-i",
+        ])
+        .arg(source)
+        .stdin(Stdio::null());
+    let value = super::capture::read(command, cancel, Duration::from_secs(30), |pipe| {
+        serde_json::from_reader(pipe.take(1024 * 1024)).ok()
+    });
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled());
+    }
+    remember(Some(stamp), &value.ok_or_else(incomplete_video)?).ok_or_else(incomplete_video)
+}
+
 pub(super) fn read(
     ffprobe: &Path,
     source: &Path,
     stamp: u64,
     cancel: &AtomicBool,
 ) -> Result<Details, VediaError> {
-    // Select only bounded scalar fields from one stream. No tags or frame
-    // dump can fill the pipe while the cancellation loop waits.
-    let mut child = Command::new(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-threads",
-            "1",
-            "-protocol_whitelist",
-            "file",
-            "-select_streams",
-            "V:0",
-            "-show_entries",
-            "stream=codec_type,color_range,color_space,color_transfer,color_primaries:format=duration",
-            "-of",
-            "json",
-            "-i",
-        ])
-        .arg(source)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| VediaError::io("检查原片", error))?;
-    loop {
-        if cancel.load(Ordering::Acquire) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(cancelled());
-        }
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(VediaError::io("检查原片", error));
-            }
-        }
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| VediaError::io("检查原片", error))?;
-    if !output.status.success() {
-        return Err(incomplete_video());
-    }
-    let json: Value = serde_json::from_slice(&output.stdout).map_err(|_| incomplete_video())?;
-    remember(Some(stamp), &json).ok_or_else(incomplete_video)
+    inspect(ffprobe, source, stamp, cancel, false)
+}
+
+pub(crate) fn proxy_audio_filter(
+    ffprobe: &Path,
+    source: &Path,
+    cancel: &AtomicBool,
+) -> Option<String> {
+    let stamp = super::sources::read_stamp(source)?;
+    let info = cached(stamp).or_else(|| inspect(ffprobe, source, stamp, cancel, true).ok())?;
+    let clock = info.camera_audio?;
+    let timing = clock.filters(0, 48_000);
+    Some(match clock.end_us {
+        Some(us) => format!("atrim=end={},{timing}", crate::timeutil::us_to_ffmpeg(us)),
+        None => timing,
+    })
 }
 
 #[cfg(test)]
@@ -204,6 +266,7 @@ mod tests {
         Details {
             duration_us: 1_234_567,
             first_audio_us: Some(999_000),
+            camera_audio: None,
             color_options: vec!["-color_range".into(), "tv".into()],
             scale_options: "x".repeat(size),
         }

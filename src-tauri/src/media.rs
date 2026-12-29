@@ -13,6 +13,7 @@ pub(crate) mod thumbnail;
 mod waveform;
 
 pub(crate) use delivery::publish_new;
+pub(crate) use details::proxy_audio_filter;
 pub(crate) use encoder::{with_encoder, H264Encoder};
 pub use mix::{analyze_mix, MixAnalysis};
 pub(crate) use sources::source_stamp;
@@ -238,7 +239,7 @@ fn probe(source_path: &Path, thumb_cache_dir: Option<&Path>) -> Result<Asset, Ve
         let stamp = sources::read_stamp(source_path);
         let mut probe = Command::new(&ffprobe);
         let mut fields = concat!(
-            "format=duration:stream=codec_type,duration,width,height,sample_aspect_ratio,",
+            "format=start_time,duration:stream=codec_type,start_time,duration,width,height,sample_aspect_ratio,",
             "color_range,color_space,color_transfer,color_primaries:",
             "stream_disposition=attached_pic,timed_thumbnails,still_image:stream_side_data=rotation"
         )

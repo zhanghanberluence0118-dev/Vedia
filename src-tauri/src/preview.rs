@@ -3,8 +3,8 @@
 use crate::{
     error::VediaError,
     media::{
-        geometry, infer_kind, inspect_mp4, resolve_binary, run_encoder, source_stamp, with_encoder,
-        H264Encoder,
+        geometry, infer_kind, inspect_mp4, proxy_audio_filter, resolve_binary, run_encoder,
+        source_stamp, with_encoder, H264Encoder,
     },
     model::AssetKind,
     relink::{is_media, link},
@@ -81,9 +81,9 @@ fn source_key(path: &Path) -> Result<u64, VediaError> {
     if !meta.is_file() || meta.len() == 0 {
         return Err(failed());
     }
-    // Include the square-pixel profile revision. Older files stay eligible
+    // Include the pixel and audio timing profile revision. Older files stay eligible
     // for normal eviction but cannot be returned for a new request.
-    const PROFILE: u64 = u64::from_be_bytes(*b"square01");
+    const PROFILE: u64 = u64::from_be_bytes(*b"square02");
     source_stamp(path, &meta)
         .map(|stamp| stamp ^ PROFILE)
         .map_err(|_| missing())
@@ -197,12 +197,17 @@ impl Drop for Staged {
     }
 }
 
-fn encode(source: &Path, stage: &Path, cancel: &AtomicBool) -> Result<(), VediaError> {
+fn encode(
+    source: &Path,
+    stage: &Path,
+    audio: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<(), VediaError> {
     let ffmpeg = resolve_binary("ffmpeg")
         .ok_or_else(|| VediaError::new("ffmpeg_missing", "找不到预览工具，请检查桌面版安装。"))?;
     with_encoder(&ffmpeg, stage, |encoder| {
         check_cancel(cancel)?;
-        encode_once(&ffmpeg, encoder, source, stage, cancel)
+        encode_once(&ffmpeg, encoder, source, stage, audio, cancel)
     })
     .map(|_| ())
     .map_err(|error| {
@@ -219,6 +224,7 @@ fn encode_once(
     encoder: H264Encoder,
     source: &Path,
     stage: &Path,
+    audio: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<(), VediaError> {
     let scale = format!("{},format=yuv420p", geometry::preview(LONG_EDGE));
@@ -267,6 +273,9 @@ fn encode_once(
     } else {
         args.extend(["-threads:v", "2", "-preset", "veryfast", "-crf", "24"]);
     }
+    if let Some(filter) = audio {
+        args.extend(["-af", filter]);
+    }
     args.extend([
         "-c:a",
         "aac",
@@ -276,6 +285,9 @@ fn encode_once(
         "48000",
         "-b:a",
         "128k",
+        // Preserve sub-millisecond edit-list offsets on the sample clock.
+        "-movie_timescale",
+        "48000",
         "-movflags",
         "+faststart",
         "-abort_on",
@@ -457,12 +469,9 @@ impl PreviewTask {
                 ));
             }
         }
-        if resolve_binary("ffprobe").is_none() {
-            return Err(VediaError::new(
-                "ffprobe_missing",
-                "找不到预览检查工具，请检查桌面版安装。",
-            ));
-        }
+        let ffprobe = resolve_binary("ffprobe").ok_or_else(|| {
+            VediaError::new("ffprobe_missing", "找不到预览检查工具，请检查桌面版安装。")
+        })?;
         if !refresh {
             if let Some(hit) = files.into_iter().find(|file| {
                 file.key == key
@@ -483,7 +492,8 @@ impl PreviewTask {
         fs::create_dir_all(dir).map_err(|_| cache_error())?;
         let id = new_id();
         let stage = Staged(dir.join(format!(".vedia-building-{id}.mp4")));
-        encode(source, &stage.0, &self.cancel)?;
+        let audio = proxy_audio_filter(&ffprobe, source, &self.cancel);
+        encode(source, &stage.0, audio.as_deref(), &self.cancel)?;
         check_cancel(&self.cancel)?;
         if !valid_proxy(&stage.0) {
             return Err(failed());

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use vedia_lib::{
-    media::{export_mp4, probe_asset, render_mp4_range, resolve_binary, RenderRange},
+    media::{analyze_mix, export_mp4, probe_asset, render_mp4_range, resolve_binary, RenderRange},
     model::{Project, Shot, Take, TakeRating},
     preview::{cache_status, PreviewJobs},
     timeutil::new_id,
@@ -39,7 +39,7 @@ fn probe(path: &Path) -> serde_json::Value {
     let result = Command::new(resolve_binary("ffprobe").unwrap())
         .args([
             "-v", "error", "-show_entries",
-            "stream=codec_name,pix_fmt,width,height,sample_aspect_ratio,has_b_frames,channels,color_space,color_range,color_transfer,color_primaries:frame=media_type,best_effort_timestamp_time",
+            "stream=codec_name,duration,pix_fmt,width,height,sample_aspect_ratio,has_b_frames,channels,color_space,color_range,color_transfer,color_primaries:frame=media_type,best_effort_timestamp_time",
             "-of", "json",
         ])
         .arg(path)
@@ -257,6 +257,99 @@ fn a_late_picture_preserves_the_camera_clock_in_full_and_marked_renders() {
         assert_eq!(short.len(), 3);
         assert!(short.iter().all(|&y| y.abs_diff(all[0]) <= 3));
     }
+}
+
+#[test]
+fn first_camera_mic_stays_in_sync_in_proxies_renders_and_meter_readings() {
+    let temp = Temp::new();
+    let cancel = AtomicBool::new(false);
+    let jobs = PreviewJobs::default();
+    // A sub-frame delay, two late tracks, a negative container start and a
+    // gap long enough to exercise the streaming whole-second silence path.
+    for (name, video, audio, lead, trim) in [
+        ("短延迟.mov", "0", "0.012", 12_000, 0),
+        ("同期.mov", "0.320", "0.125", 125_000, 45_000),
+        ("负时钟.mkv", "-0.120", "0.200", 320_000, 125_333),
+        ("长延迟.mov", "0", "2.125", 2_125_000, 75_000),
+    ] {
+        let mut project = offset_camera(&temp.0, name, video, audio);
+        let mic = lead - trim;
+        let take = &mut project.episodes[0].scenes[0].shots[0].picture_takes[0];
+        take.trim_in_us = trim;
+        take.trim_out_us = lead + 240_000;
+        if name.ends_with(".mkv") {
+            // Simulate reopening on another machine without an import cache.
+            let renamed = temp.0.join("异机.mkv");
+            let path = &mut project.assets[0].source_path;
+            fs::rename(&*path, &renamed).unwrap();
+            *path = renamed.to_str().unwrap().to_owned();
+        }
+        let onset = |path: &Path, expected: i64| {
+            let pcm = samples(path);
+            let index = pcm
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .position(|s| s[0].abs() > 0.02)
+                .unwrap();
+            let actual = index as i64 * 1_000_000 / 48_000;
+            assert!(
+                actual.abs_diff(expected) < 1_000,
+                "{path:?} {actual} vs {expected}"
+            );
+        };
+        let range = |start_us, end_us| Some(RenderRange { start_us, end_us });
+        let lead_in = analyze_mix(&project, range(0, mic), &cancel).unwrap();
+        assert_eq!((lead_in.left, lead_in.right), (0.0, 0.0));
+        let middle = mic / 2 + 37;
+        let window = range(middle, mic + 160_000);
+        let sound = analyze_mix(&project, window, &cancel).unwrap();
+        assert!(sound.left > 0.05 && sound.right > 0.05 && sound.peak_us >= mic);
+        let full = temp.0.join(format!("{name} 整集.mp4"));
+        export_mp4(&project, &full).unwrap();
+        onset(&full, mic);
+        let mark = temp.0.join(format!("{name} 选段.mp4"));
+        render_mp4_range(&project, &mark, window, &cancel, |_| {}).unwrap();
+        onset(&mark, mic - middle);
+        let source = Path::new(&project.assets[0].source_path);
+        let proxy = jobs
+            .begin(new_id())
+            .unwrap()
+            .prepare(source, &temp.0.join("代理"), false)
+            .unwrap();
+        onset(&proxy.preview_path, lead);
+    }
+}
+
+#[test]
+fn a_partial_last_aac_packet_does_not_lengthen_the_proxy_track() {
+    let temp = Temp::new();
+    let path = temp.0.join("短声道.mp4");
+    let status = ffmpeg()
+        .args(["-f", "lavfi", "-i", "color=c=black:s=128x48:r=25:d=0.6"])
+        .args(["-f", "lavfi", "-i", "sine=f=440:r=48000:d=0.2"])
+        .args(["-c:v", "mpeg4", "-threads:v", "1", "-c:a", "aac"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    // Generate from a cold path. 9,600 samples end inside a 1,024-sample
+    // coded packet, which would otherwise push the track to 213 ms.
+    let proxy = PreviewJobs::default()
+        .begin(new_id())
+        .unwrap()
+        .prepare(&path, &temp.0.join("代理"), false)
+        .unwrap();
+    let duration = |file: &Path| {
+        probe(file)["streams"][1]["duration"]
+            .as_str()
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+    let original = duration(&path);
+    assert!((original - 0.2).abs() < 0.001);
+    assert!((duration(&proxy.preview_path) - original).abs() < 0.001);
 }
 
 #[test]
