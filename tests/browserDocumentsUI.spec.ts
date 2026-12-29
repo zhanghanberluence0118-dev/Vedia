@@ -2,7 +2,11 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 
 async function openScript(page: Page) {
-  await page.getByText("批量导分镜", { exact: true }).first().click();
+  await page.getByRole("button", { name: "工程管理", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "工程管理" })
+    .getByRole("button", { name: "批量导分镜" })
+    .click();
   const dialog = page.getByRole("dialog", { name: "批量导分镜" });
   await expect(dialog.getByLabel("分镜内容")).toBeFocused();
   return dialog;

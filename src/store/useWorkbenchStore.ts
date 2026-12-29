@@ -178,6 +178,8 @@ export interface BusyAction {
 
 interface WorkbenchState extends ShotSelection {
   project: Project;
+  /** Local session only. Reopening a copy can preserve every project and episode ID. */
+  documentSerial: number;
   projectPath: string | null;
   // Publish the save point in the same revision as the opened document.
   // Undo/redo compares identity against this snapshot, not the file name.
@@ -438,6 +440,7 @@ function editShots(state: WorkbenchState, ids: string[], op: ShotOperation, foll
 
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   project: initialProject,
+  documentSerial: 0,
   editGroup: null,
   finishEditing: () => set((s) => (s.editGroup ? { editGroup: null } : s)),
   projectPath: null,
@@ -579,6 +582,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   loadProject: (project, path, restored = false) => {
     set({
       ...restoreSelection(freeze(project, true), null),
+      documentSerial: get().documentSerial + 1,
       projectPath: path,
       savedProject: restored ? null : project,
       toast: null,

@@ -1,7 +1,7 @@
 import { assembleEpisode } from "../store/useWorkbenchStore";
 import type { AssembledShot, Project, Scene } from "../types/vedia";
 import { locateMark } from "./director";
-import { uid } from "./time";
+import { addStoryboardRow } from "./storyboardRow";
 
 // Match Rust str::trim, including U+0085 and excluding U+FEFF. A BOM is
 // consumed at the start of the script and by the CSV reader.
@@ -90,25 +90,7 @@ export function parseBrowserStoryboard(input: string): Scene[] {
       description = row[2];
       dialogue = trim(row.slice(3).join(","));
     }
-    let scene = scenes[scenes.length - 1];
-    if (scene?.title !== current) {
-      scene = { id: uid(), number: scenes.length + 1, title: current, shots: [] };
-      scenes.push(scene);
-    }
-    const number = scene.shots.length + 1;
-    scene.shots.push({
-      id: uid(),
-      number,
-      title: title || "镜头 " + number,
-      picture_description: description,
-      dialogue_text: dialogue,
-      subtitle_enabled: !!dialogue,
-      fallback_duration_us: 3_000_000,
-      picture_takes: [],
-      active_picture_id: null,
-      voice_takes: [],
-      active_voice_id: null,
-    });
+    addStoryboardRow(scenes, current, title, description, dialogue);
   }
   return scenes;
 }
