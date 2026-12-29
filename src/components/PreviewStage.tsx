@@ -229,6 +229,7 @@ export function PreviewStage({
         shot={shot}
         preview={preview}
         reserveVideo={playing && hasVideo}
+        next={shots[index + 1]}
         gain={channel("picture")}
         scale={scale}
         grid={grid}

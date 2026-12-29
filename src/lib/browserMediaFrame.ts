@@ -22,12 +22,14 @@ export function mountFrameDecoder(video: HTMLVideoElement): () => void {
 export const frameRetryMs = [4, 12, 32, 64] as const;
 
 // A seeked event may precede the new picture. Check and paint a single
-// immutable snapshot, then release it before the next seek or retry.
+// immutable snapshot, then release it before the next seek or retry. Poster
+// and strip callers can eventually accept a held frame. A monitor preload
+// must be verifiable, or the actual player should handle the cut instead.
 export function drawDecodedFrame(
   video: HTMLVideoElement,
   context: CanvasRenderingContext2D,
   targetUs: number,
-  attempt: number,
+  attempt: number | { requireFresh: true; initialTimestamp?: number },
   rect = { x: 0, y: 0, width: context.canvas.width, height: context.canvas.height },
 ) {
   if (video.readyState < 2 || video.seeking) return false;
@@ -44,9 +46,25 @@ export function drawDecodedFrame(
     let frame: VideoFrame | undefined;
     try {
       frame = new VideoFrame(video);
-      if (frame.duration && frame.timestamp + frame.duration < targetUs - 200) return false;
-      // WebKit may omit duration. Allow genuinely held frames to settle.
-      if (!frame.duration && frame.timestamp + 50_000 < targetUs && attempt < 3) return false;
+      if (typeof attempt === "number") {
+        if (frame.duration && frame.timestamp + frame.duration < targetUs - 200) return false;
+        // WebKit may omit duration. Allow genuinely held frames to settle.
+        if (!frame.duration && frame.timestamp + 50_000 < targetUs && attempt < 3) return false;
+      } else {
+        if (frame.duration) {
+          if (frame.timestamp + frame.duration <= targetUs || frame.timestamp > targetUs + 200)
+            return false;
+        } else if (targetUs > 0) {
+          // In WebKit frame 0 of a reordered H.264 stream may have PTS
+          // 80 ms, exactly matching a two-frame in point before seeking.
+          // Without the source origin, wait for the real player instead.
+          if (attempt.initialTimestamp == null || frame.timestamp === attempt.initialTimestamp)
+            return false;
+          const relative = frame.timestamp - attempt.initialTimestamp;
+          // No duration means a nearby frame is not proof of coverage.
+          if (Math.abs(relative - targetUs) > 200) return false;
+        }
+      }
       return paint(frame);
     } catch (error) {
       if (error instanceof DOMException && error.name === "InvalidStateError") return false;
@@ -60,5 +78,5 @@ export function drawDecodedFrame(
       frame?.close();
     }
   }
-  return attempt >= 2 && paint(video);
+  return typeof attempt === "number" && attempt >= 2 && paint(video);
 }

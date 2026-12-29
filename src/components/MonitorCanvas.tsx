@@ -28,6 +28,7 @@ import type { AssembledShot } from "../types/vedia";
 import { ExampleCovers } from "./ExampleCovers";
 import { ShotStill } from "./ShotReel";
 import { clearIdleMedia, syncMedia } from "./AudioClip";
+import { ProgramCutFrame } from "./ProgramCutFrame";
 
 type Preview = ReturnType<typeof usePreviewMedia>;
 type Shot = AssembledShot;
@@ -109,12 +110,14 @@ function EmptyFrame({ shot }: { shot: Shot | null }) {
 }
 
 function PictureVideo({
+  next,
   url,
   shot,
   gain,
   fail,
   ready,
 }: {
+  next?: Shot;
   url: string | null;
   shot: Shot;
   gain: number;
@@ -172,22 +175,25 @@ function PictureVideo({
     };
   }, []);
   return (
-    <video
-      ref={ref}
-      preload={url?.startsWith("blob:") ? "metadata" : undefined}
-      src={url ?? undefined}
-      style={url ? undefined : { display: "none" }}
-      playsInline
-      aria-label={url ? shot.title + " · 节目画面" : undefined}
-      onError={url ? fail : undefined}
-      onLoadedMetadata={(e) => {
-        if (!url || e.currentTarget.getAttribute("src") !== url) return;
-        if (!e.currentTarget.videoWidth) fail(e);
-        else sync();
-      }}
-      onLoadedData={ready}
-      disablePictureInPicture
-    />
+    <>
+      <video
+        ref={ref}
+        preload={url?.startsWith("blob:") ? "metadata" : undefined}
+        src={url ?? undefined}
+        style={url ? undefined : { display: "none" }}
+        playsInline
+        aria-label={url ? shot.title + " · 节目画面" : undefined}
+        onError={url ? fail : undefined}
+        onLoadedMetadata={(e) => {
+          if (!url || e.currentTarget.getAttribute("src") !== url) return;
+          if (!e.currentTarget.videoWidth) fail(e);
+          else sync();
+        }}
+        onLoadedData={ready}
+        disablePictureInPicture
+      />
+      {url?.startsWith("blob:") && <ProgramCutFrame player={ref} shot={shot} url={url} next={next} />}
+    </>
   );
 }
 
@@ -219,6 +225,7 @@ export function MonitorCanvas({
   adjacent,
   preview,
   reserveVideo,
+  next,
   gain,
   scale,
   guides,
@@ -230,6 +237,7 @@ export function MonitorCanvas({
   adjacent?: { previous?: Shot; next?: Shot };
   preview: Preview;
   reserveVideo: boolean;
+  next?: Shot;
   gain: number;
   scale: ViewScale;
   guides: boolean;
@@ -332,6 +340,7 @@ export function MonitorCanvas({
               player has no source and consumes no decoder. */}
           {shot && (videoUrl || reserveVideo) && (
             <PictureVideo
+              next={next}
               shot={shot}
               url={videoUrl}
               gain={gain}
