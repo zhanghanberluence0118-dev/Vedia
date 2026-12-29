@@ -186,17 +186,75 @@ pub fn export_fcpxml(
         ));
     }
 
-    // Anchor each music clip exactly once to the parent containing its
-    // absolute onset. It may span several subsequent cuts.
-    let mut music = vec![Vec::new(); assembled.len()];
-    for (index, clip) in ep.bgm_clips.iter().enumerate() {
-        let onset = clock.ticks(clip.timeline_start_us);
-        if clip.muted || onset >= total || clip.timeline_start_us >= nominal {
-            continue;
+    // Audio stays on the sample timeline. The frame covering its onset
+    // can belong to the preceding shot when a cut rounds up. Clamping
+    // each voice to its picture's rounded edges drops or overlaps words.
+    #[derive(Clone)]
+    struct Connection<'a> {
+        lane: usize,
+        asset: &'a Asset,
+        label: &'a str,
+        local: i128,
+        start_us: i64,
+        length: i128,
+        gain: f32,
+        fades: (i64, i64),
+    }
+    let mut audio = vec![Vec::new(); assembled.len()];
+    let anchor = |start_us: i64, duration_us: i64| {
+        let onset = clock.ticks(start_us);
+        let length = clock.ticks(duration_us).min(total - onset);
+        if length <= 0 {
+            return None;
         }
         let parent = cuts.partition_point(|&cut| cut <= onset) - 1;
-        let duration = clock.ticks(clip.duration_us(nominal)).min(total - onset);
-        music[parent].push((index + 2, clip, onset - cuts[parent], duration));
+        Some((parent, onset - cuts[parent], length))
+    };
+    for (index, clip) in ep.bgm_clips.iter().enumerate() {
+        if clip.muted {
+            continue;
+        }
+        let Some((parent, local, length)) =
+            anchor(clip.timeline_start_us, clip.duration_us(nominal))
+        else {
+            continue;
+        };
+        let asset = project
+            .asset(&clip.asset_id)
+            .ok_or_else(|| invalid_clip(&clip.label))?;
+        audio[parent].push(Connection {
+            lane: index + 2,
+            asset,
+            label: &clip.label,
+            local,
+            start_us: clip.trim_in_us,
+            length,
+            gain: clip.volume,
+            fades: clip.fades((length / clock.per_us) as i64),
+        });
+    }
+    for shot in &assembled {
+        let Some(take) = &shot.voice_take else {
+            continue;
+        };
+        let duration = (take.trim_out_us - take.trim_in_us).min(shot.duration_us);
+        let Some((parent, local, length)) = anchor(shot.timeline_start_us, duration) else {
+            continue;
+        };
+        let asset = shot
+            .voice_asset
+            .as_ref()
+            .ok_or_else(|| invalid_clip(&shot.title))?;
+        audio[parent].push(Connection {
+            lane: 1,
+            asset,
+            label: &asset.file_name,
+            local,
+            start_us: take.trim_in_us,
+            length,
+            gain: gain(take),
+            fades: (0, 0),
+        });
     }
     let mut resources = Resources::default();
     let mut spine_xml = String::new();
@@ -242,36 +300,17 @@ pub fn export_fcpxml(
             "gap"
         };
         // Connected offsets are relative to the parent's source clock.
-        for &(lane, clip, local, length) in &music[index] {
-            let asset = project
-                .asset(&clip.asset_id)
-                .ok_or_else(|| invalid_clip(&clip.label))?;
-            let bref = resources.register(asset)?;
-            let fades = clip.fades((length / clock.per_us) as i64);
+        for item in &audio[index] {
+            let reference = resources.register(item.asset)?;
             spine_xml.push_str(&format!(
-                "              <asset-clip ref=\"{bref}\" lane=\"-{lane}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\" srcEnable=\"audio\" enabled=\"{}\">\n                {}\n              </asset-clip>\n",
-                xml_escape(&clip.label),
-                clock.time(clock.ticks(parent_start)+local),
-                us_to_rational(clip.trim_in_us),
-                clock.time(length),
-                u8::from(clip.volume>0.0),
-                volume(clip.volume,fades),
-            ));
-        }
-        if let Some(take) = &shot.voice_take {
-            let asset = shot
-                .voice_asset
-                .as_ref()
-                .ok_or_else(|| invalid_clip(&shot.title))?;
-            let vref = resources.register(asset)?;
-            let length = (take.trim_out_us - take.trim_in_us).min(shot.duration_us);
-            spine_xml.push_str(&format!(
-                "              <asset-clip ref=\"{vref}\" lane=\"-1\" name=\"{}\" offset=\"{parent_offset}\" start=\"{}\" duration=\"{}\" srcEnable=\"audio\" enabled=\"{}\">\n                {}\n              </asset-clip>\n",
-                xml_escape(&asset.file_name),
-                us_to_rational(take.trim_in_us),
-                clock.time(clock.ticks(length).min(duration)),
-                u8::from(gain(take)>0.0),
-                volume(gain(take),(0,0)),
+                "              <asset-clip ref=\"{reference}\" lane=\"-{}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\" srcEnable=\"audio\" enabled=\"{}\">\n                {}\n              </asset-clip>\n",
+                item.lane,
+                xml_escape(item.label),
+                clock.time(clock.ticks(parent_start) + item.local),
+                us_to_rational(item.start_us),
+                clock.time(item.length),
+                u8::from(item.gain > 0.0),
+                volume(item.gain, item.fades),
             ));
         }
         if shot.subtitle_enabled && !shot.dialogue_text.trim().is_empty() {

@@ -4,10 +4,12 @@ use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 use vedia_lib::{
     export_fcpxml::export_fcpxml,
     export_jianying::export_jianying_draft,
+    media::{export_mp4, probe_asset, resolve_binary},
     model::{Asset, AssetKind, BgmClip, Project, Take, TakeRating},
     timeutil::new_id,
 };
@@ -200,4 +202,143 @@ fn long_unicode_titles_and_repeated_exports_keep_distinct_usable_drafts() {
     assert_eq!(meta["draft_id"], content["id"]);
     assert_eq!(meta["draft_fold_path"], second.to_str().unwrap());
     assert_eq!(fs::read(original).unwrap(), b"manually revised");
+}
+
+// Exact integer units shared by microseconds and 30000/1001 picture frames.
+fn ticks(line: &str, attr: &str) -> i64 {
+    let value = line
+        .split_once(&format!(" {attr}=\""))
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0
+        .strip_suffix('s')
+        .unwrap();
+    let (n, d) = value.split_once('/').unwrap_or((value, "1"));
+    let den = d.parse::<i64>().unwrap();
+    assert_eq!(3_000_000 % den, 0);
+    n.parse::<i64>().unwrap() * (3_000_000 / den)
+}
+
+#[test]
+fn consecutive_voice_tails_follow_sample_time_across_fractional_frames_and_a_gap() {
+    let temp = Temp::new();
+    let dir = &temp.0;
+    let mut project = cut(dir);
+    project.settings.fps = "30000/1001".into();
+    project.settings.width = 320;
+    project.settings.height = 180;
+    let ffmpeg = resolve_binary("ffmpeg").unwrap();
+    for asset in &mut project.assets {
+        let path = PathBuf::from(&asset.source_path);
+        let mut cmd = Command::new(&ffmpeg);
+        cmd.args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"]);
+        if asset.kind == AssetKind::Audio {
+            // Every line has a 20 ms tone ONLY at its very end. Clamping
+            // the fifth line to its picture used to lose the entire tone.
+            cmd.args([
+                "sine=f=600:r=48000:d=0.02,adelay=980:all=1",
+                "-c:a",
+                "pcm_s16le",
+            ]);
+        } else {
+            cmd.args([
+                "color=blue:s=320x180:r=24:d=1,select='not(between(n,6,10))'",
+                "-fps_mode",
+                "passthrough",
+                "-c:v",
+                "mpeg4",
+                "-threads:v",
+                "1",
+            ]);
+        }
+        assert!(cmd.arg(&path).status().unwrap().success());
+        let id = asset.id.clone();
+        *asset = probe_asset(&path, dir).unwrap();
+        asset.id = id;
+    }
+    // Exactly 90 video frames overall, with off-grid internal boundaries.
+    let lengths = [
+        371_290, 457_890, 439_965, 620_030, 325_555, 334_444, 453_826,
+    ];
+    assert_eq!(lengths.iter().sum::<i64>(), 3_003_000);
+    let scene = &mut project.episodes[0].scenes[0];
+    let template = scene.shots[0].clone();
+    scene.shots.clear();
+    for (index, length) in lengths.into_iter().enumerate() {
+        let mut shot = template.clone();
+        shot.number = index as u32 + 1;
+        shot.id = new_id();
+        let mut voice = shot.voice_takes.remove(0);
+        voice.id = new_id();
+        voice.trim_in_us = 1_000_000 - length;
+        shot.active_voice_id = Some(voice.id.clone());
+        shot.voice_takes.push(voice);
+        let mut picture = shot.picture_takes.pop().unwrap();
+        shot.picture_takes.clear();
+        shot.active_picture_id = None;
+        if index != 4 {
+            picture.id = new_id();
+            picture.trim_in_us = 135_021;
+            picture.trim_out_us = picture.trim_in_us + length;
+            shot.active_picture_id = Some(picture.id.clone());
+            shot.picture_takes.push(picture);
+        }
+        scene.shots.push(shot);
+    }
+    let xml = dir.join("交接.fcpxml");
+    export_fcpxml(&project, &xml).unwrap();
+    let xml = fs::read_to_string(xml).unwrap();
+    let json = draft(&project, dir);
+    let voices = json["tracks"][1]["segments"].as_array().unwrap();
+    assert_eq!(voices.len(), lengths.len());
+    let movie = dir.join("参考.mp4");
+    export_mp4(&project, &movie).unwrap();
+    let decoded = Command::new(ffmpeg)
+        .args(["-nostdin", "-v", "error", "-i"])
+        .arg(movie)
+        .args(["-vn", "-ar", "48000", "-ac", "1", "-f", "s16le", "-"])
+        .output()
+        .unwrap();
+    assert!(decoded.status.success());
+    let samples = decoded.stdout.as_chunks::<2>().0;
+    let mut parent = (0, 0, 0);
+    let (mut index, mut end, mut parent_count) = (0, 0, 0);
+    let mut linked_before_cut = false;
+    for line in xml.lines().map(str::trim) {
+        if line.contains(r#"lane="-1""#) {
+            let (start, stop, source) = parent;
+            let absolute = start + ticks(line, "offset") - source;
+            let length = ticks(line, "duration");
+            assert!((start..stop).contains(&absolute));
+            assert_eq!(absolute, 3 * end, "overlap or gap before line {index}");
+            assert_eq!(length, 3 * lengths[index]);
+            assert_eq!(ticks(line, "start") + length, 3_000_000);
+            let target = &voices[index]["target_timerange"];
+            assert_eq!(target["start"], end);
+            assert_eq!(target["duration"], lengths[index]);
+            linked_before_cut |= parent_count <= index;
+            end += lengths[index];
+            let at = ((end * 48 + 500) / 1000) as usize;
+            let peak = |a, b| {
+                samples[at - a..at - b]
+                    .iter()
+                    .map(|&s| i16::from_le_bytes(s).unsigned_abs())
+                    .max()
+                    .unwrap()
+            };
+            assert!(
+                peak(1920, 1440) < 250 && peak(720, 240) > 1200,
+                "line {index}"
+            );
+            index += 1;
+        } else if line.starts_with("<asset-clip ") || line.starts_with("<gap ") {
+            let start = ticks(line, "offset");
+            parent = (start, start + ticks(line, "duration"), ticks(line, "start"));
+            parent_count += 1;
+        }
+    }
+    assert_eq!(index, lengths.len());
+    assert!(linked_before_cut);
 }
