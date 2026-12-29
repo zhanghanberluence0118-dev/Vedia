@@ -31,15 +31,33 @@ function paint(
   const h = Math.max(2, Math.round((height * scale) / 2) * 2);
   ctx.clearRect(0, 0, W, H);
   ctx.drawImage(source, (W - w) / 2, (H - h) / 2, w, h);
-  // A seek can succeed on WebKit without making a frame available. Refuse
-  // an empty canvas; genuine black frames still have an opaque alpha channel.
+  // The seek event may precede the first drawable pixel. A genuine black
+  // frame still has an opaque alpha channel. A transparent image is valid.
   if (verify && !ctx.getImageData(W / 2, H / 2, 1, 1).data[3]) {
     const line = ctx.getImageData(0, H / 2, W, 1).data;
-    if (!line.some((v, i) => i % 4 === 3 && v)) throw new Error("浏览器未解出视频画面，请使用桌面版。");
+    if (!line.some((v, i) => i % 4 === 3 && v)) return false;
   }
   ctx.globalCompositeOperation = "destination-over";
   ctx.fillRect(0, 0, W, H);
   ctx.globalCompositeOperation = "source-over";
+  return true;
+}
+
+async function paintFrame(
+  ctx: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  job: RenderJob,
+  message: string,
+) {
+  // A decoder under load can briefly return an empty frame after seeked.
+  // Yield only for these misses, and never emit a blank substitute.
+  for (const delay of [0, 4, 8, 16, 32, 64, 128]) {
+    if (delay) await job.wait(new Promise<void>((done) => setTimeout(done, delay)), message);
+    job.check();
+    if (video.error) break;
+    if (video.readyState >= 2 && paint(ctx, video, video.videoWidth, video.videoHeight, true)) return;
+  }
+  throw new Error(message);
 }
 
 async function still(ctx: CanvasRenderingContext2D, asset: Asset, job: RenderJob) {
@@ -61,7 +79,9 @@ export async function renderPictures(timeline: RenderTimeline, job: RenderJob) {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", {
+    willReadFrequently: pictures.some((p) => p.asset?.kind === "video"),
+  });
   if (!ctx) throw new Error("浏览器无法创建审片画布，请使用桌面版。");
   ctx.fillStyle = "#000";
   ctx.imageSmoothingQuality = "high";
@@ -114,9 +134,8 @@ export async function renderPictures(timeline: RenderTimeline, job: RenderJob) {
             const center = (clip.sourceFrame + i + 0.5) / fps;
             const target = Math.max(0, Math.min(stop, center) - 0.000001);
             await seekFrame(video, target, job, message);
-            if (video.readyState < 2 || Math.abs(video.currentTime - target) > 1 / fps)
-              throw new Error(message);
-            paint(ctx, video, video.videoWidth, video.videoHeight, i === 0);
+            if (Math.abs(video.currentTime - target) > 1 / fps) throw new Error(message);
+            await paintFrame(ctx, video, job, message);
             await encode(i === 0);
           }
         });
