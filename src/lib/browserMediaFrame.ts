@@ -21,10 +21,9 @@ export function mountFrameDecoder(video: HTMLVideoElement): () => void {
 
 export const frameRetryMs = [4, 12, 32, 64] as const;
 
-// A seeked event may precede the new picture. Check and paint a single
-// immutable snapshot, then release it before the next seek or retry. Poster
-// and strip callers can eventually accept a held frame. A monitor preload
-// must be verifiable, or the actual player should handle the cut instead.
+// A seeked event may precede the new picture. Check one snapshot and
+// release it before retrying. A poster or strip can accept a held frame.
+// A preload requires a verified match or the player handles the cut.
 export function drawDecodedFrame(
   video: HTMLVideoElement,
   context: CanvasRenderingContext2D,
@@ -65,7 +64,10 @@ export function drawDecodedFrame(
           if (Math.abs(relative - targetUs) > 200) return false;
         }
       }
-      return paint(frame);
+      // Older WebKit snapshots expose unrotated camera pixels without a
+      // rotation field. Keep the timestamp check, then synchronously draw
+      // the same paused element so its display matrix is respected.
+      return paint("rotation" in frame ? frame : video);
     } catch (error) {
       if (error instanceof DOMException && error.name === "InvalidStateError") return false;
       // Some browser versions expose VideoFrame but cannot construct it

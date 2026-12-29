@@ -6,6 +6,7 @@ import {
   Expand,
   Frame,
   Grid3X3,
+  ImageDown,
   LoaderCircle,
   LocateFixed,
   Scan,
@@ -17,6 +18,7 @@ import { monitorGain, type Bus } from "../lib/audio";
 import { usePreviewMedia } from "../lib/preview";
 import { episodeLength } from "../lib/transport";
 import { shotAt } from "../lib/timeline";
+import { exportCurrentFrame, stillProblem } from "../lib/still";
 import { assembleEpisode, useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
 import type { AssembledShot } from "../types/vedia";
 import { ProgramAudio } from "./AudioClip";
@@ -66,6 +68,7 @@ export function PreviewStage({
   const index = useStore((s) => shotAt(shots, s.playheadUs));
   const shot = shots[index] ?? null;
   const playing = useProgramClock(total);
+  const busy = useStore((s) => !!s.busyLabel);
   const hasVideo = useMemo(() => shots.some((s) => s.picture_asset?.kind === "video"), [shots]);
   const preview = usePreviewMedia(shot?.picture_asset);
   const stage = useRef<HTMLElement>(null);
@@ -97,6 +100,7 @@ export function PreviewStage({
     guides: toggleGuides,
     grid: toggleGrid,
     captions: toggleCaptions,
+    "export-still": exportCurrentFrame,
     "context-loop": useStore.getState().toggleContextLoop,
     "original-preview": preview.useOriginal,
     "proxy-preview": () => {
@@ -144,6 +148,15 @@ export function PreviewStage({
       run: original ? preview.useOriginal : preview.prepare,
     });
   }
+
+  options.push({
+    label: "导出当前帧",
+    hint: "PNG",
+    icon: ImageDown,
+    separator: true,
+    run: exportCurrentFrame,
+    disabled: busy || !!stillProblem(shot),
+  });
 
   return (
     <section

@@ -19,6 +19,7 @@ import {
   GalleryHorizontal,
   Grid2X2,
   Grid3X3,
+  ImageDown,
   ImagePlus,
   Images,
   Languages,
@@ -70,6 +71,7 @@ import { pictureCommand, takeKeys } from "../lib/editActions";
 import { frameUs } from "../lib/time";
 import { shotAt } from "../lib/timeline";
 import { cutIndex } from "../lib/split";
+import { stillProblem } from "../lib/still";
 import { assembleEpisode, useWorkbenchStore as store } from "../store/useWorkbenchStore";
 import type { WorkspaceLayout } from "./useWorkspaceLayout";
 
@@ -103,6 +105,7 @@ export function commandCatalog(layout: WorkspaceLayout): PaletteCommand[] {
   if (!selected?.active_picture_id && !selected?.active_voice_id)
     disable.source = disable.note = "请先选用一个版本";
   if (!current?.picture_take) disable["trim-start"] = disable["trim-end"] = "播放头处没有画面";
+  disable["export-still"] = stillProblem(current);
   if (
     !current ||
     current.timeline_start_us === playheadUs ||
@@ -224,6 +227,12 @@ export function commandCatalog(layout: WorkspaceLayout): PaletteCommand[] {
     ["grid", "切换构图网格", Grid3X3, "三分线 九宫格 grid"],
     ["captions", "切换字幕预览", Captions, "显示 隐藏 台词 captions subtitles"],
     ["mixer", "打开监听混音器", SlidersHorizontal, "音量 配音 配乐 静音 mixer"],
+    [
+      "export-still",
+      "导出当前帧 PNG",
+      ImageDown,
+      "截图 静帧 定格 保存图片 画面 原片 无字幕 export still frame snapshot",
+    ],
   );
   if (desktop)
     group(
