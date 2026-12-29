@@ -22,6 +22,7 @@ pub(super) struct Details {
     // it separate from the span used to validate older projects on export.
     pub first_audio_us: Option<i64>,
     pub camera_audio: Option<CameraAudio>,
+    pub partial: Option<super::partial::Partial>,
     pub color_options: Vec<String>,
     pub scale_options: String,
 }
@@ -41,13 +42,7 @@ impl CameraAudio {
             .as_array()?
             .iter()
             .find(|s| s["codec_type"] == "audio")?;
-        let start = |stream: &Value| {
-            let seconds = stream["start_time"].as_str()?.parse::<f64>().ok()?;
-            seconds
-                .is_finite()
-                .then(|| (seconds * 1_000_000.).round() as i64)
-        };
-        let start_us = start(audio)?.saturating_sub(start(&value["format"])?);
+        let start_us = start_us(audio)?.saturating_sub(start_us(&value["format"])?);
         // AAC decoding may produce an entire last coded packet even where
         // the MOV edit list ends partway through it.
         let end_us = duration_us(audio)
@@ -146,12 +141,19 @@ pub(super) fn extend_audio(stamp: u64, measured_us: i64) {
     }
 }
 
+pub(super) fn start_us(record: &Value) -> Option<i64> {
+    let seconds = record["start_time"].as_str()?.parse::<f64>().ok()?;
+    seconds
+        .is_finite()
+        .then(|| (seconds * 1_000_000.).round() as i64)
+}
+
 pub(super) fn duration_us(record: &Value) -> Option<i64> {
     let seconds = record["duration"].as_str()?.parse::<f64>().ok()?;
     (seconds.is_finite() && seconds > 0.0).then(|| (seconds * 1_000_000.0).round() as i64)
 }
 
-pub(super) fn remember(stamp: Option<u64>, value: &Value) -> Option<Details> {
+pub(super) fn remember(stamp: Option<u64>, source: &Path, value: &Value) -> Option<Details> {
     let duration_us = duration_us(&value["format"])?;
     let mut color_options = Vec::new();
     let mut scale_options = String::new();
@@ -184,6 +186,10 @@ pub(super) fn remember(stamp: Option<u64>, value: &Value) -> Option<Details> {
         duration_us,
         first_audio_us: None,
         camera_audio: CameraAudio::from_probe(value),
+        partial: stamp
+            .and_then(cached)
+            .map(|old| old.partial)
+            .unwrap_or_else(|| super::partial::Partial::from_path(source, value)),
         color_options,
         scale_options,
     };
@@ -231,7 +237,7 @@ fn inspect(
     if cancel.load(Ordering::Acquire) {
         return Err(cancelled());
     }
-    remember(Some(stamp), &value.ok_or_else(incomplete_video)?).ok_or_else(incomplete_video)
+    remember(Some(stamp), source, &value.ok_or_else(incomplete_video)?).ok_or_else(incomplete_video)
 }
 
 pub(super) fn read(
@@ -247,15 +253,26 @@ pub(crate) fn proxy_audio_filter(
     ffprobe: &Path,
     source: &Path,
     cancel: &AtomicBool,
-) -> Option<String> {
-    let stamp = super::sources::read_stamp(source)?;
-    let info = cached(stamp).or_else(|| inspect(ffprobe, source, stamp, cancel, true).ok())?;
-    let clock = info.camera_audio?;
+) -> Result<Option<String>, VediaError> {
+    let Some(info) = super::sources::read_stamp(source).and_then(|stamp| {
+        cached(stamp).or_else(|| inspect(ffprobe, source, stamp, cancel, true).ok())
+    }) else {
+        return Ok(None);
+    };
+    if info.partial.is_some() {
+        return Err(VediaError::new(
+            "preview_failed",
+            "原片尚未复制完整，请核对文件后重试。",
+        ));
+    }
+    let Some(clock) = info.camera_audio else {
+        return Ok(None);
+    };
     let timing = clock.filters(0, 48_000);
-    Some(match clock.end_us {
+    Ok(Some(match clock.end_us {
         Some(us) => format!("atrim=end={},{timing}", crate::timeutil::us_to_ffmpeg(us)),
         None => timing,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -267,6 +284,7 @@ mod tests {
             duration_us: 1_234_567,
             first_audio_us: Some(999_000),
             camera_audio: None,
+            partial: None,
             color_options: vec!["-color_range".into(), "tv".into()],
             scale_options: "x".repeat(size),
         }
@@ -310,6 +328,7 @@ mod tests {
         let original = read_stamp(&path).unwrap();
         remember(
             Some(original),
+            &path,
             &serde_json::json!({"format":{"duration":"2"}}),
         )
         .unwrap();

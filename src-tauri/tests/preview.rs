@@ -1267,3 +1267,82 @@ fn portrait_matrix_anamorphic_movie_and_exif_photo_keep_their_display_shape() {
         }
     }
 }
+
+#[test]
+fn an_interrupted_copy_with_its_full_index_keeps_only_the_valid_head_usable() {
+    let cancel = AtomicBool::new(false);
+    let head = Some(RenderRange {
+        start_us: 0,
+        end_us: 500_000,
+    });
+    for name in ["未拷完.mov", "未拷完.mkv"] {
+        let temp = Temp::new();
+        let mut project = episode(&temp.0);
+        let path = temp.0.join(name);
+        let mut remux = ffmpeg();
+        remux
+            .arg("-i")
+            .arg(&project.assets[0].source_path)
+            .args(["-c", "copy"]);
+        if name.ends_with(".mov") {
+            remux.args(["-movflags", "+faststart"]);
+        }
+        assert!(remux.arg(&path).status().unwrap().success());
+        let mut asset = probe_asset(&path, &temp.0).unwrap();
+        asset.id.clone_from(&project.assets[0].id);
+        project.assets[0] = asset;
+
+        // Keep the original duration and sample table. Cutting exactly at a
+        // packet boundary can produce a successful EOF even with -xerror.
+        let output = Command::new(resolve_binary("ffprobe").unwrap())
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "V:0",
+                "-show_entries",
+                "packet=pos",
+                "-of",
+                "json",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let positions: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let cutoff = positions["packets"][34]["pos"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(cutoff)
+            .unwrap();
+        let old = temp.0.join("审片.mp4");
+        let srt = old.with_extension("srt");
+        fs::write(&old, b"approved").unwrap();
+        fs::write(&srt, b"original").unwrap();
+        let before = fs::read_dir(&temp.0).unwrap().count();
+        let err = export_mp4(&project, &old).unwrap_err();
+        assert_eq!(err.code, "incomplete_video", "{name}: {err}");
+        assert_eq!(fs::read(&old).unwrap(), b"approved");
+        assert_eq!(fs::read(&srt).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), before);
+        let selected = temp.0.join("可用部分.mp4");
+        render_mp4_range(&project, &selected, head, &cancel, |_| {}).unwrap();
+        assert_eq!(decode_luma(&selected).len(), 15);
+        assert!(analyze_mix(&project, head, &cancel).unwrap().left > 0.05);
+        assert!(analyze_mix(&project, None, &cancel).is_err(), "{name}");
+        let cache = temp.0.join("代理");
+        assert!(PreviewJobs::default()
+            .begin(new_id())
+            .unwrap()
+            .prepare(&path, &cache, false)
+            .is_err());
+        assert_eq!(fs::read_dir(cache).unwrap().count(), 0);
+        assert_eq!(fs::metadata(&path).unwrap().len(), cutoff);
+    }
+}

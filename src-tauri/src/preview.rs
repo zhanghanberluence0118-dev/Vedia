@@ -84,7 +84,7 @@ fn source_key(path: &Path) -> Result<u64, VediaError> {
     }
     // Include the pixel and audio timing profile revision. Older files stay eligible
     // for normal eviction but cannot be returned for a new request.
-    const PROFILE: u64 = u64::from_be_bytes(*b"square02");
+    const PROFILE: u64 = u64::from_be_bytes(*b"square03");
     source_stamp(path, &meta)
         .map(|stamp| stamp ^ PROFILE)
         .map_err(|_| missing())
@@ -500,7 +500,7 @@ impl PreviewTask {
         fs::create_dir_all(dir).map_err(|_| cache_error())?;
         let id = new_id();
         let stage = Staged(dir.join(format!(".vedia-building-{id}.mp4")));
-        let audio = proxy_audio_filter(&ffprobe, source, &self.cancel);
+        let audio = proxy_audio_filter(&ffprobe, source, &self.cancel)?;
         encode(source, &stage.0, audio.as_deref(), &self.cancel)?;
         check_cancel(&self.cancel)?;
         if !valid_proxy(&stage.0) {

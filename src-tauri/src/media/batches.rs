@@ -72,7 +72,15 @@ fn frame_output(pipe: &ChildStdin) -> Result<Stdio, VediaError> {
 }
 
 fn defaults(progress: bool) -> Vec<String> {
-    let mut args = vec!["-nostdin", "-hide_banner", "-nostats", "-v", "error", "-y"];
+    let mut args = vec![
+        "-nostdin",
+        "-hide_banner",
+        "-nostats",
+        "-v",
+        "error",
+        "-xerror",
+        "-y",
+    ];
     if progress {
         args.extend(["-progress", "pipe:1"]);
     }

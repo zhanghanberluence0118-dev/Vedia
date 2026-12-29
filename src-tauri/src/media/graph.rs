@@ -140,7 +140,13 @@ impl<'a> Plan<'a> {
                 {
                     return Err(super::incomplete_video());
                 }
-                if !sources.include(asset, required_end(take)) {
+                let sound = asset.kind != AssetKind::Image && asset.has_audio && audible(take);
+                let end = required_end(take);
+                let through = [
+                    if audio_only || frames == 0 { 0 } else { end },
+                    if sound { end } else { 0 },
+                ];
+                if !sources.include(asset, through) {
                     return Err(VediaError::new(
                         "missing_file",
                         format!(
@@ -149,7 +155,7 @@ impl<'a> Plan<'a> {
                         ),
                     ));
                 }
-                asset.kind != AssetKind::Image && asset.has_audio && audible(take)
+                sound
             } else {
                 false
             };

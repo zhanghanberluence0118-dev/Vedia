@@ -8,6 +8,7 @@ pub(crate) mod geometry;
 mod graph;
 pub(crate) mod interchange;
 mod mix;
+mod partial;
 mod sources;
 #[cfg(any(feature = "desktop", test))]
 pub(crate) mod still;
@@ -273,7 +274,7 @@ fn probe(source_path: &Path, thumb_cache_dir: Option<&Path>) -> Result<Asset, Ve
         if let Ok(out) = output {
             if out.status.success() {
                 if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
-                    if let Some(details) = details::remember(stamp, &json) {
+                    if let Some(details) = details::remember(stamp, source_path, &json) {
                         if details.duration_us > 50_000 {
                             duration_us = details.duration_us;
                         }
@@ -589,14 +590,10 @@ fn run_process(
         if encoder::encoder_error(&message) {
             return Err(encoder::unavailable());
         }
-        if let Err(error) = result {
-            if !error.message.contains("Broken pipe") || message.trim().is_empty() {
-                return Err(error);
-            }
-        }
+        result?;
         return Err(VediaError::new(
             "export_failed",
-            format!("FFmpeg 导出失败：{}", message.trim()),
+            "未能完成导出，原文件已保留。请检查选段内的画面、声音和磁盘可用空间。",
         ));
     }
     script_result.map_err(|e| VediaError::io("传递导出滤镜配置", e))

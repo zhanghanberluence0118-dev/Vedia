@@ -37,7 +37,8 @@ pub(super) fn read_stamp(path: &Path) -> Option<u64> {
 
 struct Source {
     stamp: u64,
-    through_us: i64,
+    // Furthest required point on each selected track (picture, sound).
+    through_us: [i64; 2],
     details: Option<details::Details>,
     estimated_audio: bool,
 }
@@ -46,17 +47,19 @@ struct Source {
 pub(super) struct Sources(HashMap<PathBuf, Source>);
 
 impl Sources {
-    pub(super) fn include(&mut self, asset: &Asset, through_us: i64) -> bool {
+    pub(super) fn include(&mut self, asset: &Asset, through_us: [i64; 2]) -> bool {
         let path = Path::new(&asset.source_path);
         // Looping stills have no media end. For timed clips, check only
         // the part of the original needed by this export.
         let through_us = if asset.kind == AssetKind::Image {
-            0
+            [0; 2]
         } else {
             through_us
         };
         if let Some(used) = self.0.get_mut(path) {
-            used.through_us = used.through_us.max(through_us);
+            for (end, next) in used.through_us.iter_mut().zip(through_us) {
+                *end = next.max(*end);
+            }
             return true;
         }
         let Some(stamp) = read_stamp(path) else {
@@ -86,7 +89,7 @@ impl Sources {
         })?;
         let mut pending = Vec::new();
         for (path, source) in &mut self.0 {
-            if source.through_us <= 0 {
+            if source.through_us.iter().all(|&t| t <= 0) {
                 continue;
             }
             if let Some(info) = &source.details {
@@ -137,8 +140,23 @@ impl Sources {
         info: &details::Details,
         cancel: &AtomicBool,
     ) -> Result<(), VediaError> {
+        if let Some(partial) = info.partial {
+            if !fs::File::open(path)
+                .is_ok_and(|mut file| partial.covers(ffprobe, &mut file, source.through_us, cancel))
+            {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(cancelled());
+                }
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                return Err(VediaError::new(
+                    "incomplete_video",
+                    format!("「{name}」缺少选段需要的画面或声音，原成片已保留。请重新拷贝原片或缩短选段。"),
+                ));
+            }
+        }
+        let through = source.through_us[0].max(source.through_us[1]);
         // Allow container timestamps rounded to milliseconds.
-        if info.duration_us.saturating_add(1_000) < source.through_us {
+        if info.duration_us.saturating_add(1_000) < through {
             if source.estimated_audio {
                 let verified = audio::verify_duration(ffprobe, path, cancel);
                 if cancel.load(Ordering::Acquire) {
@@ -146,7 +164,7 @@ impl Sources {
                 }
                 if let Some(actual) = verified {
                     details::extend_audio(source.stamp, actual);
-                    if actual.saturating_add(1_000) >= source.through_us {
+                    if actual.saturating_add(1_000) >= through {
                         return Ok(());
                     }
                 }
@@ -167,7 +185,7 @@ impl Sources {
         through_us: i64,
     ) -> Result<&'a Asset, VediaError> {
         source
-            .filter(|a| a.has_audio && self.include(a, through_us))
+            .filter(|a| a.has_audio && self.include(a, [0, through_us]))
             .ok_or_else(|| {
                 VediaError::new(
                     "missing_audio",
