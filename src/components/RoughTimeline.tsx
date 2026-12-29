@@ -20,7 +20,8 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { errorMessage, isTauriEnv, pickAndProbeMedia } from "../lib/api";
+import { isTauriEnv } from "../lib/api";
+import { importShotMedia, importMusicMedia } from "../lib/drop";
 import { requestDeleteShots } from "../lib/commands";
 import { sampleSheet } from "../lib/sampleMedia";
 import { formatTimecode, frameUs, nearestFrame } from "../lib/time";
@@ -81,8 +82,7 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
   const [film, setFilm] = useState<boolean | null>(null);
   const [choice, choose] = useState<MusicChoice>({ id: "" });
   const [at, setAt] = useState<MenuPosition | null>(null);
-  const { selectShot, setSelectedShots, moveShots, duplicateShots, showToast } =
-    useWorkbenchStore.getState();
+  const { selectShot, setSelectedShots, moveShots, duplicateShots } = useWorkbenchStore.getState();
 
   function pick(shot: AssembledShot, e: MouseEvent) {
     if (!busy) selectShot(shot.shot_id, !(e.metaKey || e.ctrlKey || e.shiftKey), e);
@@ -208,24 +208,13 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
     : [];
 
   async function addSound(voice: boolean) {
-    if (busy || (voice && !primary)) return;
-    try {
-      const assets = await pickAndProbeMedia("audio");
-      if (!assets.length) return;
-      const state = useWorkbenchStore.getState();
-      if (state.project !== project || state.busyLabel || (voice && state.selectedShotId !== primary)) {
-        showToast("info", "工程或所选镜头已变化，请重新添加音频。");
-        return;
-      }
-      if (voice && primary) state.attachAssetsToShot(primary, "voice", assets);
-      else {
-        state.addBgmAssets(assets);
-        const next = useWorkbenchStore.getState().project.episodes.find((e) => e.id === ep?.id);
-        choose({ id: next?.bgm_clips.slice(-1)[0]?.id ?? "" });
-      }
-    } catch (err) {
-      showToast("error", errorMessage(err));
+    if (busy) return;
+    if (voice) {
+      if (primary) await importShotMedia(primary, "voice");
+      return;
     }
+    const id = await importMusicMedia();
+    if (id) choose({ id });
   }
 
   const music = { tracks: ep?.bgm_clips ?? [], choice, choose, busy };
