@@ -123,3 +123,49 @@ test("纯黑素材能取样，空画布、取消和损坏的素材不会留下�
   await expect(page.locator("[data-frame-decoder]")).toHaveCount(0);
   await expect(page.locator("button")).toBeFocused();
 });
+
+test("单格未就绪时只重试这一格，缺少 VideoFrame 时仍可取样", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { localFilmstrip } = await import("/src/components/localFilmstrip.ts");
+    const source = URL.createObjectURL(document.querySelector("input")!.files![0]);
+    const signal = new AbortController().signal;
+    const native = CanvasRenderingContext2D.prototype.drawImage;
+    const descriptor = Object.getOwnPropertyDescriptor(window, "VideoFrame");
+    const attempts = Array(8).fill(0);
+    try {
+      CanvasRenderingContext2D.prototype.drawImage = function (...args) {
+        if (this.canvas.width === 1024) {
+          const cell = Math.floor(args[1] / 128);
+          attempts[cell]++;
+          if (cell === 6 && attempts[cell] === 1) return;
+        }
+        native.apply(this, args);
+      };
+      const sheet = await localFilmstrip(source, 500_000, 4_500_000, signal);
+      CanvasRenderingContext2D.prototype.drawImage = native;
+      if (!sheet) throw new Error("未能生成胶片");
+      const image = new Image();
+      image.src = URL.createObjectURL(sheet);
+      await image.decode();
+      URL.revokeObjectURL(image.src);
+      const canvas = document.createElement("canvas");
+      canvas.width = 1024;
+      canvas.height = 72;
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(image, 0, 0);
+      const cell = ctx.getImageData(6 * 128 + 64, 36, 1, 1).data;
+      if (descriptor)
+        Object.defineProperty(window, "VideoFrame", { configurable: true, value: undefined });
+      const fallback = await localFilmstrip(source, 500_000, 4_500_000, signal);
+      return { attempts, white: Math.min(...cell), fallback: !!fallback?.size };
+    } finally {
+      CanvasRenderingContext2D.prototype.drawImage = native;
+      if (descriptor) Object.defineProperty(window, "VideoFrame", descriptor);
+      URL.revokeObjectURL(source);
+    }
+  });
+  expect(result.attempts).toEqual([1, 1, 1, 1, 1, 1, 2, 1]);
+  expect(result.white).toBeGreaterThan(234);
+  expect(result.fallback).toBe(true);
+  await expect(page.locator("[data-frame-decoder]")).toHaveCount(0);
+});
