@@ -11,7 +11,7 @@ const unsupported = "浏览器无法解码，请检查文件是否完整，或�
 // Local pickers report platform-specific MIME types, or none at all. Only
 // send recognized binary containers to a decoder. In particular never open
 // a playlist, SVG, web link or directory disguised as a media file.
-async function source(file: File, kind: AssetKind) {
+export async function mediaSource(file: File, kind: AssetKind) {
   const bytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
   const h = String.fromCharCode(...bytes);
   const at = (s: string, i = 0) => h.startsWith(s, i);
@@ -240,7 +240,7 @@ export async function probeBrowserAsset(
   };
   signal.addEventListener("abort", stop, { once: true });
   try {
-    const bytes = await Promise.race([source(file, kind), aborted]);
+    const bytes = await Promise.race([mediaSource(file, kind), aborted]);
     const source_path = register(bytes);
     const meta = await Promise.race([
       inspect(bytes, source_path, kind, register, controller.signal),
