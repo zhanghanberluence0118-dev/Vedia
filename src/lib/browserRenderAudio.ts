@@ -42,7 +42,15 @@ async function decode(
   if (buffer.sampleRate !== sampleRate || !buffer.length || buffer.numberOfChannels > 2)
     throw new Error(label + "无法转换为单声道或立体声，请使用桌面版。");
   const start = clock ? soundOrigin(clock, buffer.length) : 0;
-  if (clock?.span && buffer.length + 2 * packet < clock.span)
+  // A partial copy can still have the complete selected head. Its sample
+  // table was checked before decoding. Require every selected sample too.
+  const through = job.requiredAudioSamples(asset);
+  if (
+    clock?.span &&
+    (through === undefined
+      ? buffer.length + 2 * packet < clock.span
+      : buffer.length + 1 < Math.min(clock.span, through - start))
+  )
     throw Error(label + "的同期声短于文件声明的时长，请检查原片或使用桌面版。");
   const window = { buffer, start, end: start + buffer.length };
   // An identified camera track may legitimately end before the picture.

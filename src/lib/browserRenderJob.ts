@@ -1,6 +1,12 @@
 import type { Asset } from "../types/vedia";
+import { cameraCoverage, type RequiredMedia } from "./browserCameraCoverage";
 import { mediaSource } from "./browserMediaProbe";
-import type { BrowserRenderMaxEdge, BrowserRenderRange, RenderTimeline } from "./browserRenderPlan";
+import {
+  sampleRate,
+  type BrowserRenderMaxEdge,
+  type BrowserRenderRange,
+  type RenderTimeline,
+} from "./browserRenderPlan";
 
 export interface BrowserRenderOptions {
   signal?: AbortSignal;
@@ -31,6 +37,7 @@ export class RenderJob {
   private progress = -1;
   private nextYield = 0;
   private files = new Map<string, Blob>();
+  private partial = new Map<string, number>();
   constructor(private options: BrowserRenderOptions) {
     this.check();
   }
@@ -130,28 +137,44 @@ export class RenderJob {
   // Resolve only from the caller's local registry. Never use an asset path
   // as an element URL. Recheck binary signatures before invoking a decoder.
   async prepare(timeline: RenderTimeline, resolve: BrowserRenderResolver) {
-    const required = new Map<string, Asset>();
-    for (const { asset } of timeline.pictures) if (asset) required.set(asset.source_path, asset);
-    const audio = new Set<string>();
-    for (const { asset } of timeline.sounds) {
-      required.set(asset.source_path, asset);
-      audio.add(asset.source_path);
+    const required = new Map<string, RequiredMedia & { asset: Asset }>();
+    function need(asset: Asset) {
+      let item = required.get(asset.source_path);
+      if (!item) {
+        item = { asset };
+        required.set(asset.source_path, item);
+      }
+      return item;
     }
-    await this.prepareSources(required, audio, resolve);
+    for (const clip of timeline.pictures)
+      if (clip.asset) {
+        const item = need(clip.asset);
+        const last = (clip.sourceFrame + clip.frames - 0.5) / timeline.plan.fps;
+        item.picture = Math.max(item.picture ?? 0, Math.min(clip.sourceEndUs / 1e6, last) - 0.000001);
+      }
+    for (const cue of timeline.sounds) {
+      const item = need(cue.asset);
+      item.sound = Math.max(item.sound ?? 0, (cue.from + cue.samples) / sampleRate);
+    }
+    await this.prepareSources(required, resolve);
   }
 
   /** A still needs just one original. Its soundtrack and all other takes stay unopened. */
-  async preparePicture(asset: Asset, resolve: BrowserRenderResolver) {
+  async preparePicture(asset: Asset, resolve: BrowserRenderResolver, sample = 0) {
     if (asset.kind === "audio") throw new Error("当前素材没有画面。");
-    await this.prepareSources(new Map([[asset.source_path, asset]]), new Set(), resolve);
+    await this.prepareSources(new Map([[asset.source_path, { asset, picture: sample }]]), resolve);
+  }
+
+  requiredAudioSamples(asset: Asset) {
+    return this.partial.get(asset.source_path);
   }
 
   private async prepareSources(
-    required: Map<string, Asset>,
-    audio: Set<string>,
+    required: Map<string, RequiredMedia & { asset: Asset }>,
     resolve: BrowserRenderResolver,
   ) {
-    for (const [path, asset] of required) {
+    for (const [path, need] of required) {
+      const { asset } = need;
       this.check();
       const label = "「" + asset.file_name + "」";
       const file = await this.wait(
@@ -168,8 +191,16 @@ export class RenderJob {
         mediaSource(input, asset.kind),
         label + "的文件内容与素材类型不符，无法导出。",
       );
-      if (audio.has(path) && media.size > maxEncodedBytes && media.type !== "audio/wav")
+      if (need.sound != null && media.size > maxEncodedBytes && media.type !== "audio/wav")
         throw new Error(label + "含声音且超过 96 MiB，浏览器无法整段解码，请缩短原件或使用桌面版。");
+      const coverage = await this.wait(
+        cameraCoverage(media, need),
+        label + "的文件头不可读，请重新连接原件。",
+      );
+      if (coverage === "missing")
+        throw new Error(label + "尚未复制完整，所选位置缺少画面或声音。请重新复制原件，或缩短选段。");
+      if (coverage === "covered" && need.sound != null)
+        this.partial.set(path, Math.round(need.sound * sampleRate));
       // Keep the native File or original Blob for random access where possible.
       this.files.set(path, media.type === file.type ? file : media);
       await this.step((5 * this.files.size) / required.size);
@@ -185,5 +216,6 @@ export class RenderJob {
     // Native decodeAudioData may settle after cancellation. That completion
     // must not retain references to the whole project's source media.
     this.files.clear();
+    this.partial.clear();
   }
 }
