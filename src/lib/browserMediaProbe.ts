@@ -1,4 +1,5 @@
 import type { Asset, AssetKind } from "../types/vedia";
+import { cacheBrowserPreview } from "./browserMedia";
 import { uid } from "./time";
 import { drawDecodedFrame, frameRetryMs, mountFrameDecoder } from "./browserMediaFrame";
 import { waveform } from "./browserMediaWaveform";
@@ -40,12 +41,38 @@ export async function mediaSource(file: File, kind: AssetKind) {
 
 const posterTime = (video: HTMLVideoElement) => Math.min(1, video.duration / 5);
 
-function waitForMedia(el: HTMLMediaElement | HTMLImageElement, url: string, signal: AbortSignal) {
+class StalledCamera extends Error {
+  constructor(
+    readonly width: number,
+    readonly height: number,
+  ) {
+    super("无法同时读取画面与同期声。");
+  }
+}
+
+function waitForMedia(
+  el: HTMLMediaElement | HTMLImageElement,
+  url: string,
+  signal: AbortSignal,
+  detectStall: boolean,
+) {
   return new Promise<void>((resolve, reject) => {
     let sampled = false,
       endRequested = false;
+    let readyForSeek = false;
+    let settle: number | undefined;
     const events = ["load", "loadedmetadata", "loadeddata", "durationchange", "seeked", "canplay"];
+    const stall =
+      detectStall && el instanceof HTMLVideoElement
+        ? window.setTimeout(() => {
+            if (el.readyState || !el.videoWidth || !el.videoHeight || !hasAudio(el) || el.error) return;
+            cleanup();
+            reject(new StalledCamera(el.videoWidth, el.videoHeight));
+          }, 1000)
+        : undefined;
     const cleanup = () => {
+      window.clearTimeout(stall);
+      window.clearTimeout(settle);
       signal.removeEventListener("abort", fail);
       el.removeEventListener("error", fail);
       for (const name of events) el.removeEventListener(name, check);
@@ -76,6 +103,16 @@ function waitForMedia(el: HTMLMediaElement | HTMLImageElement, url: string, sign
         if (el instanceof HTMLVideoElement && el.duration >= 0.1) {
           if (!el.videoWidth || !el.videoHeight) return fail();
           if (!sampled) {
+            // WebKit can complete a seek made inside its first loadeddata
+            // callback without replacing the opening pixels. Let the decoder
+            // finish presenting that frame before requesting the poster.
+            if (!readyForSeek && "audioTracks" in el) {
+              settle ??= window.setTimeout(() => {
+                readyForSeek = true;
+                check();
+              }, 8);
+              return;
+            }
             sampled = true;
             try {
               el.currentTime = posterTime(el);
@@ -191,6 +228,7 @@ async function inspect(
   kind: AssetKind,
   register: Register,
   signal: AbortSignal,
+  detectStall = true,
 ): Promise<Metadata> {
   if (signal.aborted) throw new DOMException("已取消", "AbortError");
   const el =
@@ -219,7 +257,7 @@ async function inspect(
   };
   signal.addEventListener("abort", release, { once: true });
   try {
-    await waitForMedia(el, url, signal);
+    await waitForMedia(el, url, signal, detectStall && file.size <= 32 * 1024 * 1024);
     const seconds = el instanceof HTMLImageElement ? 3 : el.duration;
     const duration_us = Math.round(seconds * 1e6);
     if (!Number.isSafeInteger(duration_us) || duration_us < 100_000)
@@ -257,11 +295,12 @@ export async function probeBrowserAsset(
   kind: AssetKind,
   reserve: Register,
   signal: AbortSignal,
+  onPreview?: (percent: number) => void,
 ): Promise<Asset> {
   if (signal.aborted) throw new DOMException("已取消", "AbortError");
   const controller = new AbortController();
   const stop = () => controller.abort();
-  const timer = window.setTimeout(stop, 20_000);
+  let timer = window.setTimeout(stop, 20_000);
   const aborted = new Promise<never>((_, reject) => {
     controller.signal.onabort = () => reject(new Error("读取超时，请检查文件或换用其他格式。"));
   });
@@ -273,10 +312,40 @@ export async function probeBrowserAsset(
   try {
     const bytes = await Promise.race([mediaSource(file, kind), aborted]);
     const source_path = register(bytes);
-    const meta = await Promise.race([
-      inspect(bytes, source_path, kind, register, controller.signal),
-      aborted,
-    ]);
+    let meta: Metadata;
+    try {
+      meta = await Promise.race([
+        inspect(bytes, source_path, kind, register, controller.signal),
+        aborted,
+      ]);
+    } catch (error) {
+      if (!(error instanceof StalledCamera) || controller.signal.aborted) throw error;
+      const { width, height } = error;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(stop, 90_000);
+      onPreview?.(0);
+      const { cameraPreview } = await Promise.race([import("./browserCameraPreview"), aborted]);
+      const { blob, durationUs } = await Promise.race([
+        cameraPreview(bytes, file.name, width, height, controller.signal, onPreview),
+        aborted,
+      ]);
+      const url = URL.createObjectURL(blob);
+      try {
+        // Validate both tracks in the actual playback engine before the
+        // batch can commit. Never advertise a silent or unplayable proxy.
+        const result = await Promise.race([
+          inspect(blob, url, "video", register, controller.signal, false),
+          aborted,
+        ]);
+        if (!result.has_audio || Math.abs(result.duration_us - durationUs) > 50000)
+          throw new Error(unsupported);
+        if (controller.signal.aborted) throw error;
+        cacheBrowserPreview(source_path, blob);
+        meta = { ...result, width, height, duration_us: durationUs };
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
     return { id: uid(), kind, file_name: file.name, source_path, ...meta };
   } catch (error) {
     const message =

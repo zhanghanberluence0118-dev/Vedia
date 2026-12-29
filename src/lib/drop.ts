@@ -82,7 +82,18 @@ async function importMedia(source: Source): Promise<string | undefined> {
     before.setBusy(label, { cancel, percent });
   }
   function start() {
-    const options = { signal, onProgress };
+    const options = {
+      signal,
+      onProgress,
+      onPreview(item: number, total: number, percent: number) {
+        if (signal.aborted || !owns()) return;
+        progress = -1;
+        before.setBusy("正在生成兼容预览" + (total > 1 ? " · " + item + " / " + total : "") + "…", {
+          cancel,
+          percent,
+        });
+      },
+    };
     if (source.kind === "browser") return importBrowserFiles(source.files, options);
     if (source.kind === "native") return probePaths(source.paths);
     const mode = !music && source.slot === "picture" ? "video" : "audio";

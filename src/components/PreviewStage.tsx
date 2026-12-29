@@ -179,6 +179,11 @@ export function PreviewStage({
         }
       >
         <ShotTitle shot={shot} locate={locate} />
+        {!preview.canPrepare && preview.status === "proxy" && (
+          <span className="viewer-proxy" title={preview.message}>
+            兼容预览
+          </span>
+        )}
         {preview.canPrepare && preview.status !== "original" && (
           <button
             className="viewer-proxy"

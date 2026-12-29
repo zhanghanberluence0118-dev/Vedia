@@ -258,3 +258,18 @@ test("真实视频解码失败会切到可播放和定位的预览", async ({ pa
   await expect(main).toHaveAttribute("data-status", "proxy");
   expect(await jobCount(page)).toBe(1);
 });
+
+test("拷贝中断时指出原片尚未复制完整，重试可重新读片", async ({ page }) => {
+  await setup(page);
+  const main = page.getByTestId("playback-0");
+  await page.evaluate(() => {
+    const p = (window as any).proxy;
+    p.monitors[0].onError();
+    p.jobs[0].reject({ code: "preview_failed", message: "原片尚未复制完整，请核对文件后重试。" });
+  });
+  await expect(main).toHaveText("原片尚未复制完整，请核对文件后重试。");
+  await page.evaluate(() => {
+    void (window as any).proxy.monitors[0].prepare();
+  });
+  await expect.poll(() => jobCount(page)).toBe(2);
+});

@@ -193,3 +193,136 @@ test("同期声、迟到的画面与短音轨不会打断选段。逐帧对照�
       ).toBe(true);
   }
 });
+
+test("相机素材可以原声播放、打包重开和彻底释放，工程里只存原件", async ({ page }, info) => {
+  test.setTimeout(60_000);
+  await page.goto("/");
+  const { data, name } = delayedCamera(info, "同步检查.mp4", 0, 0.333);
+  const opened = await page.evaluate(
+    async ({ data, name }) => {
+      const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+      const { importBrowserFiles, getBrowserPreview } = await import("/src/lib/browserMedia.ts");
+      const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+      const progress: number[] = [];
+      const batch = await importBrowserFiles([new File([bytes], name)], {
+        signal: new AbortController().signal,
+        onPreview: (_i: number, _total: number, percent: number) => progress.push(percent),
+      });
+      const state = store.getState();
+      state.attachAssetsToShot(state.selectedShotId, "picture", batch);
+      const source = batch[0].source_path;
+      return { source, usedProxy: !!getBrowserPreview(source), progress, hasSound: batch[0].has_audio };
+    },
+    { data, name },
+  );
+  expect(opened.hasSound).toBe(true);
+  expect(opened.usedProxy).toBe(opened.progress.length > 0);
+  if (opened.usedProxy) expect(opened.progress.at(-1)).toBeGreaterThan(90);
+  async function verify() {
+    await page.waitForFunction(
+      () => {
+        const video = document.querySelector<HTMLVideoElement>(".viewer-content video");
+        return video && video.readyState >= 2 && video.videoWidth > 0 && !video.seeking;
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+    const result = await page.evaluate(async (data) => {
+      const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+      const { getBrowserBlob, getBrowserPreview } = await import("/src/lib/browserMedia.ts");
+      const [a] = store.getState().project.assets;
+      const source = a.source_path;
+      const preview = getBrowserPreview(source);
+      const video = document.querySelector<HTMLVideoElement>(".viewer-content video")!;
+      const raw = new Uint8Array(await getBrowserBlob(source).arrayBuffer());
+      const expected = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+      video.muted = true;
+      await video.play();
+      const start = video.currentTime;
+      for (let i = 0; i < 60 && video.currentTime < start + 0.08; i++)
+        await new Promise((r) => setTimeout(r, 30));
+      video.pause();
+      return {
+        source,
+        advanced: video.currentTime >= start + 0.08,
+        playable: video.src === (preview ?? source),
+        original: raw.byteLength === expected.byteLength && raw.every((v, i) => v === expected[i]),
+        decoders: document.querySelectorAll("[data-frame-decoder]").length,
+      };
+    }, data);
+    expect(result).toMatchObject({ advanced: true, playable: true, original: true });
+    return result.source;
+  }
+  expect(await verify()).toBe(opened.source);
+  await page.evaluate(async () => {
+    const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    const { readBrowserProject, bundleProject } = await import("/src/lib/browserProject.ts");
+    const pkg = await bundleProject(store.getState().project);
+    const opened = await readBrowserProject(pkg);
+    store.getState().loadProject(opened.project, null);
+  });
+  const second = await verify();
+  expect(second).not.toBe(opened.source);
+  await page.evaluate(async () => {
+    const { useWorkbenchStore: store, blankProject } = await import("/src/store/useWorkbenchStore.ts");
+    store.getState().loadProject(blankProject(), null);
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async (sources) => {
+          const { getBrowserBlob, getBrowserPreview } = await import("/src/lib/browserMedia.ts");
+          return sources.every((s) => !getBrowserBlob(s) && !getBrowserPreview(s));
+        },
+        [opened.source, second],
+      ),
+    )
+    .toBe(true);
+});
+
+test("兼容预览在编码开始后取消时释放解码器和临时地址，不能保留半份作品", async ({ page }, info) => {
+  await page.goto("/");
+  const { data, name } = delayedCamera(info, "cancel.mp4", 0.333, 0);
+  const result = await page.evaluate(
+    async ({ data, name }) => {
+      const { cameraPreview } = await import("/src/lib/browserCameraPreview.ts");
+      const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+      const original = new File([bytes], name, { type: "video/mp4" });
+      const create = URL.createObjectURL;
+      const revoke = URL.revokeObjectURL;
+      const urls = new Set<string>();
+      URL.createObjectURL = (blob) => {
+        const url = create(blob);
+        urls.add(url);
+        return url;
+      };
+      URL.revokeObjectURL = (url) => {
+        urls.delete(url);
+        revoke(url);
+      };
+      const controller = new AbortController();
+      let error = "",
+        step = 0;
+      try {
+        await cameraPreview(original, name, 160, 90, controller.signal, (percent: number) => {
+          step = percent;
+          if (step >= 26) controller.abort();
+        });
+      } catch (e) {
+        error = (e as Error).name;
+      } finally {
+        URL.createObjectURL = create;
+        URL.revokeObjectURL = revoke;
+      }
+      return {
+        error,
+        step,
+        decoders: document.querySelectorAll("[data-frame-decoder]").length,
+        urls: urls.size,
+      };
+    },
+    { data, name },
+  );
+  expect(result.step).toBeGreaterThanOrEqual(26);
+  expect(result).toMatchObject({ error: "AbortError", decoders: 0, urls: 0 });
+});

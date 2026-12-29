@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { memo, useEffect, useState } from "react";
 import { isTauriEnv } from "../lib/api";
+import { getBrowserPreview } from "../lib/browserMedia";
 import { sampleSheet } from "../lib/sampleMedia";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { AssembledShot } from "../types/vedia";
@@ -31,7 +32,7 @@ async function decode(task: Task) {
   }
   const controller = (task.controller = new AbortController());
   const { localFilmstrip } = await import("./localFilmstrip");
-  return localFilmstrip(path, startUs, endUs, controller.signal);
+  return localFilmstrip(getBrowserPreview(path) ?? path, startUs, endUs, controller.signal);
 }
 
 async function drain() {

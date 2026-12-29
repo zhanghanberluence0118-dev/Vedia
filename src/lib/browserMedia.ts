@@ -20,6 +20,20 @@ export function localMediaKind(name: string) {
 // Only revoke URLs we created. Sample clips, other tabs and export downloads
 // use their own URL lifetimes, even when the underlying bytes are identical.
 const files = new Map<string, Blob>();
+// Disposable previews share the original URL's lifetime. Only the original
+// is visible through getBrowserBlob (recovery, packages and exports).
+const previews = new Map<string, string>();
+export function getBrowserPreview(source: string) {
+  return previews.get(source);
+}
+export function cacheBrowserPreview(source: string, preview: Blob) {
+  if (!files.has(source)) return;
+  const existing = previews.get(source);
+  if (existing) return existing;
+  const url = URL.createObjectURL(preview);
+  previews.set(source, url);
+  return url;
+}
 const managed = new Set<string>();
 // The same File can be dropped into several shots. A different File with
 // identical name, size and timestamp can have completely different pixels.
@@ -38,6 +52,11 @@ export function releaseBrowserBlobs(urls: Iterable<string>) {
   for (const url of urls) {
     if (!files.delete(url)) continue;
     managed.delete(url);
+    const preview = previews.get(url);
+    if (preview) {
+      previews.delete(url);
+      URL.revokeObjectURL(preview);
+    }
     URL.revokeObjectURL(url);
   }
 }
@@ -111,6 +130,7 @@ export function observeBrowserMedia(store: typeof useWorkbenchStore) {
 interface ImportOptions {
   signal: AbortSignal;
   onProgress?: (completed: number, total: number) => void;
+  onPreview?: (item: number, total: number, percent: number) => void;
 }
 
 let active: { controller: AbortController; owned: boolean; borrowed: Set<string> } | undefined;
@@ -247,7 +267,9 @@ async function importMedia(
       const hit = unique.get(file) ?? reuse(file, kinds[i], borrowed);
       const asset = hit
         ? { ...hit, id: uid() }
-        : await probeBrowserAsset(file, kinds[i], reserve, signal);
+        : await probeBrowserAsset(file, kinds[i], reserve, signal, (percent) =>
+            options?.onPreview?.(i + 1, batch.length, percent),
+          );
       unique.set(file, asset);
       assets.push(asset);
       if (!signal.aborted && i + 1 < batch.length) options?.onProgress?.(i + 1, batch.length);

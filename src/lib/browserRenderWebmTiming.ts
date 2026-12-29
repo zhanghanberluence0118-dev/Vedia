@@ -144,6 +144,7 @@ function inspect(view: DataView<ArrayBuffer>, file: Blob): PictureTiming | "more
     start,
     end,
     movieSeconds,
+    fps: interval > 0 ? 1 / interval : undefined,
     anchor: (seconds: number) => anchor(seconds) - start,
     originalAnchor: anchor,
   };

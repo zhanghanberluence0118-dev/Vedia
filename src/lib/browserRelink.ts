@@ -64,7 +64,10 @@ export async function reviewLocalFiles(
       report("核对素材 " + (i + 1) + " / " + rows.length + " · " + file.name);
       try {
         const source =
-          probed.get(file) ?? (await probeBrowserAsset(file, row.original.kind, register, signal));
+          probed.get(file) ??
+          (await probeBrowserAsset(file, row.original.kind, register, signal, (percent) => {
+            if (!signal.aborted) report("正在生成兼容预览 · " + percent + "% · " + file.name);
+          }));
         probed.set(file, source);
         const candidate = replacementFor(row.original, source);
         row.issue = replacementIssue(row.original, candidate, index.get(row.original.id) ?? []);

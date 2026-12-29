@@ -49,6 +49,8 @@ export interface PictureTiming {
   start: number;
   end?: number;
   movieSeconds?: number;
+  /** Known constant source cadence, when available for lightweight playback. */
+  fps?: number;
   /** Map an absolute sample time to the private or original decoder clock. */
   anchor?: FrameAnchor;
   originalAnchor?: FrameAnchor;
@@ -266,7 +268,12 @@ export async function pictureTiming(file: Blob): Promise<PictureTiming> {
     const clock = pictureClock(movie);
     if (!clock) return fallback;
     const { start, end, movieSeconds, anchor, originalAnchor, video } = clock;
-    const span = { start, end, movieSeconds, originalAnchor };
+    const table = children(children(video.media, "minf")[0], "stbl")[0];
+    const durations = children(table, "stts")[0];
+    const delta =
+      durations?.byteLength === 16 && durations.getUint32(4) === 1 ? durations.getUint32(12) : 0;
+    const fps = delta ? video.rate / delta : undefined;
+    const span = { start, end, movieSeconds, originalAnchor, fps };
     if (!clock.isolate) return { ...span, anchor: originalAnchor, source: file };
     // WebKit can stall before loadedmetadata on delayed camera tracks.
     // Hide sound only in this decoder's private copy of the movie header.

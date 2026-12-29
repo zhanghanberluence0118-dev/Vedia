@@ -3,6 +3,7 @@ import { useMemo, useSyncExternalStore, type SyntheticEvent } from "react";
 import type { Asset } from "../types/vedia";
 import { isTauriEnv, toPlayableUrl } from "./api";
 import { uid } from "./time";
+import { cacheBrowserPreview, getBrowserBlob, getBrowserPreview } from "./browserMedia";
 
 export interface PreviewCacheStatus {
   files: number;
@@ -49,6 +50,17 @@ function failureMessage(error: unknown): string {
   switch (code) {
     case "file_not_found":
       return "找不到原片，请在素材管理中重新连接。";
+    case "preview_failed":
+      // Only surface known application guidance, never FFmpeg diagnostics,
+      // which can contain local paths and long decoder logs.
+      if (
+        error &&
+        typeof error === "object" &&
+        "message" in error &&
+        error.message === "原片尚未复制完整，请核对文件后重试。"
+      )
+        return error.message;
+      return "无法生成轻量预览，请检查原片后重试。";
     case "preview_cache":
       return "无法写入预览缓存，请检查磁盘空间和访问权限。";
     case "preview_large":
@@ -65,6 +77,7 @@ function failureMessage(error: unknown): string {
   }
 }
 
+const compatibleNote = "正在播放本地兼容预览，打包与导出使用原片。";
 const proxyNote = "正在播放轻量预览，导出使用原片。";
 const originalError = "原片无法播放，请重试轻量预览或重新连接素材。";
 
@@ -80,7 +93,11 @@ function createPlayer(asset: Asset | null | undefined, desktop: boolean) {
   let refresh = false;
   let originalFailed = false;
   let job: string | null = null;
-  let view: View = { url: original, status: "original", message: "" };
+  const compatible = !desktop && getBrowserPreview(source);
+  let view: View = compatible
+    ? { url: compatible, status: "proxy", message: compatibleNote }
+    : { url: original, status: "original", message: "" };
+  let stopCheck: (() => void) | undefined;
   const listeners = new Set<() => void>();
 
   function show(next: View) {
@@ -89,6 +106,8 @@ function createPlayer(asset: Asset | null | undefined, desktop: boolean) {
   }
 
   function cancel() {
+    stopCheck?.();
+    stopCheck = undefined;
     const jobId = job;
     job = null;
     if (jobId && isTauriEnv()) {
@@ -145,6 +164,10 @@ function createPlayer(asset: Asset | null | undefined, desktop: boolean) {
       if (el.getAttribute("src") !== view.url || (el.currentSrc && el.currentSrc !== el.src)) return;
     }
     if (view.status === "proxy") {
+      if (!desktop) {
+        show({ url: null, status: "error", message: "兼容预览无法播放，请在桌面版重新连接原片。" });
+        return;
+      }
       refresh = true;
       show({ ...view, status: "error", message: "轻量预览无法播放，请重新生成或切回原片。" });
       return;
@@ -169,8 +192,62 @@ function createPlayer(asset: Asset | null | undefined, desktop: boolean) {
     if (job || view.url !== original) returnToOriginal();
   }
 
+  // Packages and drafts store original bytes, never a private browser
+  // preview. Rebuild one only when a mounted player actually stalls, not
+  // for every unused take in a newly opened production.
+  function checkPlayback() {
+    if (
+      desktop ||
+      view.status !== "original" ||
+      asset?.kind !== "video" ||
+      !asset.has_audio ||
+      !original
+    )
+      return;
+    const file = getBrowserBlob(source);
+    if (!file || file.size > 32 * 1024 * 1024 || !("audioTracks" in HTMLMediaElement.prototype)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = window.setTimeout(async () => {
+      if (signal.aborted || view.status !== "original") return;
+      const camera = Array.from(document.querySelectorAll("video")).find(
+        (el) =>
+          el.getAttribute("src") === original &&
+          el.readyState === 0 &&
+          !el.error &&
+          el.videoWidth &&
+          el.videoHeight,
+      );
+      if (!camera) return;
+      const cached = getBrowserPreview(source);
+      if (cached) return show({ url: cached, status: "proxy", message: compatibleNote });
+      const { videoWidth, videoHeight } = camera;
+      show({ url: null, status: "preparing", message: "正在生成兼容预览…" });
+      try {
+        const { cameraPreview } = await import("./browserCameraPreview");
+        const { blob } = await cameraPreview(file, asset.file_name, videoWidth, videoHeight, signal);
+        if (signal.aborted) return;
+        const url = cacheBrowserPreview(source, blob);
+        if (!url) throw Error();
+        show({ url, status: "proxy", message: compatibleNote });
+      } catch {
+        if (!signal.aborted)
+          show({
+            url: null,
+            status: "error",
+            message: "无法播放这段画面和同期声，请在桌面版生成轻量预览。",
+          });
+      }
+    }, 1200);
+    stopCheck = () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }
+
   function subscribe(notify: () => void) {
     listeners.add(notify);
+    if (listeners.size === 1) checkPlayback();
     if (canPrepare) resetPlayers.add(reset);
     return () => {
       listeners.delete(notify);
@@ -220,7 +297,8 @@ function playerFor(asset: Asset | null | undefined, desktop: boolean) {
 /** Passive trims and skimmers may reuse a proxy without starting a job. */
 export function getPreviewUrl(asset: Asset | null | undefined): string | null {
   const view = asset && currentPlayer(asset, isTauriEnv())?.getSnapshot();
-  return view?.status === "proxy" ? view.url : toPlayableUrl(asset?.source_path);
+  if (view?.status === "proxy") return view.url;
+  return (asset && getBrowserPreview(asset.source_path)) ?? toPlayableUrl(asset?.source_path);
 }
 
 /** Keep disposable playback state out of the v2 document and undo history. */
