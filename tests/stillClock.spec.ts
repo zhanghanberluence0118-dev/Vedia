@@ -77,7 +77,7 @@ test("MP4 和 MOV 同时保留错位起点、稀疏长持帧和较长的音尾�
     expect(timing.start).toBeCloseTo(start, 5);
     expect(timing.end).toBeCloseTo(start + length, 4);
     expect(Math.abs(timing.movieSeconds! - Number(format.duration))).toBeLessThan(0.002);
-    expect(timing.source === file).toBe(v === "0");
+    expect(timing.source).not.toBe(file);
     const isolated = new Uint8Array(await timing.source.arrayBuffer());
     expect(isolated.length).toBe(bytes.length);
     expect(payload(isolated).equals(payload(bytes))).toBe(true);

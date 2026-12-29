@@ -16,6 +16,7 @@ function uint(view: DataView, start: number, end: number, mask = 255) {
 function* elements(view: DataView, range: Range) {
   let i = range.start;
   while (i < range.end) {
+    const offset = i;
     const idBytes = width(view.getUint8(i));
     if (idBytes > 4 || i + idBytes >= range.end) return;
     const id = uint(view, i, i + idBytes);
@@ -25,7 +26,7 @@ function* elements(view: DataView, range: Range) {
     if (sizeBytes > 8 || start > range.end) return;
     const size = uint(view, i, start, 255 >> sizeBytes);
     const end = size === 2 ** (7 * sizeBytes) - 1 ? range.end : Math.min(range.end, start + size);
-    if (end > start) yield { id, start, end };
+    if (end > start) yield { id, offset, start, end };
     i = end;
   }
 }

@@ -25,10 +25,10 @@ test("CFR、稀疏镜头和错开起点的相机素材按成片时钟逐格核�
     const result = await page.evaluate(
       async ({ bytes, samples, type }) => {
         const { renderStill } = await import("/src/lib/stillBrowser.ts");
-        const { pictureSource } = await import("/src/lib/browserRenderTiming.ts");
+        const { pictureTiming } = await import("/src/lib/browserRenderTiming.ts");
         const data = Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0));
         const file = new File([data], type + ".mp4", { type: "video/mp4" });
-        const adapted = await pictureSource(file);
+        const adapted = (await pictureTiming(file)).source;
         const asset = {
           kind: "video",
           file_name: file.name,
@@ -61,7 +61,7 @@ test("CFR、稀疏镜头和错开起点的相机素材按成片时钟逐格核�
           unchanged: original.every((v, i) => v === data[i]),
           sameLength: adapted.size === file.size,
           isolated: adapted !== file,
-          fallback: (await pictureSource(short)) === short,
+          fallback: (await pictureTiming(short)).source === short,
           decoders: document.querySelectorAll("[data-frame-decoder]").length,
         };
       },

@@ -2,7 +2,7 @@ import type { Asset } from "../types/vedia";
 import { copyDescription, type RenderJob } from "./browserRenderJob";
 import { paintPicture, seekFrame, withMedia } from "./browserRenderMedia";
 import type { BrowserRenderPlan, RenderTimeline } from "./browserRenderPlan";
-import { frameAnchor } from "./browserRenderTiming";
+import { pictureTiming, type FrameAnchor } from "./browserRenderTiming";
 
 export interface PicturePacket {
   at: number;
@@ -160,29 +160,49 @@ export async function renderPictures(
       const { asset } = clip;
       if (asset?.kind === "video") {
         const message = "无法读取「" + asset.file_name + "」的选定画面，请检查文件或使用桌面版。";
-        const anchor = await job.wait(frameAnchor(job.source(asset)), message);
-        await withMedia(asset, job, async (video) => {
-          if (video.duration * 1e6 + 1000 < clip.requiredEndUs) throw new Error(message);
-          const stop = Math.min(video.duration, clip.sourceEndUs / 1e6);
-          let last = -1;
-          const initial = capture(video);
-          let previous = initial?.timestamp;
-          initial?.close();
-          for (let i = 0; i < clip.frames; i++) {
-            // Sample the CFR cell center from the source origin, matching
-            // the desktop fps filter even when a VFR frame spans the cut.
-            const center = (clip.sourceFrame + i + 0.5) / fps;
-            const sample = Math.max(0, Math.min(stop, center) - 0.000001);
-            const target = anchor ? anchor(sample) : sample;
-            if (target !== last) {
-              await seekFrame(video, target, job, message);
-              if (Math.abs(video.currentTime - target) > 1 / fps) throw new Error(message);
-              previous = await paintFrame(ctx, video, job, message, target, previous);
-              last = target;
-            }
-            await encode(i === 0);
-          }
-        });
+        const original = job.source(asset);
+        const timing = await job.wait(pictureTiming(original), message);
+        const firstIndex = index;
+        const read = (source: Blob, anchor?: FrameAnchor) =>
+          withMedia(
+            asset,
+            job,
+            async (video) => {
+              // The picture-only decoder may have a shorter duration or zero
+              // origin. Cuts, held edges and camera audio use the movie clock.
+              const duration = timing.movieSeconds ?? video.duration;
+              if (duration * 1e6 + 1000 < clip.requiredEndUs) throw new Error(message);
+              const stop = Math.min(duration, clip.sourceEndUs / 1e6);
+              let last = -1;
+              const initial = capture(video);
+              let previous = initial?.timestamp;
+              initial?.close();
+              for (let i = 0; i < clip.frames; i++) {
+                // Sample the CFR cell center from the source origin, matching
+                // the desktop fps filter even when a VFR frame spans the cut.
+                const center = (clip.sourceFrame + i + 0.5) / fps;
+                const sample = Math.max(0, Math.min(stop, center) - 0.000001);
+                const target = anchor ? anchor(sample) : sample;
+                if (target !== last) {
+                  await seekFrame(video, target, job, message);
+                  if (Math.abs(video.currentTime - target) > 1 / fps) throw new Error(message);
+                  previous = await paintFrame(ctx, video, job, message, target, previous);
+                  last = target;
+                }
+                await encode(i === 0);
+              }
+            },
+            source,
+          );
+        try {
+          await read(timing.source, timing.anchor);
+        } catch (error) {
+          // Retry an unsupported private header only before handing any
+          // frames to the encoder. A cancelled job must never restart.
+          job.check();
+          if (original === timing.source || index !== firstIndex) throw error;
+          await read(original, timing.originalAnchor);
+        }
       } else {
         if (asset) await still(ctx, asset, job);
         else ctx.fillRect(0, 0, width, height);

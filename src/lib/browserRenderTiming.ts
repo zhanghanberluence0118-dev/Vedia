@@ -1,3 +1,5 @@
+import { webmPictureTiming } from "./browserRenderWebmTiming";
+
 /** A held frame must stay visible through the whole PTS interval. Some
  * HTML video backends instead seek to the next frame in a sparse MP4.
  * Read only an ordinary movie's timing metadata, never its sample payload.
@@ -166,7 +168,6 @@ function pictureClock(movie: View) {
   const audio: number[] = [];
   let soundStart = Infinity,
     soundEnd = 0,
-    delayed = false,
     at = 0;
   for (let i = 0; at < movie.byteLength && i < 256; i++) {
     const entry = box(movie, at);
@@ -188,7 +189,6 @@ function pictureClock(movie: View) {
         const begin = Math.round(sound.start * sound.rate) / sound.rate;
         soundStart = Math.min(soundStart, begin);
         soundEnd = Math.max(soundEnd, begin + sound.seconds);
-        delayed ||= sound.start > 0;
       }
     }
     at = entry.end;
@@ -204,7 +204,10 @@ function pictureClock(movie: View) {
   const start = base - origin,
     end = start + length;
   const movieSeconds = clock.seconds - origin;
-  const isolate = video.start > 0 || delayed;
+  // Seeking past the last audio packet can stop an otherwise intact
+  // video on WebKit, even without an initial gap. Sound is decoded once
+  // by the mixer, so never make the picture seek depend on those packets.
+  const isolate = video.start > 0 || audio.length > 0;
   const adjust = isolate || movieSeconds > end + 0.001;
   const cell = cellAnchor(video, length, adjust);
   const anchor: FrameAnchor | undefined = cell
@@ -252,7 +255,9 @@ function setLength(view: View, short: number, long: number, value: number) {
   else throw RangeError();
 }
 
-async function inspect(file: Blob, mode: "original" | "mute" | "picture"): Promise<PictureTiming> {
+/** Map movie times to safe seeks in a local picture stream. */
+export async function pictureTiming(file: Blob): Promise<PictureTiming> {
+  if (file.type === "video/webm") return webmPictureTiming(file);
   const fallback = { source: file, start: 0 };
   try {
     const header = await movieHeader(file);
@@ -262,39 +267,22 @@ async function inspect(file: Blob, mode: "original" | "mute" | "picture"): Promi
     if (!clock) return fallback;
     const { start, end, movieSeconds, anchor, originalAnchor, video } = clock;
     const span = { start, end, movieSeconds, originalAnchor };
-    if (!clock.isolate || mode === "original" || (mode === "mute" && !clock.audio.length))
-      return { ...span, anchor: originalAnchor, source: file };
+    if (!clock.isolate) return { ...span, anchor: originalAnchor, source: file };
     // WebKit can stall before loadedmetadata on delayed camera tracks.
     // Hide sound only in this decoder's private copy of the movie header.
     // No original bytes are rewritten or media samples copied.
     for (const type of clock.audio) movie.setUint32(type, 0x66726565); // free
-    if (mode === "picture") {
-      // Keeping an empty leading edit can make tail seeks return frame 0.
-      // Anchor on the original clock but seek the isolated stream from zero.
-      if (video.start > 0 && video.edit) setLength(video.edit, 8, 8, 0);
-      const units = Math.round(video.seconds * clock.rate);
-      setLength(clock.mvhd, 16, 24, units);
-      setLength(clock.tkhd, 20, 28, units);
-    }
+    // Keeping an empty leading edit can make tail seeks return frame 0.
+    // Anchor on the original clock but seek the isolated stream from zero.
+    if (video.start > 0 && video.edit) setLength(video.edit, 8, 8, 0);
+    const units = Math.round(video.seconds * clock.rate);
+    setLength(clock.mvhd, 16, 24, units);
+    setLength(clock.tkhd, 20, 28, units);
     const source = new Blob([file.slice(0, offset), movie, file.slice(offset + movie.byteLength)], {
       type: file.type,
     });
-    return { ...span, anchor: mode === "picture" ? anchor : originalAnchor, source };
+    return { ...span, anchor, source };
   } catch {
     return fallback;
   }
-}
-
-/** Original sample time to a safe seek in a local visual stream. */
-export function pictureTiming(file: Blob) {
-  return inspect(file, "picture");
-}
-
-export async function frameAnchor(file: Blob) {
-  return (await inspect(file, "original")).originalAnchor;
-}
-
-/** A muted copy which retains the original movie clock for inspection. */
-export async function pictureSource(file: Blob) {
-  return (await inspect(file, "mute")).source;
 }
