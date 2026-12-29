@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { openEpisode } from "./episode";
+import { openEpisode, openThreeShots } from "./episode";
 
 const timeline = (page: Page) => page.getByRole("region", { name: "粗剪时间线" });
 const ruler = (page: Page) => timeline(page).getByRole("slider", { name: "时间标尺" });
@@ -36,7 +36,7 @@ async function command(page: Page, name: string) {
 }
 
 test("标尺按帧吸附，Alt 可绕过，取消拖动恢复位置，方向键精调", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   const axis = ruler(page);
   const cut = { x: 12 + 3 * 72 - 4, y: 10 };
   await axis.click({ position: cut });
@@ -65,7 +65,7 @@ test("标尺按帧吸附，Alt 可绕过，取消拖动恢复位置，方向键�
 });
 
 test("反向框选包含首尾帧，标记点击不漂移，拖动按相对距离调整", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   const rect = (await ruler(page).boundingBox())!;
   const x = rect.x + 12;
   const y = rect.y + 10;
@@ -106,7 +106,7 @@ test("反向框选包含首尾帧，标记点击不漂移，拖动按相对距�
 });
 
 test("多选拖动保留镜内位置和标记，一次撤销，取消拖动保留选区", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   const track = clips(page);
   await track.first().click();
   await track.last().click({ modifiers: ["Shift"] });
@@ -151,7 +151,7 @@ test("多选拖动保留镜内位置和标记，一次撤销，取消拖动保�
 });
 
 test("键盘移动和右键操作使用相同选区，取消批量删除不写历史", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   const track = clips(page);
   await track.first().click();
   await page.keyboard.press("Shift+ArrowRight");
@@ -247,7 +247,7 @@ test("精修可输入帧偏移，输入期间不触发时间线快捷键", async
 });
 
 test("滚轮以鼠标位置缩放，平移保持暂停位置，命令和键盘共同控制视图", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   const view = timeline(page).locator(".vtl-scroll");
   const rect = (await view.boundingBox())!;
   await expect(timeline(page).getByLabel("时间线缩放")).toHaveAttribute(

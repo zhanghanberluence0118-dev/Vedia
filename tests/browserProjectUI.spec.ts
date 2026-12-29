@@ -83,7 +83,7 @@ test("浏览器下载的工程包含所有候选、缩略图和声音，重开�
     }
   }
   await page.goto("/");
-  await expect(name(page)).toHaveValue("未命名 AI 短剧");
+  await expect(name(page)).toHaveValue("未命名工程");
   await choose(page, path);
   await expect(name(page)).toHaveValue("成片 / 北海道");
   await expect.poll(() => inspect(page)).toMatchObject({ first: cut.first, edits: 0, busy: null });
@@ -150,7 +150,7 @@ test("错误工程和被拒绝的替换不修改当前剪辑，取消选择器�
 
 test("单独的工程说明仅保留剪点和文件名，不使用其中的地址或缩略图请求网络", async ({ page }, info) => {
   await page.goto("/");
-  await expect(name(page)).toHaveValue("未命名 AI 短剧");
+  await expect(name(page)).toHaveValue("未命名工程");
   const requests: string[] = [];
   await page.route("**/should-not-load/**", (r) => {
     requests.push(r.request().url());
@@ -225,7 +225,7 @@ async function mediaPanel(page: Page) {
 test("混合批量重连图片与声音保留原有定格长度，整批撤销后再做仍可完整打包", async ({ page }, info) => {
   const original = await tide();
   await page.goto("/");
-  await expect(name(page)).toHaveValue("未命名 AI 短剧");
+  await expect(name(page)).toHaveValue("未命名工程");
   await choose(page, join(root, "project.vedia.json"));
   await expect(name(page)).toHaveValue("晚潮");
   const offline = await inspect(page);
@@ -256,7 +256,7 @@ test("混合批量重连图片与声音保留原有定格长度，整批撤销�
 
 test("重连不猜测同名文件，预检返回或放弃会回收暂存的本地预览", async ({ page }) => {
   await page.goto("/");
-  await expect(name(page)).toHaveValue("未命名 AI 短剧");
+  await expect(name(page)).toHaveValue("未命名工程");
   await choose(page, join(root, "project.vedia.json"));
   await expect(name(page)).toHaveValue("晚潮");
   const offline = await inspect(page);

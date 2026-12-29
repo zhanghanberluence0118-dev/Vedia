@@ -14,7 +14,10 @@ async function open(page: Page, example = false) {
     });
   }
   await button(page, "工程管理").click();
-  await button(page, "拆分分镜图").click();
+  await page
+    .getByRole("dialog", { name: "工程管理" })
+    .getByRole("button", { name: "拆分分镜图", exact: true })
+    .click();
   await expect(dialog(page)).toBeVisible();
 }
 async function choose(page: Page) {

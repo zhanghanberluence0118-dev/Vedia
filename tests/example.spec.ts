@@ -98,7 +98,7 @@ test("示例加载缺少文件时保留当前工程、历史和选择", async ({
   await expect(page.getByRole("alert")).toContainText("示例打开失败");
   await expect(page.getByLabel("工程名称")).toHaveValue("正在剪辑");
   await page.getByTitle("撤销 (Cmd+Z)").click();
-  await expect(page.getByLabel("工程名称")).toHaveValue("未命名 AI 短剧");
+  await expect(page.getByLabel("工程名称")).toHaveValue("未命名工程");
 });
 
 test("示例入口装载后可以离线播放并逐帧定位", async ({ page, context }) => {
@@ -182,6 +182,6 @@ test("地址参数不能指定示例工程以外的资源", async ({ page }) => 
     if (r.url().includes("/samples/")) external.push(r.url());
   });
   await page.goto("/?example=../../private");
-  await expect(page.getByLabel("工程名称")).toHaveValue("未命名 AI 短剧");
+  await expect(page.getByLabel("工程名称")).toHaveValue("未命名工程");
   expect(external).toEqual([]);
 });

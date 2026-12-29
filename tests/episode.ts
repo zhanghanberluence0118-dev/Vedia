@@ -4,6 +4,33 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 
+// Multi-shot scenarios supply their own script. A new user document must
+// never inherit captions, review notes or test media from this fixture.
+export async function openThreeShots(page: Page) {
+  await page.goto("/");
+  await page.getByLabel("工程名称").waitFor();
+  await page.evaluate(async () => {
+    const { blankProject, useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    const project = blankProject();
+    const scene = project.episodes[0].scenes[0],
+      first = scene.shots[0];
+    scene.title = "第 1 场 · 霓虹雨夜";
+    scene.shots = [
+      ["雨夜赛博霓虹街道全景，镜头缓缓推进", "今夜的雨，下得比三年前那晚还要大。"],
+      ["主角撑伞转身特写，眼神锐利", "你迟到了整整三分钟。"],
+      ["咖啡馆推门中景，暖黄灯光洒在湿漉漉的地面", "东西我带来了，先看货。"],
+    ].map(([picture_description, dialogue_text], i) => ({
+      ...structuredClone(first),
+      id: "shot-" + (i + 1),
+      number: i + 1,
+      title: "镜头 " + (i + 1),
+      picture_description,
+      dialogue_text,
+    }));
+    store.getState().loadProject(project, null);
+  });
+}
+
 // Exercise the React workbench with real media and an in-memory project.
 // Native file dialogs, filesystem checks and encoders live in the desktop build.
 export async function openEpisode(page: Page) {
@@ -22,8 +49,7 @@ export async function openEpisode(page: Page) {
   };
   const video = generate("testsrc2=s=320x180:d=3:r=25", "webm");
   const audio = generate("sine=f=500:d=10:r=16000", "wav");
-  await page.goto("/");
-  await expect(page.locator("header")).toBeVisible();
+  await openThreeShots(page);
   await page.evaluate(
     async ({ video, audio }) => {
       const { useWorkbenchStore: store, assembleEpisode } =

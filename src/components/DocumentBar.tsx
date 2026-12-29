@@ -30,21 +30,8 @@ import { LibraryMenu, menuBelow, type MenuAction, type MenuPosition } from "./Li
 import type { WorkspaceLayout } from "./useWorkspaceLayout";
 import "../styles/toolbar.css";
 
-const rates = [
-  ["24000/1001", "23.976"],
-  ["24/1", "24"],
-  ["25/1", "25"],
-  ["30000/1001", "29.97"],
-  ["30/1", "30"],
-  ["50/1", "50"],
-  ["60000/1001", "59.94"],
-  ["60/1", "60"],
-];
-const aspects = [
-  ["9:16", "竖屏"],
-  ["16:9", "横屏"],
-  ["1:1", "方形"],
-];
+import { rates, aspects } from "../lib/formats";
+
 const panelIcons: Record<Panel, LucideIcon> = {
   sidebar: PanelLeft,
   inspector: PanelRight,

@@ -6,14 +6,25 @@ import {
   type PointerEvent,
   type SyntheticEvent,
 } from "react";
-import { Aperture, CircleAlert, FileVideo, Film, ImagePlus, LoaderCircle, Plus } from "lucide-react";
+import {
+  Aperture,
+  CircleAlert,
+  FileSpreadsheet,
+  Grid2X2,
+  Film,
+  ImagePlus,
+  LoaderCircle,
+  Plus,
+} from "lucide-react";
 import { importShotMedia } from "../lib/drop";
 import { runWorkbenchCommand } from "../lib/commands";
 import { videoPosition } from "../lib/monitor";
 import type { usePreviewMedia } from "../lib/preview";
+import { isStarter } from "../lib/formats";
 import { frameUs } from "../lib/time";
 import { useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
 import type { AssembledShot } from "../types/vedia";
+import { ExampleCovers } from "./ExampleCovers";
 import { ShotStill } from "./ShotReel";
 import { syncMedia } from "./AudioClip";
 
@@ -21,7 +32,44 @@ type Preview = ReturnType<typeof usePreviewMedia>;
 type Shot = AssembledShot;
 export type ViewScale = 1 | 2 | 4;
 
-function EmptyFrame({ shot, example }: { shot: Shot | null; example: boolean }) {
+function StartFrame({ shot }: { shot: Shot }) {
+  const busy = useStore((s) => !!s.busyLabel);
+  return (
+    <div className="viewer-starter">
+      <div>
+        <button
+          className="vd-button is-primary"
+          disabled={busy}
+          onClick={() => void importShotMedia(shot.shot_id, "picture", true)}
+        >
+          <Plus size={17} />
+          导入画面
+        </button>
+        <p>或将视频和图片拖到这里</p>
+        <div className="starter-methods">
+          <button disabled={busy} onClick={() => runWorkbenchCommand("import-script")}>
+            <FileSpreadsheet size={15} />
+            批量导分镜
+          </button>
+          <button disabled={busy} onClick={() => runWorkbenchCommand("import-board")}>
+            <Grid2X2 size={15} />
+            拆分分镜图
+          </button>
+        </div>
+        <div className="starter-films">
+          <h3>试剪样片</h3>
+          <ExampleCovers
+            welcome
+            open={(id) => runWorkbenchCommand(id === "late-tide" ? "project-tide" : "project-example")}
+            disabled={busy}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EmptyFrame({ shot }: { shot: Shot | null }) {
   const busy = useStore((s) => !!s.busyLabel);
   const playing = useStore((s) => s.isPlaying);
   const ep = useStore((s) => s.project.episodes.find((ep) => ep.id === s.project.active_episode_id));
@@ -54,36 +102,6 @@ function EmptyFrame({ shot, example }: { shot: Shot | null; example: boolean }) 
             添加镜头
           </button>
         </>
-      )}
-      {example && (
-        <div className="viewer-onboard">
-          <button
-            className="viewer-try"
-            disabled={busy}
-            onClick={() => runWorkbenchCommand("import-script")}
-          >
-            <Film size={15} />
-            批量导分镜
-          </button>
-          <button
-            disabled={busy}
-            className="viewer-try"
-            aria-label="打开示例《末班车》"
-            onClick={() => runWorkbenchCommand("project-example")}
-          >
-            <FileVideo size={15} />
-            <span>试剪《末班车》</span>
-          </button>
-          <button
-            disabled={busy}
-            className="viewer-try"
-            aria-label="打开示例《晚潮》"
-            onClick={() => runWorkbenchCommand("project-tide")}
-          >
-            <ImagePlus size={15} />
-            <span>试剪《晚潮》</span>
-          </button>
-        </div>
       )}
     </div>
   );
@@ -206,7 +224,7 @@ export function MonitorCanvas({
   large: () => void;
 }) {
   const settings = useStore((s) => s.project.settings);
-  const example = useStore((s) => !s.project.assets.length);
+  const starter = useStore((s) => !s.isPlaying && isStarter(s.project)) && !!shot && !grid && !guides;
   const ratio = Math.max(0.1, Math.min(10, settings.width / settings.height || 1));
   const [failed, setFailed] = useState<string | null>(null);
   const [pan, move] = useState<Offset>(centered);
@@ -266,6 +284,11 @@ export function MonitorCanvas({
       {adjacent?.next && <Neighbor shot={adjacent.next} />}
       <div
         className="viewer-canvas"
+        data-start={starter || undefined}
+        data-empty-caption={
+          (!preview.url && captions && shot?.subtitle_enabled && !!shot.dialogue_text.trim()) ||
+          undefined
+        }
         data-shot-drop={shot?.shot_id}
         data-scale={canPan ? scale : 1}
         onPointerDown={down}
@@ -309,7 +332,7 @@ export function MonitorCanvas({
               />
             )
           ) : (
-            !broken && <EmptyFrame shot={shot} example={example} />
+            !broken && (starter && shot ? <StartFrame shot={shot} /> : <EmptyFrame shot={shot} />)
           )}
         </div>
         {!broken && (

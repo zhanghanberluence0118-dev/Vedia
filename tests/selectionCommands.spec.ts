@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { openEpisode } from "./episode";
+import { openEpisode, openThreeShots } from "./episode";
 
 test("批量删除确认显示受影响的版本，取消保留现场，撤销回到选区", async ({ page }) => {
   await openEpisode(page);
@@ -37,7 +37,7 @@ test("批量删除确认显示受影响的版本，取消保留现场，撤销�
 });
 
 test("删除与复制不劫持文本输入，单镜头直接删除可撤销，过期提示不会回退其他编辑", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   const title = page.getByLabel("工程名称", { exact: true });
   await title.fill("旅程");
   await title.press("Backspace");

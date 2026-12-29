@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { advancePlayhead, markFrame, nextRate } from "../src/lib/transport";
-import { openEpisode } from "./episode";
+import { openEpisode, openThreeShots } from "./episode";
 const transport = (page: Page) =>
   page.evaluate(async () => {
     const s = (await import("/src/store/useWorkbenchStore.ts")).useWorkbenchStore.getState();
@@ -45,7 +45,7 @@ test("J K L 变速切镜、静音倒放和正常播放", async ({ page }) => {
     .toEqual([false, 1]);
 });
 test("区间循环、清除、快捷键焦点与大屏安全框", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   await expect(page.locator("header")).toBeVisible();
   const key = (k: string) => page.keyboard.press(k);
   for (const k of ["ArrowRight", "i", "Shift+Period", "o", "Shift+Space"]) await key(k);

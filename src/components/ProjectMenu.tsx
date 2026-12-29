@@ -29,6 +29,7 @@ import { DeferredDialog } from "./DeferredDialog";
 import "../styles/project.css";
 
 interface Props {
+  initialPanel?: Panel;
   drafts: Draft[];
   last: number;
   failed: boolean;
@@ -50,10 +51,10 @@ const panels = {
   folders: async () => ({ default: (await import("./FolderImport")).FolderImport }),
   archive: async () => ({ default: (await import("./ArchiveDialog")).ArchiveDialog }),
 };
-type Panel = keyof typeof panels;
+export type Panel = keyof typeof panels;
 
 export default function ProjectMenu(props: Props) {
-  const [panel, setPanel] = useState<Panel | null>(null);
+  const [panel, setPanel] = useState<Panel | null>(props.initialPanel ?? null);
   if (!panel) return <ProjectHome {...props} open={setPanel} />;
   const controls = { close: props.close, back: () => setPanel(null) };
   return <DeferredDialog load={panels[panel]} props={controls} close={controls.back} />;

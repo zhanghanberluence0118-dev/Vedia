@@ -1,3 +1,4 @@
+import { openThreeShots } from "./episode";
 import { expect, test } from "@playwright/test";
 import { cue, matches, replacements } from "../src/lib/subtitles";
 import type { AssembledShot } from "../src/types/vedia";
@@ -20,7 +21,7 @@ test("可读性提示、字符统计和替换使用字面值", () => {
 });
 
 test("按播放头定位字幕，中文输入时不触发跳转，按快捷键逐句校对", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   await page.getByRole("button", { name: "字幕校对", exact: true }).click();
   const panel = page.getByRole("complementary", { name: "字幕校对" });
   const first = panel.getByLabel("第1镜台词");
@@ -56,7 +57,7 @@ test("按播放头定位字幕，中文输入时不触发跳转，按快捷键�
 });
 
 test("批量替换先预览，保留关闭状态，撤销只需一次", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   await page.getByRole("button", { name: "字幕校对", exact: true }).click();
   const panel = page.getByRole("complementary", { name: "字幕校对" });
   const first = panel.getByLabel("第1镜台词");

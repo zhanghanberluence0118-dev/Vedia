@@ -133,14 +133,3 @@ export async function exampleFiles(
     ? { source_path: original.source_path, thumbnail_path: original.thumbnail_path }
     : null;
 }
-
-/** A cover is one existing frame. Opening the project window must not
- * initialize a second episode or allocate its videos and waveforms. */
-export function exampleCover(id: ExampleId) {
-  const name = id === "last-train" ? "media/1.jpg" : "media/still3.png";
-  const path = id + "/" + name;
-  for (const [url, source] of relative) if (source === path) return url;
-  const inline = embedded(id, name)?.textContent;
-  if (inline) return "data:" + mime[name.split(".").pop()!] + ";base64," + inline;
-  return document.documentElement.dataset.example ? null : base(id) + name;
-}

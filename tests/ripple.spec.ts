@@ -1,3 +1,4 @@
+import { openThreeShots } from "./episode";
 import { expect, test } from "@playwright/test";
 import { assembleEpisode, blankProject, useWorkbenchStore } from "../src/store/useWorkbenchStore";
 import { planRipple } from "../src/lib/ripple";
@@ -133,7 +134,7 @@ test("确认前检查标记和工程，删除后可撤销、重做、用方案�
 });
 
 test("区间操作支持取消和键盘确认前预览，输入框内快捷键不触发", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   const cards = page.locator("aside:first-child [data-shot-drop]");
   await expect(cards).toHaveCount(3);
   const button = page.getByRole("button", { name: "波纹删除区间", exact: true });

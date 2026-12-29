@@ -21,6 +21,8 @@ import type { Session } from "./TakeDialog";
 import { TakeControls } from "./TakeControls";
 import { TakeShelf, type TakeAction, type TakeSlot } from "./TakeShelf";
 import "./versionPool.css";
+import { isStarter } from "../lib/formats";
+import { SetupFormat } from "./SetupFormat";
 
 const tabs = ["picture", "voice", "script"] as const;
 type Tab = (typeof tabs)[number];
@@ -238,6 +240,7 @@ export function VersionPool({ selecting = false }: { selecting?: boolean }) {
     });
   }
 
+  const setup = tab === "picture" && isStarter(project);
   const addLabel = tab === "voice" ? "导入配音版本" : "导入视频或图片";
   return (
     <aside
@@ -262,6 +265,18 @@ export function VersionPool({ selecting = false }: { selecting?: boolean }) {
             <h2 className="truncate" title={shot.title}>
               {shot.title || "未命名镜头"}
             </h2>
+            {setup && (
+              <button
+                className="lib-action"
+                data-take-import
+                title={addLabel}
+                aria-label={addLabel}
+                onClick={() => add(shot, "picture")}
+                disabled={busy}
+              >
+                <Plus size={17} />
+              </button>
+            )}
             {tab !== "script" && takes.length > 0 && (
               <>
                 {tab === "picture" && (
@@ -326,6 +341,8 @@ export function VersionPool({ selecting = false }: { selecting?: boolean }) {
           </div>
           {tab === "script" ? (
             <ShotText key={shot.id} shot={shot} />
+          ) : setup ? (
+            <SetupFormat />
           ) : !takes.length ? (
             <div className="lib-empty take-empty">
               {slot === "picture" ? <Video size={28} /> : <AudioLines size={28} />}

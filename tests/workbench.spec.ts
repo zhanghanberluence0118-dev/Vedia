@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { openEpisode } from "./episode";
+import { openEpisode, openThreeShots } from "./episode";
 test("接戏循环、配乐和配音跟随播放，手动定位结束循环", async ({ page }) => {
   await openEpisode(page);
   await page.keyboard.press("Space");
@@ -50,7 +50,7 @@ test("拖边、逐帧裁剪和撤销保持相邻切点", async ({ page }) => {
 });
 
 test("导出检查可定位问题，弹窗内快捷键不改剪辑", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   await page.getByRole("button", { name: "导出 WebM" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("没有画面", { exact: false })).toHaveCount(3);
@@ -69,7 +69,7 @@ test("导出检查可定位问题，弹窗内快捷键不改剪辑", async ({ pa
 
 test("桌面事件模拟：拖到第二镜，重新指定丢失文件，保存后仍保留裁剪", async ({ page }) => {
   await desktop(page);
-  await page.goto("/");
+  await openThreeShots(page);
   const card = page.locator("aside [data-shot-drop]").nth(1);
   await expect(card).toBeVisible();
   const box = (await card.boundingBox())!;
@@ -378,14 +378,14 @@ test("撤销到干净状态后不残留恢复项", async ({ page }) => {
   await menu.click();
   await expect(page.getByText(/本次编辑最近备份于/)).toHaveCount(0);
   await page.reload();
-  await expect(page.getByLabel("工程名称")).toHaveValue("未命名 AI 短剧");
+  await expect(page.getByLabel("工程名称")).toHaveValue("未命名工程");
   await menu.click();
   await expect(page.getByText("恢复副本")).toHaveCount(0);
 });
 
 test("桌面事件模拟：取消编码后可以重新导出并显示实际字幕路径", async ({ page }) => {
   await desktop(page);
-  await page.goto("/");
+  await openThreeShots(page);
   const start = async () => {
     await page.getByRole("button", { name: "导出 MP4" }).click();
     await page.getByText("仍然导出").click();
@@ -467,7 +467,7 @@ test("接戏播放时按 N 标记实际播放镜头，编辑取消不改记录",
 
 test("桌面事件模拟：审片记录随工程保存，补镜清单走独立 CSV 导出", async ({ page }) => {
   await desktop(page);
-  await page.goto("/");
+  await openThreeShots(page);
   await expect(page.getByTitle("在播放头添加批注 (N)")).toBeVisible();
   await markHere(page, "镜头一补拍");
   await page.keyboard.press("Control+s");
@@ -482,7 +482,7 @@ test("桌面事件模拟：审片记录随工程保存，补镜清单走独立 C
 });
 
 test("出片检查直达未解决批注，独立回放在片头正确循环", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   await page.getByText("接戏连播 ±1s").click();
   await page.keyboard.press("Shift+Period");
   await markHere(page, "检查片头");
@@ -628,7 +628,7 @@ test("整集方案：补镜记录与版本独立保存，重新指定素材检�
 
 test("桌面胶片按需解码、重复打开复用缓存，裁剪后仅请求新范围", async ({ page }) => {
   await desktop(page);
-  await page.goto("/");
+  await openThreeShots(page);
   const card = page.locator("aside [data-shot-drop]").nth(1);
   await expect(card).toBeVisible();
   await page.evaluate(

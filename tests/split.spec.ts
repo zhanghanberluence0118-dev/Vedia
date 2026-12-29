@@ -1,3 +1,4 @@
+import { openThreeShots } from "./episode";
 import { expect, test } from "@playwright/test";
 import { assembleEpisode, blankProject, useWorkbenchStore } from "../src/store/useWorkbenchStore";
 import { splitAt, joinAt } from "../src/lib/split";
@@ -137,7 +138,7 @@ test("占位镜头太短无法分割，历史可原位恢复选镜、标记和�
 });
 
 test("快捷键在文本输入时保持安全，切开与合并支持一次撤销", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   const cards = page.locator("aside:first-child [data-shot-drop]");
   await expect(cards).toHaveCount(3);
   await page.evaluate(async () => {

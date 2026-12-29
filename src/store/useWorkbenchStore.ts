@@ -26,6 +26,7 @@ import {
 import { snapshot, sameCut, shotLength } from "../lib/cuts";
 import { create } from "zustand";
 import { uid } from "../lib/time";
+import { setAspect } from "../lib/formats";
 import type {
   AssembledShot,
   Asset,
@@ -40,16 +41,14 @@ import type {
   ToolchainStatus,
 } from "../types/vedia";
 
-function createInitialProject(): Project {
+export function blankProject(): Project {
   const now = new Date().toISOString();
   const shot1Id = uid();
-  const shot2Id = uid();
-  const shot3Id = uid();
   const epId = uid();
   return {
     schema_version: 2,
     id: uid(),
-    name: "未命名 AI 短剧",
+    name: "未命名工程",
     created_at: now,
     updated_at: now,
     settings: {
@@ -70,40 +69,14 @@ function createInitialProject(): Project {
           {
             id: uid(),
             number: 1,
-            title: "第 1 场 · 霓虹雨夜",
+            title: "第 1 场",
             shots: [
               {
                 id: shot1Id,
                 number: 1,
                 title: "镜头 1",
-                picture_description: "雨夜赛博霓虹街道全景，镜头缓缓推进",
-                dialogue_text: "今夜的雨，下得比三年前那晚还要大。",
-                picture_takes: [],
-                active_picture_id: null,
-                voice_takes: [],
-                active_voice_id: null,
-                subtitle_enabled: true,
-                fallback_duration_us: 3_000_000,
-              },
-              {
-                id: shot2Id,
-                number: 2,
-                title: "镜头 2",
-                picture_description: "主角撑伞转身特写，眼神锐利",
-                dialogue_text: "你迟到了整整三分钟。",
-                picture_takes: [],
-                active_picture_id: null,
-                voice_takes: [],
-                active_voice_id: null,
-                subtitle_enabled: true,
-                fallback_duration_us: 3_000_000,
-              },
-              {
-                id: shot3Id,
-                number: 3,
-                title: "镜头 3",
-                picture_description: "咖啡馆推门中景，暖黄灯光洒在湿漉漉的地面",
-                dialogue_text: "东西我带来了，先看货。",
+                picture_description: "",
+                dialogue_text: "",
                 picture_takes: [],
                 active_picture_id: null,
                 voice_takes: [],
@@ -118,14 +91,6 @@ function createInitialProject(): Project {
     ],
     active_episode_id: epId,
   };
-}
-
-export function blankProject(): Project {
-  const project = createInitialProject();
-  const scene = project.episodes[0].scenes[0];
-  scene.title = "第 1 场";
-  scene.shots = [{ ...scene.shots[0], picture_description: "", dialogue_text: "" }];
-  return project;
 }
 
 // Loaded projects and edit snapshots are immutable. A mutable import / test
@@ -333,7 +298,7 @@ interface WorkbenchState extends ShotSelection {
   deleteBgm: (bgmId: string) => void;
 }
 
-const initialProject = freeze(createInitialProject(), true);
+const initialProject = freeze(blankProject(), true);
 const initialShotId = initialProject.episodes[0]?.scenes[0]?.shots[0]?.id ?? null;
 
 function mutateProject(
@@ -635,19 +600,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         (p) => {
           if (patch.name !== undefined) p.name = patch.name;
           if (patch.fps !== undefined) p.settings.fps = patch.fps;
-          if (patch.aspect !== undefined) {
-            p.settings.aspect = patch.aspect;
-            if (patch.aspect === "16:9") {
-              p.settings.width = 1920;
-              p.settings.height = 1080;
-            } else if (patch.aspect === "1:1") {
-              p.settings.width = 1080;
-              p.settings.height = 1080;
-            } else {
-              p.settings.width = 1080;
-              p.settings.height = 1920;
-            }
-          }
+          if (patch.aspect !== undefined) setAspect(p.settings, patch.aspect);
         },
         patch.name !== undefined ? "name" : undefined,
       ),

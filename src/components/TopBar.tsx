@@ -1,3 +1,4 @@
+import type { Panel as ProjectPanel } from "./ProjectMenu";
 import type { WorkspaceLayout } from "./useWorkspaceLayout";
 import { useBrowserTransfer } from "./useBrowserTransfer";
 import { offlineIds } from "../lib/projectMedia";
@@ -42,7 +43,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   const web = useReviewDelivery();
   const project = useWorkbenchStore((s) => s.project);
   const saved = useWorkbenchStore((s) => s.savedProject);
-  const [menu, setMenu] = useState(false);
+  const [menu, setMenu] = useState<boolean | ProjectPanel>(false);
   const dirty = saved !== project;
   const transfer = useBrowserTransfer();
   useEffect(() => {
@@ -56,13 +57,14 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   }, [dirty]);
   const recovery = useRecovery(project, dirty);
   const hasRecovery = recovery.drafts.length > 0;
-  const showMenu = () => {
+  const showPanel = (panel: true | ProjectPanel) => {
     const state = useWorkbenchStore.getState();
     if (state.busyLabel) return;
     state.setIsPlaying(false);
     if (state.toast?.type === "error") state.clearToast();
-    setMenu(true);
+    setMenu(panel);
   };
+  const showMenu = () => showPanel(true);
   const closeHome = () => setMenu(false);
   useEffect(() => {
     const title = project.name.trim() || "未命名工程";
@@ -415,6 +417,14 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     "export-srt": () => deliver("srt"),
     "export-csv": () => deliver("csv"),
     "import-script": importScript,
+    "import-board": () => showPanel("board"),
+    "manage-media": () => showPanel("media"),
+    "import-folders": () => {
+      if (isTauriEnv()) showPanel("folders");
+    },
+    "archive-project": () => {
+      if (isTauriEnv()) showPanel("archive");
+    },
   });
   return (
     <header className="doc-toolbar" aria-label="工程工具栏">
@@ -426,6 +436,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
           close={closeHome}
           props={{
             ...recovery,
+            initialPanel: typeof menu === "string" ? menu : undefined,
             deliver,
             path: projectPath,
             close: closeHome,

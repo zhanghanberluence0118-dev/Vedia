@@ -1,3 +1,4 @@
+import { openThreeShots } from "./episode";
 import { expect, test } from "@playwright/test";
 import { cue } from "../src/lib/subtitles";
 import { alignSrt, decodeSrt } from "../src/lib/srt";
@@ -72,7 +73,7 @@ test("关闭、原文为空、格式标记与一帧内偏移都需手动勾选",
 });
 
 test("粘贴校对稿后逐句选择，保留手工字幕开关，同批回填一次撤销", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   await page.getByRole("button", { name: "字幕校对", exact: true }).click();
   const panel = page.getByRole("complementary", { name: "字幕校对" });
   const lines = [1, 2, 3].map((i) => panel.getByLabel(`第${i}镜台词`));
@@ -99,17 +100,15 @@ test("粘贴校对稿后逐句选择，保留手工字幕开关，同批回填�
 });
 
 test("本地文件预览禁止重复行，工程变化后阻止过期回填", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   await page.getByRole("button", { name: "字幕校对", exact: true }).click();
   await page.getByRole("button", { name: "回填 SRT" }).click();
   const dialog = page.getByRole("dialog", { name: "回填 SRT" });
-  await dialog
-    .getByLabel("SRT 文件", { exact: true })
-    .setInputFiles({
-      name: "外校.srt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("\uFEFF" + [first, first, third].join("\n\n")),
-    });
+  await dialog.getByLabel("SRT 文件", { exact: true }).setInputFiles({
+    name: "外校.srt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("\uFEFF" + [first, first, third].join("\n\n")),
+  });
   await expect(dialog.getByLabel("回填第1条")).toBeDisabled();
   await expect(dialog.getByLabel("回填第2条")).toBeDisabled();
   await expect(dialog.getByText("回填所选 1 镜")).toBeEnabled();
