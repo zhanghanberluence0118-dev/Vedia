@@ -1,5 +1,6 @@
 import type { Asset } from "../types/vedia";
 import { mountFrameDecoder } from "./browserMediaFrame";
+import { maxSourcePixels } from "./browserRenderPlan";
 import type { RenderJob } from "./browserRenderJob";
 
 async function event(
@@ -50,8 +51,8 @@ export async function withMedia<T>(
   asset: Asset,
   job: RenderJob,
   read: (video: HTMLVideoElement) => Promise<T>,
+  file = job.source(asset),
 ) {
-  const file = job.source(asset);
   const video = document.createElement("video");
   video.muted = true;
   video.playsInline = true;
@@ -85,4 +86,38 @@ export async function withMedia<T>(
       if (url) URL.revokeObjectURL(url);
     }
   }
+}
+
+// Keep the movie and still on the same display-pixel geometry. Draw
+// the paused element after checking its timestamp. WebKit VideoFrame
+// snapshots can omit the track rotation and expose unrotated pixels.
+export function paintPicture(
+  ctx: CanvasRenderingContext2D,
+  source: HTMLImageElement | HTMLVideoElement,
+  width: number,
+  height: number,
+  verify = false,
+) {
+  if (!width || !height || width * height > maxSourcePixels)
+    throw new Error("画面尺寸无效或分辨率过高，请更换原文件或使用桌面版。");
+  const W = ctx.canvas.width,
+    H = ctx.canvas.height;
+  const scale = Math.min(W / width, H / height);
+  // Even dimensions for movies, clamped for a custom odd PNG canvas.
+  const fit = (axis: number, bound: number) =>
+    Math.min(bound, Math.max(2, Math.round((axis * scale) / 2) * 2));
+  const w = fit(width, W),
+    h = fit(height, H);
+  ctx.clearRect(0, 0, W, H);
+  ctx.drawImage(source, Math.floor((W - w) / 2), Math.floor((H - h) / 2), w, h);
+  // The seek event may precede the first drawable pixel. A genuine black
+  // frame still has an opaque alpha channel. A transparent image is valid.
+  if (verify && !ctx.getImageData(W / 2, H / 2, 1, 1).data[3]) {
+    const line = ctx.getImageData(0, H / 2, W, 1).data;
+    if (!line.some((v, i) => i % 4 === 3 && v)) return false;
+  }
+  ctx.globalCompositeOperation = "destination-over";
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = "source-over";
+  return true;
 }

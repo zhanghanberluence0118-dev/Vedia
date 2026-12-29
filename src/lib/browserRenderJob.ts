@@ -137,6 +137,20 @@ export class RenderJob {
       required.set(asset.source_path, asset);
       audio.add(asset.source_path);
     }
+    await this.prepareSources(required, audio, resolve);
+  }
+
+  /** A still needs just one original. Its soundtrack and all other takes stay unopened. */
+  async preparePicture(asset: Asset, resolve: BrowserRenderResolver) {
+    if (asset.kind === "audio") throw new Error("当前素材没有画面。");
+    await this.prepareSources(new Map([[asset.source_path, asset]]), new Set(), resolve);
+  }
+
+  private async prepareSources(
+    required: Map<string, Asset>,
+    audio: Set<string>,
+    resolve: BrowserRenderResolver,
+  ) {
     for (const [path, asset] of required) {
       this.check();
       const label = "「" + asset.file_name + "」";

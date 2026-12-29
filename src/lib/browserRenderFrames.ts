@@ -1,7 +1,7 @@
 import type { Asset } from "../types/vedia";
 import { copyDescription, type RenderJob } from "./browserRenderJob";
-import { seekFrame, withMedia } from "./browserRenderMedia";
-import { maxSourcePixels, type BrowserRenderPlan, type RenderTimeline } from "./browserRenderPlan";
+import { paintPicture, seekFrame, withMedia } from "./browserRenderMedia";
+import type { BrowserRenderPlan, RenderTimeline } from "./browserRenderPlan";
 import { frameAnchor } from "./browserRenderTiming";
 
 export interface PicturePacket {
@@ -34,34 +34,6 @@ export function pictureConfig(
     config.avc = { format: "avc" };
   }
   return config;
-}
-
-function paint(
-  ctx: CanvasRenderingContext2D,
-  source: HTMLImageElement | HTMLVideoElement,
-  width: number,
-  height: number,
-  verify = false,
-) {
-  if (!width || !height || width * height > maxSourcePixels)
-    throw new Error("画面尺寸无效或分辨率过高，请更换原文件或使用桌面版。");
-  const W = ctx.canvas.width,
-    H = ctx.canvas.height;
-  const scale = Math.min(W / width, H / height);
-  const w = Math.max(2, Math.round((width * scale) / 2) * 2);
-  const h = Math.max(2, Math.round((height * scale) / 2) * 2);
-  ctx.clearRect(0, 0, W, H);
-  ctx.drawImage(source, (W - w) / 2, (H - h) / 2, w, h);
-  // The seek event may precede the first drawable pixel. A genuine black
-  // frame still has an opaque alpha channel. A transparent image is valid.
-  if (verify && !ctx.getImageData(W / 2, H / 2, 1, 1).data[3]) {
-    const line = ctx.getImageData(0, H / 2, W, 1).data;
-    if (!line.some((v, i) => i % 4 === 3 && v)) return false;
-  }
-  ctx.globalCompositeOperation = "destination-over";
-  ctx.fillRect(0, 0, W, H);
-  ctx.globalCompositeOperation = "source-over";
-  return true;
 }
 
 function capture(video: HTMLVideoElement) {
@@ -100,7 +72,7 @@ async function paintFrame(
       ) {
         continue;
       }
-      if (paint(ctx, video, video.videoWidth, video.videoHeight, true)) return frame.timestamp;
+      if (paintPicture(ctx, video, video.videoWidth, video.videoHeight, true)) return frame.timestamp;
     } finally {
       frame.close();
     }
@@ -114,7 +86,7 @@ async function still(ctx: CanvasRenderingContext2D, asset: Asset, job: RenderJob
   try {
     image.src = url;
     await job.wait(image.decode(), "无法解码图片「" + asset.file_name + "」。");
-    paint(ctx, image, image.naturalWidth, image.naturalHeight);
+    paintPicture(ctx, image, image.naturalWidth, image.naturalHeight);
   } finally {
     image.removeAttribute("src");
     URL.revokeObjectURL(url);
