@@ -1,4 +1,4 @@
-import { ChevronDown, Music2, Plus, Trash2, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, type KeyboardEvent } from "react";
 import { toPlayableUrl } from "../lib/api";
 import { musicDuration, ramps, type Ramps } from "../lib/audio";
@@ -62,13 +62,11 @@ interface MusicProps {
   tracks: BgmClip[];
   choose: (choice: MusicChoice) => void;
   busy: boolean;
-  addMusic: () => void;
 }
 
-export function MusicRail({ choice, tracks, choose, busy, addMusic }: MusicProps) {
+export function MusicRail({ choice, tracks, choose, busy }: MusicProps) {
   return (
-    <div>
-      <Music2 size={16} />
+    <div className="vtl-music-label">
       {tracks.length > 1 ? (
         <button
           className="vtl-music-choice"
@@ -80,22 +78,12 @@ export function MusicRail({ choice, tracks, choose, busy, addMusic }: MusicProps
             choose({ id: choice.id, anchor: choice.anchor ? undefined : e.currentTarget })
           }
         >
-          配乐
-          <ChevronDown size={14} />
+          <AudioLines size={17} />
         </button>
       ) : (
-        <span>配乐</span>
-      )}
-      {!!tracks.length && (
-        <button
-          className="vd-icon"
-          title="添加配乐"
-          aria-label="添加配乐"
-          disabled={busy}
-          onClick={addMusic}
-        >
-          <Plus size={16} />
-        </button>
+        <span aria-label="配乐" title="配乐">
+          <AudioLines size={17} />
+        </span>
       )}
     </div>
   );
@@ -243,7 +231,7 @@ export function TimelineMusic(
     gesture: TimelineGesture;
   },
 ) {
-  const { shots, view, gesture, tracks, choice, choose, addMusic, busy } = props;
+  const { shots, view, gesture, tracks, choice, choose, busy } = props;
   const assets = useWorkbenchStore((s) => s.project.assets);
   const sources = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
   const total = episodeLength(shots);
@@ -344,12 +332,6 @@ export function TimelineMusic(
             </div>
           );
         })}
-        {!music && (
-          <button className="vtl-add" onClick={addMusic} disabled={busy}>
-            <Plus size={14} />
-            添加配乐
-          </button>
-        )}
         {music && !multi && !choice.anchor && (
           <MusicControls
             {...props}

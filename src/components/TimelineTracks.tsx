@@ -1,4 +1,4 @@
-import { ImageOff, Plus, Video, VolumeX } from "lucide-react";
+import { ImageOff, Video, VolumeX } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { toPlayableUrl } from "../lib/api";
 import { sampleSheet } from "../lib/sampleMedia";
@@ -23,7 +23,6 @@ interface Tracks {
   hasVoice: boolean;
   pick: (shot: AssembledShot, e: MouseEvent) => void;
   menu: (shot: AssembledShot, e: MouseEvent<HTMLElement>) => void;
-  addVoice: () => void;
   children: ReactNode;
 }
 
@@ -114,6 +113,35 @@ function Overview({ lane, tracks }: { lane: Lane; tracks: Tracks }) {
   );
 }
 
+// The same shot can cover many viewports at frame-level zoom. Repeat
+// only the visible cells, and never stretch a portrait into a panorama.
+function StillStrip({
+  url,
+  width,
+  height,
+  from,
+  to,
+}: {
+  url: string;
+  width: number;
+  height: number;
+  from: number;
+  to: number;
+}) {
+  const count = Math.max(1, Math.round(width / Math.max(48, (height * 16) / 9)));
+  const cell = width / count;
+  const first = Math.max(0, Math.floor(from / cell));
+  const last = Math.min(count, Math.ceil(to / cell));
+  const items = [];
+  for (let i = first; i < last; i++)
+    items.push(
+      <span key={i} className="vtl-film-cell" style={{ left: i * cell, width: cell + 0.5 }}>
+        <LibraryThumbnail url={url} fallback={<Video size={16} />} />
+      </span>,
+    );
+  return <>{items}</>;
+}
+
 function Clip({
   tracks,
   shot,
@@ -138,7 +166,7 @@ function Clip({
   const thumb = toPlayableUrl(asset?.thumbnail_path);
   const trimming = drag?.kind === "trim" && drag.shot === shot;
   const moving = drag?.kind === "move" && drag.moving.has(shot.shot_id);
-  const hidden = width < 42;
+  const hidden = width < 12;
   const hasHandles = !!take && !!asset && width >= 32;
 
   function handle(edge: TrimEdge) {
@@ -189,11 +217,20 @@ function Clip({
           <>
             <span className="vtl-art">
               <span className="vtl-still">
-                <LibraryThumbnail
-                  url={thumb}
-                  fallback={take ? <Video size={16} /> : <ImageOff size={16} />}
-                />
-                {width >= 132 && <span>{take?.label ?? "待选片"}</span>}
+                {thumb ? (
+                  <StillStrip
+                    url={thumb}
+                    width={width}
+                    height={height}
+                    from={span.start - left}
+                    to={span.end - left}
+                  />
+                ) : (
+                  <>
+                    {take ? <Video size={16} /> : <ImageOff size={16} />}
+                    {width >= 132 && <span>{take?.label ?? "待选片"}</span>}
+                  </>
+                )}
               </span>
               {(film ?? bundled) && asset?.kind === "video" && (width >= 96 || bundled) && (
                 <Filmstrip
@@ -206,10 +243,12 @@ function Clip({
                 />
               )}
             </span>
-            <span className="vtl-clip-info">
-              <strong>{width < 76 ? String(shot.shot_number).padStart(2, "0") : shot.title}</strong>
-              {width >= 116 && <span>{formatSec(duration)}</span>}
-            </span>
+            {width >= 42 && (
+              <span className="vtl-clip-info">
+                <strong>{width < 76 ? String(shot.shot_number).padStart(2, "0") : shot.title}</strong>
+                {width >= 116 && <span>{formatSec(duration)}</span>}
+              </span>
+            )}
           </>
         )}
       </button>
@@ -229,7 +268,7 @@ export function TimelineTracks(tracks: Tracks) {
   const [height, setHeight] = useState(44);
   useLayoutEffect(() => {
     const el = picture.current!;
-    const measure = () => setHeight(Math.max(1, el.clientHeight - 29));
+    const measure = () => setHeight(Math.max(1, el.clientHeight - 6));
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     measure();
@@ -263,13 +302,7 @@ export function TimelineTracks(tracks: Tracks) {
         )}
       </div>
       <div className="vtl-lane vtl-voice">
-        {!tracks.hasVoice ? (
-          shots.length > 0 && (
-            <button className="vtl-add" onClick={tracks.addVoice} title="为所选镜头添加配音">
-              <Plus size={14} /> 添加配音
-            </button>
-          )
-        ) : span.overview ? (
+        {!tracks.hasVoice ? null : span.overview ? (
           <Overview lane="voice" tracks={tracks} />
         ) : (
           clips.map(({ shot, left, duration }) => {

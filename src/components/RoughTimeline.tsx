@@ -6,15 +6,15 @@ import {
   Captions,
   ChevronDown,
   Copy,
-  Ellipsis,
+  MousePointer2,
   Film,
   Flag,
   Magnet,
   Mic,
   Minus,
-  PencilLine,
+  Music2,
   Plus,
-  Scaling,
+  Scan,
   Trash2,
   Video,
   ZoomIn,
@@ -30,6 +30,7 @@ import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { AssembledShot } from "../types/vedia";
 import type { ReviewControls } from "./DirectorReview";
 import { LibraryMenu, menuBelow, type MenuAction, type MenuPosition } from "./LibraryControls";
+import { EpisodePicker } from "./ShotReel";
 import { RangeControls } from "./RangeControls";
 import { SplitButton } from "./SplitButton";
 import { TrimEditor } from "./TrimEditor";
@@ -69,6 +70,7 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
     [shots],
   );
   const hasVoice = useMemo(() => shots.some((s) => !!s.voice_take), [shots]);
+  const hasText = useMemo(() => shots.some((s) => s.subtitle_enabled && !!s.dialogue_text), [shots]);
   const total = episodeLength(shots);
   const frame = frameUs(project.settings.fps);
   const view = useTimelineView(total, sample);
@@ -226,7 +228,7 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
     }
   }
 
-  const music = { tracks: ep?.bgm_clips ?? [], choice, choose, busy, addMusic: () => addSound(false) };
+  const music = { tracks: ep?.bgm_clips ?? [], choice, choose, busy };
   const guide =
     drag?.kind === "move"
       ? drag.drop?.at
@@ -251,19 +253,15 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
       aria-label="粗剪时间线"
       onKeyDown={key}
       data-music={Math.min(3, music.tracks.length)}
+      data-voice={hasVoice || undefined}
+      data-text={hasText || undefined}
     >
       <div className="vtl-tools" role="group" aria-label="时间线工具">
-        <div className="vtl-heading">
-          <h2>时间线</h2>
-          {ids.length < 2 && (
-            <span>
-              {shots.length} 镜 · {formatTimecode(total)}
-            </span>
-          )}
+        <div className="vtl-edit">
           <button
             className="vtl-choice"
             aria-label="所选镜头操作"
-            title="所选镜头操作"
+            title={"所选镜头操作 · 共 " + shots.length + " 镜 · " + formatTimecode(total)}
             aria-haspopup="menu"
             aria-expanded={!!at}
             disabled={!ids.length || busy}
@@ -271,23 +269,29 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
           >
             {ids.length > 1 ? (
               <>
-                <span>已选</span>
                 {ids.length}
-                <span>镜</span>
                 <ChevronDown size={14} />
               </>
             ) : (
-              <Ellipsis size={16} />
+              <>
+                <MousePointer2 size={15} fill="currentColor" />
+                <ChevronDown size={12} />
+              </>
             )}
           </button>
-        </div>
-        <div className="vtl-edit">
           <SplitButton shots={shots} />
           <TrimEditor />
           <RangeControls total={total} />
-        </div>
-        {span.overview && <span className="vtl-overview-help">双击概览放大</span>}
-        <div className="vtl-view">
+          <button
+            className="vd-icon"
+            title="吸附切点 (S) · 按住 Alt 暂停吸附"
+            aria-label="吸附切点"
+            aria-keyshortcuts="S"
+            aria-pressed={view.snapping}
+            onClick={view.toggleSnap}
+          >
+            <Magnet size={16} />
+          </button>
           <button
             aria-label={"审片 " + pending.length}
             aria-pressed={review.open}
@@ -309,26 +313,40 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
             <BookmarkPlus size={17} />
             <span>批注</span>
           </button>
+        </div>
+        <div className="vtl-center">
+          <EpisodePicker />
+          {span.overview && <span className="vtl-overview-help">双击概览放大</span>}
+        </div>
+        <div className="vtl-view">
+          <button
+            className="vd-icon"
+            title="为所选镜头添加配音"
+            aria-label="添加配音"
+            disabled={!primary || busy}
+            onClick={() => addSound(true)}
+          >
+            <Mic size={16} />
+          </button>
+          <button
+            className="vd-icon"
+            title="添加配乐"
+            aria-label="添加配乐"
+            disabled={busy}
+            onClick={() => addSound(false)}
+          >
+            <Music2 size={16} />
+          </button>
+          <button
+            className="vd-icon"
+            title="字幕校对"
+            aria-label="字幕校对"
+            aria-pressed={transcriptOpen}
+            onClick={toggleTranscript}
+          >
+            <Captions size={17} />
+          </button>
           <div className="vtl-zoom">
-            <button
-              className="vd-icon"
-              title="吸附切点 (S) · 按住 Alt 暂停吸附"
-              aria-label="吸附切点"
-              aria-keyshortcuts="S"
-              aria-pressed={view.snapping}
-              onClick={view.toggleSnap}
-            >
-              <Magnet size={16} />
-            </button>
-            <button
-              className="vd-icon"
-              title="适配整集 (反斜杠)"
-              aria-label="适配整集"
-              aria-pressed={view.fitted}
-              onClick={view.fitAll}
-            >
-              <Scaling size={16} />
-            </button>
             <button
               className="vd-icon"
               title="缩小时间线 (-)"
@@ -360,6 +378,15 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
             >
               <Plus size={16} />
             </button>
+            <button
+              className="vd-icon"
+              title="适配整集 (反斜杠)"
+              aria-label="适配整集"
+              aria-pressed={view.fitted}
+              onClick={view.fitAll}
+            >
+              <Scan size={17} />
+            </button>
           </div>
         </div>
       </div>
@@ -367,9 +394,7 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
         <div className="vtl-labels" style={{ paddingBottom: view.bar }}>
           <div title={"工程帧率 " + project.settings.fps}>{Number((1e6 / frame).toFixed(3))} fps</div>
           <div>
-            <Video size={16} />
-            <span>主画面</span>
-            {(isTauriEnv() || sample || localVideo) && (
+            {isTauriEnv() || sample || localVideo ? (
               <button
                 className="vd-icon"
                 title="胶片模式 · 可见短视频多帧预览"
@@ -379,36 +404,18 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
               >
                 <Film size={15} />
               </button>
+            ) : (
+              <span title="主画面" aria-label="主画面">
+                <Video size={17} />
+              </span>
             )}
           </div>
-          <div>
+          <div className="vtl-voice-label" title="配音" aria-label="配音">
             <Mic size={16} />
-            <span>配音</span>
-            {hasVoice && (
-              <button
-                className="vd-icon"
-                title="为所选镜头添加配音"
-                aria-label="为所选镜头添加配音"
-                disabled={!primary || busy}
-                onClick={() => addSound(true)}
-              >
-                <Plus size={16} />
-              </button>
-            )}
           </div>
           <MusicRail {...music} />
-          <div>
+          <div className="vtl-text-label" title="字幕" aria-label="字幕">
             <Captions size={16} />
-            <span>字幕</span>
-            <button
-              className="vd-icon"
-              title="字幕校对"
-              aria-label="字幕校对"
-              aria-pressed={transcriptOpen}
-              onClick={toggleTranscript}
-            >
-              <PencilLine size={15} />
-            </button>
           </div>
         </div>
         <div className="vtl-content">
@@ -424,7 +431,6 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
               <TimelineTracks
                 {...{ shots, view, gesture, span, selected, primary, pick, menu, hasVoice }}
                 film={film}
-                addVoice={() => addSound(true)}
               >
                 <TimelineMusic {...music} {...{ shots, view, gesture }} />
               </TimelineTracks>

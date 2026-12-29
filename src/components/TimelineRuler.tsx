@@ -125,9 +125,9 @@ export function TimelineRuler({ shots, view, gesture, review, pending, span }: R
     const labels: { left: number; label: string }[] = [];
     for (const tick of timelineTicks(total, zoom, start, end - start, fps)) {
       const x = Math.round(tick.t * zoom);
-      lines.push("M" + (x - start + 0.5) + " 12v-" + (tick.label ? 12 : tick.middle ? 8 : 4));
+      lines.push("M" + (x - start + 0.5) + " 12v-" + (tick.label ? 10 : tick.middle ? 6 : 3));
       if (tick.label && x + LEAD + 10 + tick.label.length * 7 < view.contentWidth)
-        labels.push({ left: x + LEAD + 8, label: tick.label });
+        labels.push({ left: x + LEAD, label: tick.label });
     }
     return { path: lines.join(""), labels };
   }, [total, zoom, start, end, fps, view.contentWidth]);
