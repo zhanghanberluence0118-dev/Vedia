@@ -1,0 +1,338 @@
+.shot-episodes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.shot-episodes::-webkit-scrollbar {
+  display: none;
+}
+.shot-episodes > * {
+  display: flex;
+  flex: none;
+  max-width: 100%;
+}
+.shot-episodes > button {
+  display: block;
+  padding: 4px 6px;
+  color: var(--secondary);
+  border-radius: 6px;
+}
+.shot-episodes > button:hover {
+  background: var(--raised);
+  color: var(--ink);
+}
+.shot-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 26px;
+  gap: 6px;
+  text-align: left;
+  color: var(--secondary);
+  font-weight: 500;
+}
+.shot-name svg {
+  opacity: 0;
+  color: var(--muted);
+}
+.shot-name:hover,
+.shot-name:focus-visible {
+  color: var(--ink);
+}
+.shot-name:hover svg,
+.shot-name:focus-visible svg {
+  opacity: 1;
+}
+.shot-episodes .shot-name {
+  font-size: 15px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.shot-rename {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 26px;
+  padding: 4px 6px;
+  background: var(--canvas);
+  border-radius: 5px;
+}
+.shot-episodes .shot-rename {
+  width: 9em;
+}
+.shot-locate {
+  gap: 6px;
+  color: var(--muted);
+}
+
+.shot-info {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 0 8px 4px 12px;
+  color: var(--secondary);
+}
+.shot-info span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin-right: auto;
+}
+.shot-info .lib-action {
+  color: var(--accent-ink);
+}
+.shot-selection {
+  color: var(--ink);
+}
+.shot-scroll {
+  flex: 1;
+  overflow: hidden auto;
+  min-height: 0;
+  padding: 0 8px 8px;
+  scroll-padding-top: 36px;
+  border-radius: 0;
+  border-top: 1px solid var(--line);
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+.shot-scroll > div {
+  margin-top: 8px;
+}
+.shot-scroll:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+.shot-scene,
+.shot-row {
+  position: absolute;
+  inset-inline: 0;
+}
+.shot-scene-heading {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+}
+.shot-scene-heading > :last-child {
+  margin-left: auto;
+}
+.shot-scene-heading > :first-child.shot-name {
+  padding-left: 4px;
+}
+.shot-scene-heading .lib-action {
+  min-width: 24px;
+  height: 24px;
+}
+.shot-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px;
+  cursor: default;
+  border-radius: 8px;
+  transition: background-color 0.14s var(--ease);
+}
+.shot-row:hover {
+  background: var(--raised);
+}
+.shot-row[data-selected] {
+  background: var(--tint);
+}
+.shot-row[aria-current] {
+  background: color-mix(in srgb, var(--accent) 28%, var(--panel));
+}
+.shot-row[data-contextual],
+.shot-row[aria-current]:not([data-selected]) {
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+.shot-still {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 76px;
+  height: 52px;
+  border-radius: 5px;
+  background: var(--canvas);
+  color: var(--muted);
+  overflow: hidden;
+}
+.shot-still img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.shot-still[data-format="portrait"] {
+  height: 60px;
+  width: 44px;
+}
+.shot-copy {
+  flex: 1;
+  min-width: 0;
+}
+.shot-copy p {
+  color: var(--secondary);
+}
+.shot-title,
+.shot-meta,
+.shot-sources,
+.shot-sources > span {
+  display: flex;
+  align-items: center;
+}
+.shot-title {
+  font-weight: 600;
+  gap: 4px;
+  margin-bottom: 2px;
+}
+.shot-title svg {
+  color: var(--accent-ink);
+  margin-left: auto;
+}
+.shot-meta {
+  gap: 8px;
+  margin-top: 4px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.shot-row[data-selected] :is(.shot-meta, p) {
+  color: var(--ink);
+  opacity: 0.82;
+}
+.shot-sources {
+  margin-left: auto;
+  gap: 6px;
+}
+.shot-sources > span {
+  gap: 4px;
+}
+.shot-actions {
+  position: absolute;
+  bottom: 4px;
+  right: 6px;
+  display: flex;
+  opacity: 0;
+}
+.shot-actions .lib-action {
+  min-width: 24px;
+  height: 24px;
+}
+.shot-row:is(:hover, :focus-within) .shot-actions {
+  opacity: 1;
+}
+.shot-row:is(:hover, :focus-within) .shot-meta {
+  visibility: hidden;
+}
+.shot-scroll[data-reordering] {
+  cursor: grabbing;
+}
+.shot-scroll[data-reordering] .shot-row {
+  cursor: grabbing;
+}
+.shot-scroll[data-reordering] .shot-row .shot-actions {
+  visibility: hidden;
+}
+.shot-row[data-insert]::after {
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--focus);
+  content: "";
+}
+.shot-row[data-insert="before"]::after {
+  top: -3px;
+}
+.shot-row[data-insert="after"]::after {
+  bottom: -3px;
+}
+.shot-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 100;
+  pointer-events: none;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink);
+  background: var(--raised);
+  padding: 4px 12px;
+  box-shadow: 0 4px 16px #0005;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.shot-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  padding: 8px;
+  gap: 4px;
+  border-top: 1px solid var(--line);
+}
+.shot-footer .lib-action {
+  height: 28px;
+  padding: 0 6px;
+}
+
+@container (width < 252px) {
+  .shot-sidebar .lib-search-row {
+    padding-inline: 8px;
+  }
+  .shot-still {
+    width: 52px;
+    height: 48px;
+  }
+  .shot-time {
+    display: none;
+  }
+  .shot-footer {
+    padding-inline: 6px;
+  }
+  .shot-footer .lib-action {
+    padding: 0 4px;
+  }
+}
+@container (width < 222px) {
+  .shot-footer svg {
+    display: none;
+  }
+  .shot-sources {
+    gap: 4px;
+  }
+  .shot-row {
+    padding-inline: 6px;
+    gap: 6px;
+  }
+  .shot-locate span {
+    display: none;
+  }
+}
+@container (width >= 320px) {
+  .shot-still {
+    width: 96px;
+    height: 56px;
+  }
+  .shot-still[data-format="portrait"] {
+    width: 52px;
+  }
+  .shot-row {
+    gap: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shot-row {
+    transition: none;
+  }
+}

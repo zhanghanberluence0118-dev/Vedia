@@ -1,24 +1,48 @@
-import { EpisodeCuts } from "./EpisodeCuts";
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent,
 } from "react";
-import { History, LocateFixed, Pencil, Plus, Search, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronsUpDown,
+  Clapperboard,
+  Copy,
+  History,
+  LocateFixed,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
+import { requestDeleteShots, useWorkbenchCommand } from "../lib/commands";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Asset, Episode, Scene, Shot } from "../types/vedia";
-import { CARD_HEIGHT, SidebarShotCard } from "./SidebarShotCard";
+import { EpisodeCuts } from "./EpisodeCuts";
+import { hasBlockingModal } from "./Modal";
+import { LibraryMenu, menuBelow, usePanelSize, type MenuPosition } from "./LibraryControls";
+import { CARD_HEIGHT, SidebarShotCard, type ShotAction } from "./SidebarShotCard";
+import { useShotReorder } from "./useShotReorder";
+import "./sidebar.css";
 
 const INSET = 8;
-const HEADER = 28;
+const HEADER = 32;
 const PITCH = CARD_HEIGHT + 4;
-const SECTION_GAP = 12;
+const SECTION_GAP = 8;
 const OVERSCAN = PITCH * 3;
 
-type Section = Scene & { top: number; height: number };
+type Section = Scene & { top: number; height: number; collapsed: boolean };
 
 // A scene can span hundreds of screens. Find the first one intersecting the
 // buffered viewport, then slice each intersecting scene by its own card indices.
@@ -45,6 +69,7 @@ function useSidebarModel(
   assetMap: Map<string, Asset>,
   keyword: string,
   filter: string,
+  folded: Set<string>,
 ) {
   const filtering = !!keyword || filter !== "all";
   const address = useMemo(() => /^#(\d+)(?:\/(\d+))?$/.exec(keyword), [keyword]);
@@ -70,6 +95,7 @@ function useSidebarModel(
               ]),
             ]
               .join("\n")
+              .normalize("NFKC")
               .toLocaleLowerCase(),
           );
         }
@@ -79,15 +105,17 @@ function useSidebarModel(
   return useMemo(() => {
     const sections: Section[] = [];
     const shown: Shot[] = [];
-    const positions = new Map<string, { index: number; top: number }>();
+    const positions = new Map<string, { index: number; top: number; scene: Scene }>();
     let top = 0,
       ready = 0,
       total = 0;
     for (const scene of activeEp?.scenes ?? []) {
       const shots: Shot[] = [];
+      const collapsed = !filtering && folded.has(scene.id);
       for (const shot of scene.shots) {
         total++;
         if (shot.active_picture_id) ready++;
+        if (collapsed) continue;
         if (filter === "picture" && shot.active_picture_id) continue;
         if (filter === "voice" && (!shot.dialogue_text.trim() || shot.active_voice_id)) continue;
         if (
@@ -103,13 +131,17 @@ function useSidebarModel(
           )
             continue;
         } else if (keyword && !text.get(shot.id)?.includes(keyword)) continue;
-        positions.set(shot.id, { index: shown.length, top: top + HEADER + shots.length * PITCH });
+        positions.set(shot.id, {
+          scene,
+          index: shown.length,
+          top: top + HEADER + shots.length * PITCH,
+        });
         shown.push(shot);
         shots.push(shot);
       }
       if (filtering && !shots.length) continue;
-      const height = HEADER + shots.length * PITCH - 4;
-      sections.push({ ...scene, shots, top, height });
+      const height = HEADER + shots.length * PITCH;
+      sections.push({ ...scene, shots, top, height, collapsed });
       top += height + SECTION_GAP;
     }
     return {
@@ -121,7 +153,7 @@ function useSidebarModel(
       totalHeight: Math.max(0, top - SECTION_GAP),
       filtering,
     };
-  }, [activeEp, filter, keyword, text, address, filtering]);
+  }, [activeEp, filter, keyword, text, address, filtering, folded]);
 }
 
 function SectionName({
@@ -137,10 +169,19 @@ function SectionName({
 }) {
   const [editing, setEditing] = useState(false);
   const rename = useWorkbenchStore((s) => s.renameSection);
+  const button = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!editing && returnFocus.current) {
+      button.current?.focus({ preventScroll: true });
+      returnFocus.current = false;
+    }
+  }, [editing]);
   if (!editing)
     return (
       <button
-        className="flex items-center gap-1 min-w-0 text-[11px] text-slate-300 hover:text-white"
+        ref={button}
+        className="shot-name"
         onClick={() => {
           setEditing(true);
           onEdit?.(id);
@@ -148,7 +189,7 @@ function SectionName({
         title={label}
       >
         <span className="truncate">{title}</span>
-        <Pencil size={11} className="shrink-0" />
+        <Pencil size={13} aria-hidden="true" />
       </button>
     );
   return (
@@ -157,15 +198,15 @@ function SectionName({
       autoFocus
       defaultValue={title}
       maxLength={80}
-      className="bg-surface-950 text-xs p-1 min-w-0 flex-1 rounded"
+      className="shot-rename"
       onFocus={(e) => e.target.select()}
       onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing) return;
-        if (e.key === "Enter") e.currentTarget.blur();
-        if (e.key === "Escape") {
-          e.currentTarget.value = title;
-          e.currentTarget.blur();
-        }
+        if (e.nativeEvent.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Escape") e.currentTarget.value = title;
+        returnFocus.current = true;
+        e.currentTarget.blur();
       }}
       onBlur={(e) => {
         rename(id, e.currentTarget.value);
@@ -176,14 +217,95 @@ function SectionName({
   );
 }
 
+function EpisodeBar({
+  episodes,
+  current,
+  ready,
+  total,
+  locate,
+}: {
+  episodes: Episode[];
+  current: Episode;
+  ready: number;
+  total: number;
+  locate: () => void;
+}) {
+  const { selectEpisode, addEpisode } = useWorkbenchStore.getState();
+  const [menu, setMenu] = useState<MenuPosition | null>(null);
+  const tabs = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const active = tabs.current?.querySelector<HTMLElement>("[aria-current]");
+    active?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [current.id, current.title]);
+  return (
+    <div className="lib-heading">
+      <div className="shot-episodes" ref={tabs} aria-label="分集" role="group">
+        {episodes.map((ep) =>
+          ep.id === current.id ? (
+            <span key={ep.id} aria-current="true">
+              <SectionName id={ep.id} title={ep.title} label="重命名本集" />
+            </span>
+          ) : (
+            <button
+              key={ep.id}
+              className="truncate"
+              title={ep.title}
+              onClick={() => selectEpisode(ep.id)}
+            >
+              {ep.title}
+            </button>
+          ),
+        )}
+      </div>
+      {episodes.length > 2 && (
+        <button
+          className="lib-action"
+          aria-label="切换分集"
+          aria-haspopup="menu"
+          aria-expanded={!!menu}
+          onClick={(e) => setMenu(menuBelow(e.currentTarget))}
+        >
+          <ChevronsUpDown size={15} />
+        </button>
+      )}
+      {menu && (
+        <LibraryMenu
+          label="分集"
+          at={menu}
+          close={() => setMenu(null)}
+          actions={episodes.map((ep) => ({
+            label: ep.title,
+            icon: ep.id === current.id ? Check : Clapperboard,
+            run: () => selectEpisode(ep.id),
+          }))}
+        />
+      )}
+      <button
+        className="lib-action shot-locate"
+        aria-label="定位当前镜头"
+        title={`已选画面 ${ready} / ${total} · 定位当前镜头`}
+        onClick={locate}
+        disabled={!total}
+      >
+        {episodes.length === 1 && (
+          <span>
+            画面 {ready} / {total}
+          </span>
+        )}
+        <LocateFixed size={15} />
+      </button>
+      <button className="lib-action" title="新建一集" onClick={addEpisode}>
+        <Plus size={17} />
+      </button>
+    </div>
+  );
+}
+
 export function ScriptSidebar() {
   const project = useWorkbenchStore((s) => s.project);
   const selectedShotId = useWorkbenchStore((s) => s.selectedShotId);
-  const selectShot = useWorkbenchStore((s) => s.selectShot);
-  const addEpisode = useWorkbenchStore((s) => s.addEpisode);
-  const selectEpisode = useWorkbenchStore((s) => s.selectEpisode);
-  const addScene = useWorkbenchStore((s) => s.addScene);
-  const addShot = useWorkbenchStore((s) => s.addShot);
+  const selection = useWorkbenchStore((s) => s.selectedShotIds);
+  const { addScene, addShot, selectShot, setSelectedShots } = useWorkbenchStore.getState();
   const activeEp =
     project.episodes.find((e) => e.id === project.active_episode_id) ?? project.episodes[0];
   const assetMap = useMemo(() => new Map(project.assets.map((a) => [a.id, a])), [project.assets]);
@@ -191,73 +313,103 @@ export function ScriptSidebar() {
   const [cutsOpen, setCutsOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
-  const reset = () => {
-    setQuery("");
-    setFilter("all");
-    fromSearch.current = null;
-  };
+  const [folded, setFolded] = useState(() => new Set<string>());
+  const [editing, setEditing] = useState<string | null>(null);
+  const [menu, setMenu] = useState<(MenuPosition & { id: string }) | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const fromSearch = useRef<string | null>(null);
-  useEffect(() => {
-    reset();
-    const onFind = (e: KeyboardEvent) => {
-      if (
-        !e.defaultPrevented &&
-        !e.isComposing &&
-        !e.altKey &&
-        !e.shiftKey &&
-        !useWorkbenchStore.getState().busyLabel &&
-        (e.metaKey || e.ctrlKey) &&
-        e.code === "KeyF" &&
-        !document.querySelector('dialog[open], [role="dialog"]')
-      ) {
-        e.preventDefault();
-        search.current?.focus();
-        search.current?.select();
-      }
-    };
-    window.addEventListener("keydown", onFind);
-    return () => window.removeEventListener("keydown", onFind);
-  }, [project.id, activeEp?.id]);
-  const keyword = query.trim().toLocaleLowerCase();
+  const list = useRef<HTMLDivElement>(null);
+  const { height, width } = usePanelSize(list);
+  const [origin, setOrigin] = useState(0);
+
+  const keyword = query.trim().normalize("NFKC").toLocaleLowerCase();
   const { sections, shown, positions, totalHeight, ready, total, filtering } = useSidebarModel(
     activeEp,
     assetMap,
     keyword,
     filter,
+    folded,
   );
-  const [editing, setEditing] = useState<string | null>(null);
-  const list = useRef<HTMLDivElement>(null);
-  const [origin, setOrigin] = useState(0);
-  const [height, setHeight] = useState(0);
-  const virtual = shown.length + sections.length > 64;
   const selected = selectedShotId ? positions.get(selectedShotId) : undefined;
+  const visibleIds = useMemo(() => selection.filter((id) => positions.has(id)), [selection, positions]);
+  const selectedSet = useMemo(() => new Set(visibleIds), [visibleIds]);
+  const reorder = useShotReorder(filtering, visibleIds);
+  const virtual = shown.length + sections.length > 64;
   const previous = useRef(selectedShotId);
-  useLayoutEffect(() => {
-    // A timeline or review jump may land outside a filter. Keep the filter
-    // intact when editing metadata merely removes the current card from it.
-    if (previous.current !== selectedShotId && selectedShotId && filtering && !selected) reset();
-    previous.current = selectedShotId;
-  }, [selectedShotId, filtering, selected]);
+
+  function expose(id: string | null) {
+    if (!folded.size || !id) return;
+    const scene = activeEp?.scenes.find((sc) => folded.has(sc.id) && sc.shots.some((s) => s.id === id));
+    if (scene)
+      setFolded((old) => {
+        const next = new Set(old);
+        next.delete(scene.id);
+        return next;
+      });
+  }
+  function reset() {
+    setQuery("");
+    setFilter("all");
+    fromSearch.current = null;
+    expose(selectedShotId);
+  }
+  function find() {
+    if (!search.current || useWorkbenchStore.getState().busyLabel || hasBlockingModal()) return;
+    search.current.focus();
+    search.current.select();
+  }
+  function openCuts() {
+    const state = useWorkbenchStore.getState();
+    if (!state.busyLabel && !hasBlockingModal()) {
+      state.setIsPlaying(false);
+      setCutsOpen(true);
+    }
+  }
+  function locate() {
+    if (selected) reveal();
+    else reset();
+    list.current?.focus({ preventScroll: true });
+  }
+  useWorkbenchCommand("search-shots", find);
+  useWorkbenchCommand("episode-cuts", openCuts);
+  useWorkbenchCommand("locate-shot", locate);
+
+  useEffect(() => {
+    reset();
+    setFolded(new Set());
+    setMenu(null);
+    function onFind(e: KeyboardEvent) {
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.altKey ||
+        e.shiftKey ||
+        !(e.metaKey || e.ctrlKey) ||
+        e.code !== "KeyF" ||
+        hasBlockingModal() ||
+        useWorkbenchStore.getState().busyLabel
+      )
+        return;
+      e.preventDefault();
+      find();
+    }
+    window.addEventListener("keydown", onFind);
+    return () => window.removeEventListener("keydown", onFind);
+  }, [project.id, activeEp?.id]);
 
   useLayoutEffect(() => {
-    const node = list.current;
-    if (!node) return;
-    const measure = () => setHeight(node.clientHeight);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [activeEp?.id]);
+    // A jump from the timeline or review should reveal its destination. When
+    // an edit drops a row out of a filter, keep the operator's filter intact.
+    if (previous.current !== selectedShotId && selectedShotId && !selected) reset();
+    previous.current = selectedShotId;
+  }, [selectedShotId, selected]);
 
   function reveal() {
     const node = list.current;
-    if (!node) return;
-    if (!selected) node.scrollTop = 0;
-    else if (!virtual)
-      node.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
-    else {
-      // Reserve space for the sticky scene name even on an upward jump.
+    if (!node || !node.clientHeight) return;
+    if (!selected) {
+      if (filtering) node.scrollTop = 0;
+    } else {
       const y = selected.top + INSET;
       const available = node.clientHeight;
       if (y < node.scrollTop + HEADER || available < HEADER + CARD_HEIGHT + INSET)
@@ -280,23 +432,138 @@ export function ScriptSidebar() {
   const start = origin - INSET - OVERSCAN;
   const end = origin + height - INSET + OVERSCAN + PITCH;
   const visible = virtual ? visibleSections(sections, start, end, editing) : sections;
+
+  // Selection-only gestures leave the program time intact. A search or folded
+  // section must never add unseen shots to a Shift selection or a batch edit.
+  const pick = useCallback(
+    (id: string, mods: { metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean }) => {
+      const state = useWorkbenchStore.getState();
+      const toggle = mods.ctrlKey || mods.metaKey;
+      if (state.busyLabel) return;
+      if ((filtering || folded.size) && (mods.shiftKey || toggle)) {
+        const anchor = state.selectionAnchorId;
+        const first = (anchor && positions.get(anchor)) || positions.get(id);
+        const last = positions.get(id);
+        if (!first || !last) return;
+        if (mods.shiftKey) {
+          const range = shown.slice(
+            Math.min(first.index, last.index),
+            Math.max(first.index, last.index) + 1,
+          );
+          setSelectedShots(
+            [...(toggle ? visibleIds : []), ...range.map((s) => s.id)],
+            id,
+            shown[first.index].id,
+          );
+        } else {
+          const ids = new Set(visibleIds);
+          if (ids.delete(id) && ids.size) setSelectedShots([...ids]);
+          else {
+            ids.add(id);
+            setSelectedShots([...ids], id);
+          }
+        }
+      } else selectShot(id, !mods.shiftKey && !toggle, mods);
+    },
+    [filtering, folded, positions, shown, visibleIds, selectShot, setSelectedShots],
+  );
+  const clickRow = useCallback(
+    (id: string, e: MouseEvent<HTMLElement>) => {
+      list.current?.focus({ preventScroll: true });
+      pick(id, e);
+    },
+    [pick],
+  );
+  const contextRow = useCallback((id: string, e: MouseEvent<HTMLElement>) => {
+    e.preventDefault();
+    if (list.current) setMenu({ id, x: e.clientX, y: e.clientY, trigger: list.current });
+  }, []);
+
+  const neighbors = useCallback(
+    (id: string) => {
+      if (filtering) return {};
+      const ids = selectedSet.has(id) ? visibleIds : [id];
+      const first = positions.get(ids[0]),
+        last = positions.get(ids[ids.length - 1]);
+      if (!first || !last || first.scene !== last.scene) return {};
+      const before = shown[first.index - 1]?.id,
+        after = shown[last.index + 1]?.id;
+      return {
+        up: before && positions.get(before)?.scene === first.scene ? before : undefined,
+        down: after && positions.get(after)?.scene === last.scene ? after : undefined,
+      };
+    },
+    [filtering, selectedSet, visibleIds, positions, shown],
+  );
+  const act = useCallback(
+    (id: string, action: ShotAction) => {
+      const state = useWorkbenchStore.getState();
+      if (state.busyLabel || !positions.has(id)) return;
+      list.current?.focus({ preventScroll: true });
+      const ids = selectedSet.has(id) ? visibleIds : [id];
+      if (action === "duplicate") state.duplicateShots(ids);
+      else if (action === "delete") requestDeleteShots(ids);
+      else {
+        const target = neighbors(id)[action];
+        if (!target) return;
+        if (ids.length === 1) state.moveShot(id, action === "up" ? -1 : 1);
+        else state.moveShots(ids, target, action === "up" ? "before" : "after");
+      }
+    },
+    [selectedSet, visibleIds, positions, neighbors],
+  );
+
   function navigate(e: ReactKeyboardEvent<HTMLInputElement | HTMLDivElement>, searching = false) {
     if (
       e.defaultPrevented ||
       e.nativeEvent.isComposing ||
-      e.altKey ||
-      e.shiftKey ||
-      e.ctrlKey ||
-      e.metaKey ||
       useWorkbenchStore.getState().busyLabel ||
-      document.querySelector('dialog[open], [role="dialog"]')
+      hasBlockingModal()
     )
       return;
     if (!searching && e.target !== e.currentTarget) return;
-    if (e.key === "Escape" && (searching || filtering)) {
-      if (searching) e.preventDefault();
-      reset();
-      if (searching) e.currentTarget.blur();
+    const control = e.ctrlKey || e.metaKey;
+    if (!searching && !e.altKey && !e.shiftKey) {
+      if (control && e.code === "KeyA") {
+        e.preventDefault();
+        setSelectedShots(shown.map((s) => s.id));
+        return;
+      }
+      const copy = control && e.code === "KeyD";
+      if (copy || (!control && (e.key === "Delete" || e.key === "Backspace"))) {
+        e.preventDefault();
+        if (!e.repeat && visibleIds.length) act(visibleIds[0], copy ? "duplicate" : "delete");
+        return;
+      }
+    }
+    if (control || (searching && (e.altKey || e.shiftKey))) return;
+    if (
+      !searching &&
+      selectedShotId &&
+      selected &&
+      (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))
+    ) {
+      e.preventDefault();
+      reveal();
+      const row = list.current!.querySelector<HTMLElement>("[aria-current]") ?? list.current!;
+      setMenu({ ...menuBelow(row), id: selectedShotId, trigger: list.current! });
+      return;
+    }
+    if (e.altKey) {
+      if (!searching && selectedShotId && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        e.preventDefault();
+        act(selectedShotId, e.key === "ArrowUp" ? "up" : "down");
+      }
+      return;
+    }
+    if (e.key === "Escape") {
+      if (searching || filtering || selection.length > 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (searching || filtering) reset();
+        else if (selectedShotId) selectShot(selectedShotId, false);
+        list.current?.focus({ preventScroll: true });
+      }
       return;
     }
     if (!shown.length) return;
@@ -332,136 +599,123 @@ export function ScriptSidebar() {
     const id = shown[next].id;
     if (searching) fromSearch.current = id;
     if (id === selectedShotId) reveal();
-    else selectShot(id);
+    else pick(id, e);
   }
 
   if (!activeEp) return null;
+  const menuCount = menu && selectedSet.has(menu.id) ? visibleIds.length : 1;
+  const menuName = menuCount > 1 ? ` ${menuCount} 个镜头` : "镜头";
   return (
-    <aside className="w-64 bg-surface-900 border-r border-surface-700/80 flex flex-col shrink-0 select-none">
-      {/* Episode tabs */}
-      <div className="p-2 border-b border-surface-700/80 flex items-center gap-1.5 overflow-x-auto">
-        {project.episodes.map((ep) => {
-          const active = ep.id === activeEp.id;
-          return (
-            <button
-              key={ep.id}
-              onClick={() => selectEpisode(ep.id)}
-              className={`px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap transition ${
-                active
-                  ? "bg-indigo-600 text-white"
-                  : "bg-surface-800 text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {ep.title}
-            </button>
-          );
-        })}
-        <button
-          onClick={addEpisode}
-          className="p-1 rounded bg-surface-800 hover:bg-surface-700 text-slate-400 hover:text-white transition shrink-0"
-          title="新建一集"
-        >
-          <Plus className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
-      <div className="p-2 space-y-2 border-b border-surface-800">
-        <div className="flex items-center justify-between gap-2">
-          <SectionName key={activeEp.id} id={activeEp.id} title={activeEp.title} label="重命名本集" />
-          <span className="text-[10px] text-slate-400 shrink-0 tabular-nums flex items-center gap-1">
-            已选画面 {ready} / {total}
-            {total > 64 && selectedShotId && (
-              <button
-                title="定位当前镜头"
-                aria-label="定位当前镜头"
-                className="p-0.5 text-indigo-300 hover:text-white"
-                onClick={() => {
-                  if (selected) reveal();
-                  else reset();
-                  list.current?.focus({ preventScroll: true });
-                }}
-              >
-                <LocateFixed size={13} />
-              </button>
-            )}
-          </span>
-        </div>
-        <div className="h-1 rounded bg-surface-700 overflow-hidden">
-          <div
-            className="bg-indigo-400 h-full"
-            style={{ width: (100 * ready) / Math.max(1, total) + "%" }}
+    <aside className="lib-panel shot-sidebar" aria-label="分镜">
+      <EpisodeBar
+        episodes={project.episodes}
+        current={activeEp}
+        ready={ready}
+        total={total}
+        locate={locate}
+      />
+      <div className="lib-search-row">
+        <div className="lib-search">
+          <Search size={15} />
+          <input
+            ref={search}
+            type="text"
+            aria-label="查找分镜"
+            placeholder={width < 244 ? "搜索分镜" : "搜索或 #镜号"}
+            title="搜索镜头、台词、批注、素材名或备注。用 #120 或 #3/5 定位，↑ ↓ 选镜。"
+            value={query}
+            onFocus={() => {
+              fromSearch.current = null;
+            }}
+            onChange={(e) => {
+              fromSearch.current = null;
+              setQuery(e.target.value);
+            }}
+            onKeyDown={(e) => navigate(e, true)}
           />
+          {query && (
+            <button
+              className="lib-action"
+              title="清空搜索"
+              onClick={() => {
+                setQuery("");
+                search.current?.focus();
+              }}
+            >
+              <X size={14} />
+            </button>
+          )}
         </div>
-        <div className="flex gap-1 text-xs">
-          <div className="flex flex-1 min-w-0 items-center px-1.5 gap-1 rounded border border-surface-700 bg-surface-950 focus-within:border-indigo-400">
-            <Search size={13} className="text-slate-400 shrink-0" />
-            <input
-              ref={search}
-              type="text"
-              aria-label="查找分镜"
-              placeholder={total > 64 ? "搜索或 #镜号" : "搜索镜头、台词…"}
-              title="搜索镜头、台词、批注、素材名或备注。用 #120 或 #3/5 定位，↑ ↓ 选镜。"
-              value={query}
-              onFocus={() => {
-                fromSearch.current = null;
-              }}
-              onChange={(e) => {
-                fromSearch.current = null;
-                setQuery(e.target.value);
-              }}
-              className="bg-transparent min-w-0 w-full outline-none py-1.5"
-              onKeyDown={(e) => navigate(e, true)}
-            />
-            {query && (
-              <button onClick={() => setQuery("")} title="清空搜索">
-                <X size={12} />
-              </button>
-            )}
-          </div>
+        <div className="lib-filter" data-active={filter !== "all" || undefined}>
           <select
             aria-label="筛选镜头"
-            className="bg-surface-800 rounded px-1"
             value={filter}
-            onChange={(e) => setFilter(e.target.value)}
+            onChange={(e) => {
+              fromSearch.current = null;
+              setFilter(e.target.value);
+            }}
           >
             <option value="all">全部</option>
             <option value="picture">缺画面</option>
             <option value="voice">待配音</option>
             <option value="star">有星标</option>
           </select>
+          <ChevronDown size={14} />
         </div>
-        {filtering && (
-          <div className="flex justify-between text-[11px] text-slate-400">
-            <span role="status">{shown.length ? `找到 ${shown.length} 镜` : "没有匹配的镜头"}</span>
-            <button
-              className="text-indigo-300"
-              onClick={() => {
-                reset();
-                list.current?.focus({ preventScroll: true });
-              }}
-            >
-              显示全部
-            </button>
-          </div>
-        )}
       </div>
+      {filtering && (
+        <div className="shot-info">
+          <span role="status">{shown.length ? `找到 ${shown.length} 镜` : "没有匹配的镜头"}</span>
+          <button
+            className="lib-action"
+            onClick={() => {
+              reset();
+              list.current?.focus({ preventScroll: true });
+            }}
+          >
+            显示全部
+          </button>
+        </div>
+      )}
+      {visibleIds.length > 1 && (
+        <div className="shot-info shot-selection">
+          <span role="status">已选 {visibleIds.length} 镜</span>
+          <button
+            className="lib-action"
+            title="取消多选"
+            onClick={() => {
+              selectShot(selectedShotId && selected ? selectedShotId : visibleIds[0], false);
+              list.current?.focus({ preventScroll: true });
+            }}
+          >
+            <X size={15} />
+          </button>
+          <button
+            className="lib-action"
+            aria-haspopup="menu"
+            title="所选镜头操作"
+            onClick={(e) => setMenu({ ...menuBelow(e.currentTarget), id: visibleIds[0] })}
+          >
+            <MoreHorizontal size={17} />
+          </button>
+        </div>
+      )}
       <div
         data-sidebar-scroll
         ref={list}
         tabIndex={0}
         role="region"
         aria-label="分镜列表"
-        aria-keyshortcuts="ArrowUp ArrowDown PageUp PageDown"
+        aria-keyshortcuts="ArrowUp ArrowDown PageUp PageDown Shift+F10"
         onKeyDown={(e) => navigate(e)}
         onScroll={
           virtual ? (e) => setOrigin(Math.floor(e.currentTarget.scrollTop / PITCH) * PITCH) : undefined
         }
-        className="flex-1 min-h-0 overflow-y-auto p-2 [overflow-anchor:none] focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-indigo-400"
+        className="shot-scroll"
+        {...reorder}
       >
-        <div
-          className={virtual ? "relative" : "space-y-3"}
-          style={virtual ? { height: totalHeight } : undefined}
-        >
+        {!total && !sections.length && <p className="lib-empty">本集还没有镜头</p>}
+        <div className="relative" style={{ height: totalHeight }}>
           {visible.map((scene) => {
             const offset = scene.top + HEADER;
             const first = virtual ? Math.max(0, Math.floor((start - offset) / PITCH)) : 0;
@@ -469,12 +723,26 @@ export function ScriptSidebar() {
             return (
               <div
                 key={scene.id}
-                className={virtual ? "absolute inset-x-0" : "space-y-1.5"}
-                style={virtual ? { top: scene.top, height: scene.height } : undefined}
+                className="shot-scene"
+                style={{ top: scene.top, height: scene.height }}
               >
-                <div
-                  className={`flex items-center justify-between px-1 ${virtual ? "sticky top-0 z-10 bg-surface-900 h-6" : ""}`}
-                >
+                <div className="shot-scene-heading" style={{ height: HEADER }}>
+                  {!filtering && (
+                    <button
+                      className="lib-action"
+                      aria-expanded={!scene.collapsed}
+                      title={scene.collapsed ? "展开场次" : "收起场次"}
+                      onClick={() =>
+                        setFolded((old) => {
+                          const next = new Set(old);
+                          if (!next.delete(scene.id)) next.add(scene.id);
+                          return next;
+                        })
+                      }
+                    >
+                      {scene.collapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
+                    </button>
+                  )}
                   <SectionName
                     id={scene.id}
                     title={scene.title}
@@ -482,37 +750,57 @@ export function ScriptSidebar() {
                     onEdit={setEditing}
                   />
                   <button
+                    className="lib-action"
+                    title="在此场新增镜头"
                     onClick={() => {
                       reset();
                       addShot(scene.id);
                     }}
-                    className="shrink-0 flex items-center gap-0.5 text-[11px] text-indigo-400 hover:text-indigo-300 transition"
-                    title="在此场新增镜头"
                   >
-                    <Plus className="w-3 h-3" />
-                    加镜头
+                    <Plus size={16} />
                   </button>
                 </div>
-                <div className={virtual ? undefined : "space-y-1"}>
-                  {scene.shots.slice(first, last).map((shot, i) => (
+                {scene.shots.slice(first, last).map((shot, i) => {
+                  const targets = neighbors(shot.id);
+                  return (
                     <SidebarShotCard
                       key={shot.id}
                       shot={shot}
                       sceneNumber={scene.number}
                       assetMap={assetMap}
                       isSelected={shot.id === selectedShotId}
-                      canMoveUp={!filtering && first + i > 0}
-                      canMoveDown={!filtering && first + i < scene.shots.length - 1}
-                      top={virtual ? HEADER + (first + i) * PITCH : undefined}
+                      inSelection={selectedSet.has(shot.id)}
+                      contextual={menu?.id === shot.id}
+                      canMoveUp={!!targets.up}
+                      canMoveDown={!!targets.down}
+                      top={HEADER + (first + i) * PITCH}
+                      onSelect={clickRow}
+                      onMenu={contextRow}
+                      onAction={act}
                     />
-                  ))}
-                </div>
+                  );
+                })}
               </div>
             );
           })}
         </div>
       </div>
-
+      <div className="shot-footer">
+        <button className="lib-action" onClick={openCuts}>
+          <History size={15} />
+          剪辑方案 {activeEp.cuts?.length ?? 0}
+        </button>
+        <button
+          className="lib-action"
+          onClick={() => {
+            reset();
+            addScene();
+          }}
+        >
+          <Plus size={16} />
+          新建场次
+        </button>
+      </div>
       {cutsOpen && (
         <EpisodeCuts
           key={activeEp.id}
@@ -521,28 +809,37 @@ export function ScriptSidebar() {
           reset={reset}
         />
       )}
-      <div className="grid grid-cols-2 gap-1.5 p-2 border-t border-surface-700/80">
-        <button
-          onClick={() => {
-            useWorkbenchStore.getState().setIsPlaying(false);
-            setCutsOpen(true);
-          }}
-          className="flex items-center justify-center gap-1 rounded-md bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 text-xs"
-        >
-          <History size={13} />
-          剪辑方案 {activeEp.cuts?.length ?? 0}
-        </button>
-        <button
-          onClick={() => {
-            reset();
-            addScene();
-          }}
-          className="w-full py-1.5 rounded-md bg-surface-800 hover:bg-surface-700 text-xs text-slate-300 flex items-center justify-center gap-1 transition"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          新建场次
-        </button>
-      </div>
+      {menu && positions.has(menu.id) && (
+        <LibraryMenu
+          label="镜头操作"
+          at={menu}
+          close={() => setMenu(null)}
+          actions={[
+            { label: "复制" + menuName, icon: Copy, run: () => act(menu.id, "duplicate") },
+            {
+              label: "上移" + menuName,
+              icon: ArrowUp,
+              hint: "⌥↑",
+              disabled: !neighbors(menu.id).up,
+              run: () => act(menu.id, "up"),
+            },
+            {
+              label: "下移" + menuName,
+              icon: ArrowDown,
+              hint: "⌥↓",
+              disabled: !neighbors(menu.id).down,
+              run: () => act(menu.id, "down"),
+            },
+            {
+              label: "删除" + menuName,
+              icon: Trash2,
+              separator: true,
+              danger: true,
+              run: () => act(menu.id, "delete"),
+            },
+          ]}
+        />
+      )}
     </aside>
   );
 }
