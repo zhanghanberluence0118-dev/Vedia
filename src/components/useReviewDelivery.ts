@@ -1,0 +1,49 @@
+import { useEffect, useRef, useState } from "react";
+import { errorMessage } from "../lib/api";
+import { downloadBlob } from "../lib/browserFiles";
+import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import type { Project } from "../types/vedia";
+import type { BrowserRenderRange } from "../lib/browserRenderPlan";
+
+export function useReviewDelivery() {
+  const controller = useRef<AbortController>();
+  const [progress, setProgress] = useState<number | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
+  async function render(output: Project, range?: BrowserRenderRange, subtitle = false) {
+    const state = useWorkbenchStore.getState();
+    if (controller.current || state.busyLabel) return;
+    const current = new AbortController();
+    controller.current = current;
+    const { signal } = current;
+    state.setIsPlaying(false);
+    state.setBusy("正在导出 WebM…");
+    setProgress(0);
+    try {
+      const { buildReviewFile } = await import("../lib/browserDelivery");
+      if (signal.aborted) return;
+      const { file, name } = await buildReviewFile(output, subtitle, {
+        range,
+        signal,
+        onProgress: (value) => {
+          if (!signal.aborted) setProgress(value);
+        },
+      });
+      if (signal.aborted) return;
+      downloadBlob(file, name);
+      state.showToast(
+        "info",
+        "已开始下载「" + name + "」 · " + (file.size / 1048576).toFixed(1) + " MiB",
+      );
+    } catch (error) {
+      if (!signal.aborted) state.showToast("error", "导出失败。" + errorMessage(error));
+    } finally {
+      if (signal.aborted) state.showToast("info", "已取消导出，没有下载未完成的视频。");
+      if (controller.current === current) {
+        controller.current = undefined;
+        state.setBusy(null);
+        setProgress(null);
+      }
+    }
+  }
+  return { progress, render, cancel: () => controller.current?.abort() };
+}

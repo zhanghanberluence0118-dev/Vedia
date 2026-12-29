@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import icon from "../assets/mark.svg?inline";
 import { panelNames, studioModes, studioModeNames, type StudioMode, type Panel } from "../lib/layout";
+import type { DeliveryFormat } from "../lib/delivery";
+import { isTauriEnv } from "../lib/api";
 import { projectRate } from "../lib/time";
 import { useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
 import { LibraryMenu, menuBelow, type MenuAction, type MenuPosition } from "./LibraryControls";
@@ -57,7 +59,7 @@ type Props = {
   open: () => void;
   save: () => void;
   importScript: () => void;
-  check: (kind: "mp4" | "jianying" | "fcpxml") => void;
+  check: (kind: DeliveryFormat) => void;
   deliver: (kind: "csv" | "srt") => void;
 };
 
@@ -280,13 +282,20 @@ export function DocumentBar({
   const { undo, redo } = useStore.getState();
   const undoName = "撤销" + (undoLabel ?? "");
   const redoName = "重做" + (redoLabel ?? "");
-  const exportItems: MenuAction[] = [
-    { label: "导出 MP4", icon: Share, run: () => check("mp4"), hint: "⌘E" },
-    { label: "导出剪映草稿", icon: Scissors, run: () => check("jianying") },
-    { label: "导出 FCPXML", icon: Film, run: () => check("fcpxml") },
-    { label: "字幕 SRT", icon: Subtitles, run: () => deliver("srt"), separator: true },
-    { label: "分镜表 CSV", icon: FileText, run: () => deliver("csv") },
-  ];
+  const desktop = isTauriEnv();
+  const exportItems: MenuAction[] = desktop
+    ? [
+        { label: "导出 MP4", icon: Share, run: () => check("mp4"), hint: "⌘E" },
+        { label: "导出剪映草稿", icon: Scissors, run: () => check("jianying") },
+        { label: "导出 FCPXML", icon: Film, run: () => check("fcpxml") },
+        { label: "字幕 SRT", icon: Subtitles, run: () => deliver("srt"), separator: true },
+        { label: "分镜表 CSV", icon: FileText, run: () => deliver("csv") },
+      ]
+    : [
+        { label: "导出 WebM", icon: Share, run: () => check("webm"), hint: "⌘E" },
+        { label: "字幕 SRT", icon: Subtitles, run: () => deliver("srt"), separator: true },
+        { label: "分镜表 CSV", icon: FileText, run: () => deliver("csv") },
+      ];
   const tools: MenuAction[] = [
     { label: "打开工程", icon: FolderOpen, hint: "⌘O", run: open },
     { label: "保存工程", icon: Save, hint: "⌘S", run: save },
@@ -354,10 +363,10 @@ export function DocumentBar({
         <PanelToggle layout={layout} panel="inspector" number={2} />
         <div className="doc-export">
           <button
-            aria-label="导出 MP4"
-            title="导出 H.264 MP4 + SRT 字幕"
+            aria-label={desktop ? "导出 MP4" : "导出 WebM"}
+            title={desktop ? "导出 H.264 MP4 + SRT 字幕" : "导出 WebM 审片视频"}
             disabled={busy}
-            onClick={() => check("mp4")}
+            onClick={() => check(desktop ? "mp4" : "webm")}
           >
             <Share size={16} />
             <span>导出</span>

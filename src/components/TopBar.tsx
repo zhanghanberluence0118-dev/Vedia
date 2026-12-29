@@ -7,7 +7,9 @@ import type { ReviewItem } from "../lib/director";
 import { RenderProgress } from "./RenderProgress";
 import { useState, useEffect, useRef } from "react";
 import { openExampleProject, initialExample, exampleNames, type ExampleId } from "../lib/example";
-import { ExportReview } from "./ExportReview";
+import type { DeliveryFormat, Deliver } from "../lib/delivery";
+import { useReviewDelivery } from "./useReviewDelivery";
+import { DeferredDialog } from "./DeferredDialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import {
@@ -25,6 +27,8 @@ import { restoreDraft, useRecovery, type Draft } from "../lib/recovery";
 import type { Project } from "../types/vedia";
 import { blankProject, useWorkbenchStore } from "../store/useWorkbenchStore";
 
+const loadReview = () => import("./ExportReview");
+
 interface TopBarProps {
   layout: WorkspaceLayout;
   inspect: (item: ReviewItem) => void;
@@ -33,7 +37,8 @@ interface TopBarProps {
 
 export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   const [job, setJob] = useState<{ id: string; percent: number } | null>(null);
-  const [review, setReview] = useState<"mp4" | "jianying" | "fcpxml" | null>(null);
+  const [review, setReview] = useState<DeliveryFormat | null>(null);
+  const web = useReviewDelivery();
   const project = useWorkbenchStore((s) => s.project);
   const [saved, setSaved] = useState<Project | null>(project);
   const [menu, setMenu] = useState(false);
@@ -369,9 +374,23 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     }
   };
 
-  const check = (kind: typeof review) => {
-    useWorkbenchStore.getState().setIsPlaying(false);
+  const check = (kind: DeliveryFormat) => {
+    const state = useWorkbenchStore.getState();
+    if (state.busyLabel || review) return;
+    state.setIsPlaying(false);
     setReview(kind);
+  };
+  const closeReview = () => setReview(null);
+  const proceed: Deliver = (output, range, subtitle) => {
+    if (!review) return;
+    closeReview();
+    const render: Record<DeliveryFormat, Deliver> = {
+      mp4: handleExportMp4,
+      webm: web.render,
+      jianying: handleExportJianying,
+      fcpxml: handleExportFcpxml,
+    };
+    render[review](output, range, subtitle);
   };
 
   const importScript = () => {
@@ -386,7 +405,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     "project-open": handleOpen,
     "project-save": () => void handleSave(),
     "project-save-as": () => void handleSave(true),
-    "export-mp4": () => check("mp4"),
+    "export-video": () => check(isTauriEnv() ? "mp4" : "webm"),
     "export-jianying": () => check("jianying"),
     "export-fcpxml": () => check("fcpxml"),
     "export-srt": () => deliver("srt"),
@@ -396,6 +415,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   return (
     <header className="doc-toolbar" aria-label="工程工具栏">
       {job && <RenderProgress job={job} />}
+      {web.progress !== null && <RenderProgress percent={web.progress} cancel={web.cancel} />}
       {menu && (
         <ProjectMenu
           deliver={deliver}
@@ -423,18 +443,10 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
         deliver={deliver}
       />
       {review && (
-        <ExportReview
-          mp4={review === "mp4"}
-          inspect={inspect}
-          cancel={() => setReview(null)}
-          proceed={(output, range) => {
-            setReview(null);
-            void {
-              mp4: handleExportMp4,
-              jianying: handleExportJianying,
-              fcpxml: handleExportFcpxml,
-            }[review](output, range);
-          }}
+        <DeferredDialog
+          load={loadReview}
+          close={closeReview}
+          props={{ format: review, inspect, cancel: closeReview, proceed }}
         />
       )}
     </header>

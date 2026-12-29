@@ -103,7 +103,7 @@ export default function App() {
       if (!(e.ctrlKey || e.metaKey) || e.shiftKey) return;
       if (!e.altKey && (e.code === "KeyE" || e.code === "KeyO")) {
         e.preventDefault();
-        if (!e.repeat) runWorkbenchCommand(e.code === "KeyE" ? "export-mp4" : "project-open");
+        if (!e.repeat) runWorkbenchCommand(e.code === "KeyE" ? "export-video" : "project-open");
         return;
       }
       if (e.code === "KeyF" && !e.altKey) {

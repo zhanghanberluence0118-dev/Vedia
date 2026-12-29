@@ -15,7 +15,7 @@ export type WorkbenchCommand =
   | "project-open"
   | "project-save"
   | "project-save-as"
-  | "export-mp4"
+  | "export-video"
   | "export-jianying"
   | "export-fcpxml"
   | "export-srt"

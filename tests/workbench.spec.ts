@@ -51,7 +51,7 @@ test("拖边、逐帧裁剪和撤销保持相邻切点", async ({ page }) => {
 
 test("导出检查可定位问题，弹窗内快捷键不改剪辑", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "导出 MP4" }).click();
+  await page.getByRole("button", { name: "导出 WebM" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("没有画面", { exact: false })).toHaveCount(3);
   await page.keyboard.press("ArrowRight");
@@ -62,7 +62,7 @@ test("导出检查可定位问题，弹窗内快捷键不改剪辑", async ({ pa
       .getByRole("complementary", { name: "版本池" })
       .getByRole("heading", { name: "镜头 3", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "导出 MP4" }).click();
+  await page.getByRole("button", { name: "导出 WebM" }).click();
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 });
@@ -488,7 +488,7 @@ test("出片检查直达未解决批注，独立回放在片头正确循环", as
   await markHere(page, "检查片头");
   await page.getByText("返回选片").click();
   await page.keyboard.press("End");
-  await page.getByRole("button", { name: "导出 MP4" }).click();
+  await page.getByRole("button", { name: "导出 WebM" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("1 条未解决批注 · 1 条待补镜");
   await expect(dialog.getByText("仍然导出")).toBeEnabled();
@@ -510,7 +510,7 @@ test("出片检查直达未解决批注，独立回放在片头正确循环", as
   await panel.getByText("停止").click();
   expect(await status()).toEqual({ playheadUs: 400000, isPlaying: false, loopRange: null });
   await panel.getByRole("button", { name: "解决", exact: true }).click();
-  await page.getByRole("button", { name: "导出 MP4" }).click();
+  await page.getByRole("button", { name: "导出 WebM" }).click();
   await expect(dialog.getByText("仍然导出")).toBeEnabled();
   await expect(dialog.getByText("查看批注")).toHaveCount(0);
 });

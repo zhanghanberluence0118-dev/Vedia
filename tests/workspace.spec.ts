@@ -146,9 +146,9 @@ test("320 至 1920 像素窗口的工具栏按钮和标题均不相交，菜单�
   }
   await button(page, "其他导出格式").click();
   const menu = page.getByRole("menu", { name: "导出格式" });
-  await expect(menu.getByRole("menuitem", { name: "导出 MP4" })).toBeFocused();
+  await expect(menu.getByRole("menuitem", { name: "导出 WebM" })).toBeFocused();
   await page.keyboard.press("ArrowDown");
-  await expect(menu.getByRole("menuitem", { name: "导出剪映草稿" })).toBeFocused();
+  await expect(menu.getByRole("menuitem", { name: "字幕 SRT" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(button(page, "其他导出格式")).toBeFocused();
 });

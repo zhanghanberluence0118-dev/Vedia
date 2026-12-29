@@ -9,6 +9,7 @@ export interface Issue {
   missingId?: string;
   blocking?: boolean;
   review?: ReviewItem;
+  silentDialogue?: boolean;
 }
 
 export function reviewEpisode(
@@ -86,7 +87,7 @@ export function reviewEpisode(
       (!voice || voice.muted || !voice.volume) &&
       (!s.subtitle_enabled || !subtitle)
     ) {
-      issues.push({ ...base, detail: "台词没有配音，字幕也已关闭" });
+      issues.push({ ...base, detail: "台词没有配音，字幕也已关闭", silentDialogue: true });
     }
   }
   const ep = project.episodes.find((e) => e.id === project.active_episode_id);
