@@ -90,7 +90,7 @@ export async function renderStill(
   const job = new RenderJob({ signal });
   const canvas = document.createElement("canvas");
   try {
-    await job.preparePicture(asset, resolve);
+    await job.preparePicture(asset, resolve, frame.sample);
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext("2d", { willReadFrequently: asset.kind === "video" });
