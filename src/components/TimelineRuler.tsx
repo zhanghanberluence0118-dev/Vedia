@@ -1,3 +1,6 @@
+import { createPortal } from "react-dom";
+import { hasBlockingModal } from "./Modal";
+import { PositionStill } from "./PositionStill";
 import { Flag } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { usePreviewVideoRef } from "../lib/browserMediaVideo";
@@ -22,12 +25,58 @@ interface RulerProps {
 }
 
 function RulerSlider({ shots, view, gesture }: Pick<RulerProps, "shots" | "view" | "gesture">) {
-  const [hover, setHover] = useState<{ time: number; left: number } | null>(null);
+  const [hover, setHover] = useState<{
+    time: number;
+    left: number;
+    center: number;
+    top: number;
+  } | null>(null);
+  const [inspect, show] = useState(false);
+  const blocked = useWorkbenchStore((s) => s.isPlaying || !!s.busyLabel);
   const now = useWorkbenchStore((s) => s.playheadUs);
   const marks = useWorkbenchStore((s) => s.marks);
   const fps = useWorkbenchStore((s) => s.project.settings.fps);
   const total = episodeLength(shots);
   const frame = frameUs(fps);
+
+  const over = !!hover;
+  // Crossing the ruler en route to a clip should not open a player. While
+  // hovering, moves follow the frame immediately without restarting the delay.
+  useLayoutEffect(() => {
+    if (!over || blocked) return;
+    const motion = matchMedia("(prefers-reduced-motion: reduce)");
+    const start = window.setTimeout(() => {
+      if (
+        !motion.matches &&
+        !document.hidden &&
+        !hasBlockingModal() &&
+        !document.querySelector('[role="menu"]')
+      )
+        show(true);
+    }, 225);
+    const viewport = view.scroll.current;
+    const leave = () => setHover(null);
+    window.addEventListener("keydown", leave, true);
+    window.addEventListener("pointerdown", leave, true);
+    window.addEventListener("blur", leave);
+    document.addEventListener("visibilitychange", leave);
+    viewport?.addEventListener("scroll", leave);
+    motion.addEventListener("change", leave);
+    return () => {
+      show(false);
+      clearTimeout(start);
+      window.removeEventListener("keydown", leave, true);
+      window.removeEventListener("pointerdown", leave, true);
+      window.removeEventListener("blur", leave);
+      document.removeEventListener("visibilitychange", leave);
+      viewport?.removeEventListener("scroll", leave);
+      motion.removeEventListener("change", leave);
+    };
+  }, [over, blocked, view.scroll]);
+  useLayoutEffect(() => setHover(null), [shots, view.width, view.zoom, blocked]);
+
+  const position = hover && shots[shotAt(shots, hover.time)];
+  const showPicture = inspect && !blocked && position && hover && hover.top >= 172;
 
   function navigate(e: KeyboardEvent) {
     if (e.metaKey || e.ctrlKey || e.altKey || e.nativeEvent.isComposing) return;
@@ -75,7 +124,7 @@ function RulerSlider({ shots, view, gesture }: Pick<RulerProps, "shots" | "view"
       aria-valuenow={now / 1e6}
       aria-valuetext={formatTimecode(now)}
       aria-disabled={!total}
-      title="拖动定位，按住 Shift 拖选区间，按住 Option 或 Alt 暂停吸附"
+      aria-description="悬停预览，拖动定位，按住 Shift 拖选区间，按住 Option 或 Alt 暂停吸附"
       onKeyDown={navigate}
       onPointerDown={(e) => {
         setHover(null);
@@ -85,7 +134,8 @@ function RulerSlider({ shots, view, gesture }: Pick<RulerProps, "shots" | "view"
       onPointerMove={(e) => {
         if (!total || e.buttons || gesture.drag || e.pointerType === "touch") return;
         const viewport = view.scroll.current!;
-        const local = e.clientX - viewport.getBoundingClientRect().left;
+        const rect = viewport.getBoundingClientRect();
+        const local = e.clientX - rect.left;
         const raw = ((viewport.scrollLeft + local - LEAD) * 1e6) / view.zoom;
         const points = [marks.startUs, marks.endUs].filter((t): t is number => t != null);
         const { time } = rulerPoint(
@@ -98,15 +148,38 @@ function RulerSlider({ shots, view, gesture }: Pick<RulerProps, "shots" | "view"
           points,
         );
         const left = viewport.scrollLeft + Math.min(Math.max(local + 10, 0), viewport.clientWidth - 92);
-        setHover({ time, left });
+        const center = rect.left + LEAD + view.px(time) - viewport.scrollLeft;
+        setHover({ time, left, center, top: rect.top });
       }}
     >
       {hover && !gesture.drag && (
         <>
           <span className="vtl-skimmer" style={{ left: view.px(hover.time) + LEAD }} />
-          <span className="vtl-hover-time" style={{ left: hover.left }}>
-            {formatTimecode(hover.time)}
-          </span>
+          {showPicture ? (
+            createPortal(
+              <div
+                className="vtl-peek"
+                aria-hidden
+                style={{
+                  left: Math.max(8, Math.min(innerWidth - 208, hover.center - 100)),
+                  bottom: innerHeight - hover.top + 7,
+                }}
+              >
+                <div className="position-preview">
+                  <PositionStill shot={position} position={hover.time} fps={fps} />
+                </div>
+                <div className="vtl-peek-label">
+                  <span>{position.title.trim() || "未命名镜头"}</span>
+                  <time>{formatTimecode(hover.time)}</time>
+                </div>
+              </div>,
+              document.body,
+            )
+          ) : (
+            <span className="vtl-hover-time" style={{ left: hover.left }}>
+              {formatTimecode(hover.time)}
+            </span>
+          )}
         </>
       )}
     </div>

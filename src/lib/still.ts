@@ -51,12 +51,10 @@ export function planStills(
 }
 
 // Quantize absolute cuts and the source in point independently as in the movie.
-function planFrame(
-  project: Project,
+export function positionFrame(
   shot: AssembledShot,
   playheadUs: number,
   { at, time, n, d }: ReturnType<typeof stillClock>,
-  { width, height }: OutputSize,
 ) {
   const take = shot?.picture_take;
   const asset = shot?.picture_asset;
@@ -72,6 +70,17 @@ function planFrame(
   const source = at(take.trim_in_us) + (index - first);
   const timeUs = time(index);
   const sample = Math.max(0, Math.min(take.trim_out_us / 1e6, ((source + 0.5) * d) / n) - 0.000001);
+  return { asset, index, timeUs, sample };
+}
+
+function planFrame(
+  project: Project,
+  shot: AssembledShot,
+  playheadUs: number,
+  clock: ReturnType<typeof stillClock>,
+  { width, height }: OutputSize,
+) {
+  const { asset, index, timeUs, sample } = positionFrame(shot, playheadUs, clock);
   const address = [shot.scene_number, shot.shot_number]
     .map((x) => String(x).padStart(2, "0"))
     .join("-");

@@ -359,6 +359,42 @@
   background: var(--secondary);
   pointer-events: none;
 }
+.vtl-peek {
+  position: fixed;
+  z-index: 71;
+  pointer-events: none;
+  width: min(200px, 100vw - 16px);
+  padding: 5px;
+  border: 1px solid var(--line);
+  box-shadow: var(--float-shadow);
+  border-radius: var(--radius-popover);
+  background: var(--panel);
+}
+.vtl-peek .position-preview {
+  border-radius: var(--radius-field);
+  width: 100%;
+  aspect-ratio: 16/9;
+}
+.vtl-peek-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 4px 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--secondary);
+}
+.vtl-peek-label > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vtl-peek-label time {
+  font: 12px/16px var(--time-font);
+  color: var(--ink);
+  flex: none;
+}
 .vtl-hover-time {
   position: absolute;
   top: 0;

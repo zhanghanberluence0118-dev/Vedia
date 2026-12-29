@@ -17,7 +17,7 @@ import { StepBack, StepForward, CircleAlert } from "lucide-react";
 import { rates } from "../lib/formats";
 import { seekTo } from "../lib/monitor";
 import { composingText } from "../lib/documentInput";
-import { ShotStill } from "./ShotReel";
+import { PositionStill } from "./PositionStill";
 import "../styles/jump.css";
 
 // Display precision is milliseconds. Keep the underlying microsecond clock
@@ -200,8 +200,8 @@ export function Timecode({ shots }: { shots: AssembledShot[] }) {
           <div className="jump-target" role="status" aria-atomic="true">
             {valid && shot ? (
               <>
-                <div className="jump-still">
-                  <ShotStill shot={shot} />
+                <div className="jump-still position-preview" aria-hidden>
+                  <PositionStill shot={shot} fps={fps} position={next} />
                 </div>
                 <div className="jump-destination">
                   <strong title={shot.title}>
