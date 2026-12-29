@@ -298,3 +298,53 @@ fn hard_links_project_shortcuts_and_read_only_projects_stay_intact() {
     assert_eq!(fs::read(&file).unwrap(), before);
     originals(&project);
 }
+
+#[test]
+fn integer_project_rate_survives_reopening_and_all_three_native_exports() {
+    use std::process::Command;
+    use vedia_lib::{
+        export_fcpxml::export_fcpxml,
+        export_jianying::export_jianying_draft,
+        media::{export_mp4, resolve_binary},
+    };
+    let root = Folder::new();
+    let mut project = Project::new("逐格", "16:9", "12");
+    project.settings.width = 320;
+    project.settings.height = 180;
+    project.episodes[0].scenes[0].shots[0].fallback_duration_us = 1_000_000;
+    let file = root.0.join("项目.vedia.json");
+    save_project_file(&file, &mut project).unwrap();
+    let opened = load_project_file(&file).unwrap();
+    assert_eq!(opened.settings.fps, "12");
+
+    let xml = root.0.join("项目.fcpxml");
+    export_fcpxml(&opened, &xml).unwrap();
+    assert!(fs::read_to_string(xml)
+        .unwrap()
+        .contains(r#"frameDuration="1/12s""#));
+    let json = export_jianying_draft(&opened, &root.0).unwrap();
+    let draft = Path::new(&json.draft_dir).join("draft_content.json");
+    let draft: serde_json::Value = serde_json::from_slice(&fs::read(draft).unwrap()).unwrap();
+    assert_eq!(draft["fps"], 12.0);
+
+    let file = root.0.join("剪辑.mp4");
+    export_mp4(&opened, &file).unwrap();
+    let info = Command::new(resolve_binary("ffprobe").unwrap())
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "V:0",
+            "-show_entries",
+            "stream=avg_frame_rate,nb_frames",
+            "-of",
+            "json",
+        ])
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(info.status.success());
+    let info: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+    assert_eq!(info["streams"][0]["avg_frame_rate"], "12/1");
+    assert_eq!(info["streams"][0]["nb_frames"], "12");
+}
