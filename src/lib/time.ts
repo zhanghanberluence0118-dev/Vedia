@@ -73,20 +73,24 @@ export function formatDropTimecode(timeUs: number, fps: string): string | null {
   );
 }
 
+export function normalizePositionInput(text: string) {
+  // Accept a CJK keyboard's full-width digits and punctuation. Avoid a broad
+  // Unicode fold that could interpret superscripts as whole digits.
+  return text
+    .trim()
+    .replace(/[！-～]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replaceAll("。", ".")
+    .replaceAll("−", "-")
+    .toLowerCase();
+}
+
 export function parsePosition(
   text: string,
   fps: string,
   currentUs: number,
   endUs?: number,
 ): number | null {
-  // Accept a CJK keyboard's full-width digits and punctuation. Avoid a broad
-  // Unicode fold that could interpret superscripts as whole digits.
-  const t = text
-    .trim()
-    .replace(/[！-～]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-    .replaceAll("。", ".")
-    .replaceAll("−", "-")
-    .toLowerCase();
+  const t = normalizePositionInput(text);
   // The exact end is exclusive and may lie between frame boundaries. Pasting
   // the displayed end back should not fail or move the playhead a frame.
   if (endUs != null && t === formatTimecode(endUs)) return endUs;

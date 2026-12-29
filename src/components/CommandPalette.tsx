@@ -65,7 +65,7 @@ function resultsFor(
   const q = query.normalize("NFKC").trim();
   const results: Result[] = [];
   let info = "";
-  const position = shortcuts ? null : searchPosition(q, fps, current, episodeLength(shots));
+  const position = shortcuts ? null : searchPosition(query, fps, current, episodeLength(shots));
   if (position?.time !== undefined) {
     const shot = shots[shotAt(shots, position.time)];
     results.push({

@@ -1,7 +1,7 @@
 import type { AssembledShot } from "../types/vedia";
 import type { WorkbenchCommand } from "./commands";
 import { shortcutText } from "./keys";
-import { parsePosition } from "./time";
+import { normalizePositionInput, parsePosition } from "./time";
 
 export interface SearchCommand {
   command: WorkbenchCommand;
@@ -53,11 +53,11 @@ export function searchCommands<T extends SearchCommand>(
 }
 
 export function searchPosition(input: string, fps: string, current: number, end: number) {
-  const query = normalize(input);
+  const query = normalizePositionInput(input);
   const explicit = query.startsWith("@");
   const text = explicit ? query.slice(1).trim() : query;
   if (!explicit && !/^[+\-\d]/.test(text)) return null;
-  const time = parsePosition(text, fps, current);
+  const time = parsePosition(text, fps, current, end);
   if (time === null)
     return explicit ? { error: "输入秒数、时间码或帧数，例如 3.2、00:08 或 +5f" } : null;
   if (time < 0 || time > end) return { error: "超出当前分集的时间范围" };

@@ -204,3 +204,31 @@ test("使用键盘或命令切换到同一画面版本，一次撤销即可返�
   await page.keyboard.press("Control+z");
   expect(await state(page)).toMatchObject({ time: 0, undo: 0, shots: 4 });
 });
+
+test("命令搜索与 G 共用时间码规则，非整帧片尾、全角和负号可往返", async ({ page }) => {
+  const end = 3_000_233;
+  await page.goto("/");
+  await page.evaluate(async (end) => {
+    // @ts-expect-error Browser-resolved module
+    const { blankProject, useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    const p = blankProject();
+    p.settings.fps = "30000/1001";
+    p.episodes[0].scenes[0].shots[0].fallback_duration_us = end;
+    store.getState().loadProject(p, null);
+  }, end);
+  await action(page, "＠００：０３。０００");
+  expect(await state(page)).toMatchObject({ time: end });
+  await open(page);
+  await field(page).fill("@²");
+  await expect(palette(page).getByRole("option")).toHaveCount(0);
+  await field(page).press("Enter");
+  await expect(field(page)).toBeFocused();
+  await field(page).fill("−２Ｆ");
+  await field(page).press("Enter");
+  expect(await state(page)).toMatchObject({ time: 2_936_267 });
+  await page.keyboard.press("g");
+  const time = page.getByLabel("目标时间码");
+  await time.fill("00:03.000");
+  await time.press("Enter");
+  expect(await state(page)).toMatchObject({ time: end });
+});
