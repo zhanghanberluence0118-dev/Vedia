@@ -1,21 +1,18 @@
 import { RenderJob, type BrowserRenderResolver } from "./browserRenderJob";
-import { paintPicture, seekFrame, withMedia } from "./browserRenderMedia";
+import {
+  captureFrame,
+  initialFramePts,
+  matchesRelativePts,
+  paintPicture,
+  seekFrame,
+  withMedia,
+} from "./browserRenderMedia";
 import { maxSourcePixels } from "./browserRenderPlan";
 import { pictureTiming, type FrameAnchor } from "./browserRenderTiming";
 import type { StillPlan } from "./still";
 
 const invalid = "无法读取原片中的这一帧，请检查素材是否完整，或使用桌面版。";
 const badSize = "原片尺寸无效或超过 4096 × 4096 总像素，请改用桌面版。";
-
-function snapshot(video: HTMLVideoElement) {
-  if (video.error) throw Error(invalid);
-  if (video.seeking || video.readyState < 2) return;
-  try {
-    return new VideoFrame(video);
-  } catch (error) {
-    if (!(error instanceof DOMException && error.name === "InvalidStateError")) throw Error(invalid);
-  }
-}
 
 async function movie(ctx: CanvasRenderingContext2D, frame: StillPlan, job: RenderJob) {
   if (typeof VideoFrame !== "function")
@@ -34,16 +31,7 @@ async function movie(ctx: CanvasRenderingContext2D, frame: StillPlan, job: Rende
     // A reordered MP4 may report a nonzero timestamp for its first frame
     // in WebKit. Establish the origin before moving to the requested cell.
     if (video.currentTime >= video.duration - 0.000001) await seekFrame(video, 0, job, invalid);
-    let origin: number | undefined;
-    for (const delay of [0, 8, 16, 32, 64, 128, 256, 512]) {
-      if (delay) await pause(delay);
-      const first = snapshot(video);
-      if (first) {
-        origin = first.timestamp;
-        first.close();
-        break;
-      }
-    }
+    const origin = await initialFramePts(video, job, invalid, true);
     // A camera may begin recording picture after the audio clock starts.
     // A pre-roll seek can be clamped to that first visible frame with no
     // seeked event. Use the already decoded picture through this interval.
@@ -53,10 +41,14 @@ async function movie(ctx: CanvasRenderingContext2D, frame: StillPlan, job: Rende
     for (const delay of [0, 4, 12, 32, 64, 128]) {
       if (delay) await pause(delay);
       job.check();
-      const current = snapshot(video);
+      const current = captureFrame(video, invalid);
       if (!current) continue;
       try {
-        if (Math.abs(video.currentTime - target) > 0.005) continue;
+        if (
+          Math.abs(video.currentTime - target) > 0.005 &&
+          !matchesRelativePts(current, origin, target)
+        )
+          continue;
         const at = target * 1e6;
         if (current.duration) {
           // Duration-bearing frames carry media PTS, including track delay.
