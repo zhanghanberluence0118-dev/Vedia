@@ -222,6 +222,86 @@ fn ticks(line: &str, attr: &str) -> i64 {
 }
 
 #[test]
+fn repeated_photo_resources_cover_the_latest_frame_rounded_hold() {
+    let temp = Temp::new();
+    let path = temp.0.join("照片.fcpxml");
+    for (rate, first, second) in [
+        ("25", 120_000, 101_000),
+        ("30000/1001", 100_100, 117_000),
+        ("3000000000/100100000", 100_100, 117_000),
+    ] {
+        let mut project = cut(&temp.0);
+        project.settings.fps = rate.into();
+        let image = &mut project.assets[0];
+        image.kind = AssetKind::Image;
+        image.has_audio = false;
+        image.file_name = "剧照.jpg".into();
+        image.source_path = temp.0.join(&image.file_name).to_string_lossy().into_owned();
+        let shots = &mut project.episodes[0].scenes[0].shots;
+        shots[0].active_voice_id = None;
+        let take = &mut shots[0].picture_takes[1];
+        take.trim_in_us = 0;
+        take.trim_out_us = first;
+        let mut later = shots[0].clone();
+        later.id = new_id();
+        let take = &mut later.picture_takes[1];
+        take.id = new_id();
+        later.active_picture_id = Some(take.id.clone());
+        take.trim_in_us = 1_000_000;
+        take.trim_out_us = take.trim_in_us + second;
+        shots.push(later);
+
+        let original = serde_json::to_vec(&project).unwrap();
+        let exported = export_fcpxml(&project, &path).unwrap();
+        assert_eq!(exported.clip_count, 2);
+        assert_eq!(original, serde_json::to_vec(&project).unwrap());
+        let xml = fs::read_to_string(&path).unwrap();
+        assert_eq!(xml.matches("<asset id=").count(), 1);
+        let resource = xml.lines().find(|l| l.contains("<asset id=")).unwrap();
+        let end = xml
+            .lines()
+            .filter(|l| l.contains("<asset-clip ref="))
+            .map(|line| ticks(line, "start") + ticks(line, "duration"))
+            .max()
+            .unwrap();
+        assert!(end > 3 * (1_000_000 + second));
+        assert_eq!(ticks(resource, "duration"), end);
+        if rate != "25" {
+            assert!(xml.contains(r#"frameDuration="1001/30000s""#));
+        }
+    }
+}
+
+#[test]
+fn fcpxml_leaves_unrelated_read_only_files_and_offline_sources_intact() {
+    let temp = Temp::new();
+    let path = temp.0.join("已有.fcpxml");
+    let mut project = cut(&temp.0);
+    fs::write(&path, "审片意见").unwrap();
+    let initial = fs::metadata(&path).unwrap().permissions();
+    let mut locked = initial.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(&path, locked).unwrap();
+    assert_eq!(
+        export_fcpxml(&project, &path).unwrap_err().code,
+        "invalid_output"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "审片意见");
+    fs::set_permissions(&path, initial).unwrap();
+    let missing = temp.0.join("离线.fcpxml");
+    let mut inactive = project.assets[0].clone();
+    inactive.id = new_id();
+    inactive.source_path = missing.to_string_lossy().into_owned();
+    project.assets.push(inactive);
+    assert_eq!(
+        export_fcpxml(&project, &missing).unwrap_err().code,
+        "source_conflict"
+    );
+    assert!(!missing.exists());
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+}
+
+#[test]
 fn consecutive_voice_tails_follow_sample_time_across_fractional_frames_and_a_gap() {
     let temp = Temp::new();
     let dir = &temp.0;

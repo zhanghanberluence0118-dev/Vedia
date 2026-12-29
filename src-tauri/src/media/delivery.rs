@@ -4,6 +4,7 @@ use super::{cancelled, source_stamp};
 use crate::{error::VediaError, model::Project, project_io::references, relink::link};
 use std::{
     fs, io,
+    io::Write,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -27,12 +28,12 @@ fn failed(error: io::Error) -> VediaError {
         ),
         _ => VediaError::new(
             "output_write",
-            "无法保存成片，请检查文件权限、目录和可用空间。",
+            "无法保存导出文件，请检查文件权限、目录和可用空间。",
         ),
     }
 }
 
-pub(super) struct Target<'a> {
+pub(crate) struct Target<'a> {
     path: &'a Path,
     // Hold the current file open through commit. Cooperating editors can
     // use an advisory lock, and the stamp also detects other writers.
@@ -40,7 +41,7 @@ pub(super) struct Target<'a> {
 }
 
 impl<'a> Target<'a> {
-    pub(super) fn prepare(project: &Project, path: &'a Path) -> Result<Self, VediaError> {
+    pub(crate) fn prepare(project: &Project, path: &'a Path) -> Result<Self, VediaError> {
         let meta = match fs::symlink_metadata(path) {
             Ok(m) => Some(m),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -70,13 +71,51 @@ impl<'a> Target<'a> {
         if let Err(fs::TryLockError::WouldBlock) = file.try_lock() {
             return Err(VediaError::new(
                 "output_busy",
-                "其他窗口正在使用该成片，请稍后重试或更换文件名。",
+                "其他窗口正在使用该文件，请稍后重试或更换文件名。",
             ));
         }
         Ok(Self {
             path,
             existing: Some((stamp, file)),
         })
+    }
+
+    /// Stream a document to a sibling file. Nothing at the chosen name
+    /// changes until both the write and the destination recheck succeed.
+    pub(crate) fn write_document(
+        self,
+        render: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    ) -> Result<(), VediaError> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent).map_err(failed)?;
+        }
+        let stage = self
+            .path
+            .with_file_name(format!(".vedia-{}.tmp", crate::timeutil::new_id()));
+        let file = fs::File::create_new(&stage).map_err(failed)?;
+        let owns_stage = || {
+            let Ok(stamp) = file.metadata().and_then(|m| source_stamp(&stage, &m)) else {
+                return false;
+            };
+            fs::symlink_metadata(&stage).is_ok_and(|m| {
+                m.is_file() && !link(&m) && source_stamp(&stage, &m).ok() == Some(stamp)
+            })
+        };
+        let result = (|| {
+            let mut out = io::BufWriter::with_capacity(64 * 1024, &file);
+            render(&mut out)
+                .and_then(|_| out.flush())
+                .and_then(|_| file.sync_all())
+                .map_err(failed)?;
+            if !owns_stage() {
+                return Err(changed());
+            }
+            self.publish(&stage, &AtomicBool::new(false))
+        })();
+        if result.is_err() && owns_stage() {
+            let _ = fs::remove_file(&stage);
+        }
+        result
     }
 
     pub(super) fn check(&self, cancel: &AtomicBool) -> Result<(), VediaError> {
@@ -138,6 +177,44 @@ mod tests {
     use super::*;
     use crate::timeutil::new_id;
     use std::sync::Barrier;
+
+    #[test]
+    fn a_streamed_document_rechecks_new_and_existing_destinations_and_cleans_failures() {
+        let root = std::env::temp_dir().join(format!("vedia-document-{}", new_id()));
+        let project = Project::new("交接", "16:9", "25");
+        let path = root.join("复剪.fcpxml");
+        // First another editor creates the file, then edits a previous file.
+        for text in ["new notes", "revision after export started"] {
+            let error = Target::prepare(&project, &path)
+                .unwrap()
+                .write_document(|out| {
+                    out.write_all(b"pending")?;
+                    fs::write(&path, text)
+                })
+                .unwrap_err();
+            assert_eq!(error.code, "output_changed");
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        }
+        let previous = fs::read(&path).unwrap();
+        let error = Target::prepare(&project, &path)
+            .unwrap()
+            .write_document(|out| {
+                out.write_all(&[0; 128 * 1024])?;
+                Err(io::ErrorKind::WriteZero.into())
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "output_write");
+        assert_eq!(fs::read(&path).unwrap(), previous);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        Target::prepare(&project, &path)
+            .unwrap()
+            .write_document(|out| out.write_all(b"finished"))
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"finished");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn only_one_new_delivery_can_claim_a_path_seen_as_empty() {

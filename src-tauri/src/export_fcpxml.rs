@@ -6,6 +6,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 #[cfg(test)]
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,36 +69,59 @@ fn gain(take: &Take) -> f32 {
     }
 }
 
+struct Resource<'a> {
+    asset: &'a Asset,
+    uri: String,
+    duration: i128,
+}
+
 #[derive(Default)]
 struct Resources<'a> {
-    names: HashMap<&'a str, String>,
-    xml: String,
+    indices: HashMap<&'a str, usize>,
+    entries: Vec<Resource<'a>>,
 }
 
 impl<'a> Resources<'a> {
-    fn register(&mut self, asset: &'a Asset, duration_us: i64) -> Result<&str, VediaError> {
-        let next = self.names.len() + 2;
-        match self.names.entry(asset.id.as_str()) {
-            std::collections::hash_map::Entry::Occupied(slot) => Ok(slot.into_mut()),
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                let rid = format!("r{next}");
-                let uri = path_to_file_uri(&asset.source_path).ok_or_else(|| {
-                    VediaError::new(
-                        "invalid_media_path",
-                        format!("「{}」缺少有效的绝对路径，请先重连素材。", asset.file_name),
-                    )
-                })?;
-                self.xml.push_str(&format!(
-                    "    <asset id=\"{rid}\" name=\"{}\" start=\"0s\" duration=\"{}\" hasVideo=\"{}\" hasAudio=\"{}\">\n      <media-rep kind=\"original-media\" src=\"{}\"/>\n    </asset>\n",
-                    xml_escape(&asset.file_name),
-                    us_to_rational(duration_us),
-                    u8::from(asset.kind!=AssetKind::Audio),
-                    u8::from(asset.has_audio),
-                    xml_escape(&uri)
-                ));
-                Ok(slot.insert(rid))
-            }
+    fn register(&mut self, asset: &'a Asset, duration: i128) -> Result<(), VediaError> {
+        if let Some(&index) = self.indices.get(asset.id.as_str()) {
+            let item = &mut self.entries[index];
+            item.duration = item.duration.max(duration);
+            return Ok(());
         }
+        let uri = path_to_file_uri(&asset.source_path).ok_or_else(|| {
+            VediaError::new(
+                "invalid_media_path",
+                format!("「{}」缺少有效的绝对路径，请先重连素材。", asset.file_name),
+            )
+        })?;
+        self.indices.insert(&asset.id, self.entries.len());
+        self.entries.push(Resource {
+            asset,
+            uri,
+            duration,
+        });
+        Ok(())
+    }
+
+    fn id(&self, asset: &Asset) -> usize {
+        self.indices[asset.id.as_str()] + 2
+    }
+
+    fn write(&self, out: &mut dyn Write, clock: &Clock) -> std::io::Result<()> {
+        for (index, item) in self.entries.iter().enumerate() {
+            let asset = item.asset;
+            writeln!(
+                out,
+                "    <asset id=\"r{}\" name=\"{}\" start=\"0s\" duration=\"{}\" hasVideo=\"{}\" hasAudio=\"{}\">\n      <media-rep kind=\"original-media\" src=\"{}\"/>\n    </asset>",
+                index + 2,
+                xml_escape(&asset.file_name),
+                clock.time(item.duration),
+                u8::from(asset.kind != AssetKind::Audio),
+                u8::from(asset.has_audio),
+                xml_escape(&item.uri)
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -136,6 +160,88 @@ fn audio_rate(rate: u32) -> Result<&'static str, VediaError> {
     }
 }
 
+#[derive(Clone)]
+struct Connection<'a> {
+    lane: usize,
+    asset: &'a Asset,
+    label: &'a str,
+    local: i128,
+    start_us: i64,
+    length: i128,
+    gain: f32,
+    fades: (i64, i64),
+}
+
+fn write_spine(
+    out: &mut dyn Write,
+    assembled: &[interchange::Clip<'_>],
+    cuts: &[i128],
+    audio: &[Vec<Connection<'_>>],
+    resources: &Resources<'_>,
+    clock: &Clock,
+) -> std::io::Result<()> {
+    for (index, shot) in assembled.iter().enumerate() {
+        let offset = clock.time(cuts[index]);
+        let duration = cuts[index + 1] - cuts[index];
+        let dur = clock.time(duration);
+        let name = xml_escape(shot.title);
+        let parent_start = shot.picture.map_or(0, |s| s.take.trim_in_us);
+        let parent_offset = us_to_rational(parent_start);
+        let closing = if let Some(picture) = shot.picture {
+            let asset = picture.asset;
+            let take = picture.take;
+            let pref = resources.id(asset);
+            let enable = if asset.has_audio && gain(take) > 0.0 {
+                "all"
+            } else {
+                "video"
+            };
+            // A picture rounded up to the next frame must not include
+            // another fraction of a word from the original audio.
+            let audio_us = take.trim_out_us - take.trim_in_us;
+            let range = if enable == "all" && clock.ticks(audio_us) < duration {
+                format!(
+                    " audioStart=\"{parent_offset}\" audioDuration=\"{}\"",
+                    us_to_rational(audio_us)
+                )
+            } else {
+                String::new()
+            };
+            writeln!(out,
+                "            <asset-clip ref=\"r{pref}\" name=\"{name}\" offset=\"{offset}\" start=\"{parent_offset}\" duration=\"{dur}\" srcEnable=\"{enable}\"{range}>")?;
+            if asset.has_audio {
+                writeln!(out, "              {}", volume(gain(take), (0, 0)))?;
+            }
+            "asset-clip"
+        } else {
+            writeln!(out, "            <gap name=\"{name}\" offset=\"{offset}\" start=\"0s\" duration=\"{dur}\">")?;
+            "gap"
+        };
+        // Connected offsets are relative to the parent's source clock.
+        for item in &audio[index] {
+            let reference = resources.id(item.asset);
+            writeln!(out,
+                "              <asset-clip ref=\"r{reference}\" lane=\"-{}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\" srcEnable=\"audio\" enabled=\"{}\">\n                {}\n              </asset-clip>",
+                item.lane,
+                xml_escape(item.label),
+                clock.time(clock.ticks(parent_start) + item.local),
+                us_to_rational(item.start_us),
+                clock.time(item.length),
+                u8::from(item.gain > 0.0),
+                volume(item.gain, item.fades),
+            )?;
+        }
+        if let Some(text) = shot.subtitle {
+            writeln!(out,
+                "              <title ref=\"basicTitle\" lane=\"1\" name=\"{name}\" offset=\"{parent_offset}\" duration=\"{dur}\">\n                <text><text-style>{}</text-style></text>\n              </title>",
+                xml_escape(text),
+            )?;
+        }
+        writeln!(out, "            </{closing}>")?;
+    }
+    Ok(())
+}
+
 /// Export the active episode as FCPXML 1.10 with original media references.
 pub fn export_fcpxml(
     project: &Project,
@@ -144,8 +250,18 @@ pub fn export_fcpxml(
     let empty = || VediaError::new("empty_episode", "当前集没有镜头，无法导出 FCPXML。");
     let ep = project.active_episode().ok_or_else(empty)?;
     let (fps_n, fps_d) = parse_fps(&project.settings.fps);
+    // A valid v2 frame rate can be written with large common factors.
+    let factor = gcd(i128::from(fps_n), i128::from(fps_d)) as i64;
+    let (fps_n, fps_d) = (fps_n / factor, fps_d / factor);
     let clock = Clock::new(fps_n, fps_d)?;
     let rate = audio_rate(project.settings.audio_sample_rate)?;
+    if !output_path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("fcpxml"))
+    {
+        return Err(VediaError::new("invalid_output", "请选择 .fcpxml 文件。"));
+    }
+    let target = interchange::DocumentTarget::prepare(project, output_path)?;
     let timeline = interchange::timeline(project, ep)?;
     let assembled = &timeline.shots;
     if assembled.is_empty() {
@@ -185,17 +301,6 @@ pub fn export_fcpxml(
     // Audio stays on the sample timeline. The frame covering its onset
     // can belong to the preceding shot when a cut rounds up. Clamping
     // each voice to its picture's rounded edges drops or overlaps words.
-    #[derive(Clone)]
-    struct Connection<'a> {
-        lane: usize,
-        asset: &'a Asset,
-        label: &'a str,
-        local: i128,
-        start_us: i64,
-        length: i128,
-        gain: f32,
-        fades: (i64, i64),
-    }
     let mut audio = vec![Vec::new(); assembled.len()];
     let anchor = |start_us: i64, duration_us: i64| {
         let onset = clock.ticks(start_us);
@@ -243,105 +348,53 @@ pub fn export_fcpxml(
             fades: (0, 0),
         });
     }
+    // Index in first-use order, then write the XML directly to the staging
+    // file. Keep the complete frame-rounded hold of *every* use of a photo.
     let mut resources = Resources::default();
-    let mut spine_xml = String::new();
     let mut clip_count = 0;
     for (index, shot) in assembled.iter().enumerate() {
-        let offset = clock.time(cuts[index]);
-        let duration = cuts[index + 1] - cuts[index];
-        let dur = clock.time(duration);
-        let name = xml_escape(shot.title);
-        let parent_start = shot.picture.map_or(0, |s| s.take.trim_in_us);
-        let parent_offset = us_to_rational(parent_start);
-        let closing = if let Some(picture) = shot.picture {
-            let asset = picture.asset;
-            let take = picture.take;
-            let pref = resources.register(asset, picture.source_duration_us)?;
-            let enable = if asset.has_audio && gain(take) > 0.0 {
-                "all"
-            } else {
-                "video"
-            };
-            // A picture rounded up to the next frame must not include
-            // another fraction of a word from the original audio.
-            let audio_us = take.trim_out_us - take.trim_in_us;
-            let range = if enable == "all" && clock.ticks(audio_us) < duration {
-                format!(
-                    " audioStart=\"{parent_offset}\" audioDuration=\"{}\"",
-                    us_to_rational(audio_us)
-                )
-            } else {
-                String::new()
-            };
-            spine_xml.push_str(&format!(
-                "            <asset-clip ref=\"{pref}\" name=\"{name}\" offset=\"{offset}\" start=\"{parent_offset}\" duration=\"{dur}\" srcEnable=\"{enable}\"{range}>\n"));
-            if asset.has_audio {
-                spine_xml.push_str(&format!("              {}\n", volume(gain(take), (0, 0))));
+        if let Some(picture) = shot.picture {
+            let mut duration = clock.ticks(picture.source_duration_us);
+            if picture.asset.kind == AssetKind::Image {
+                let held = cuts[index + 1] - cuts[index];
+                duration = duration.max(clock.ticks(picture.take.trim_in_us) + held);
             }
+            resources.register(picture.asset, duration)?;
             clip_count += 1;
-            "asset-clip"
-        } else {
-            spine_xml.push_str(&format!("            <gap name=\"{name}\" offset=\"{offset}\" start=\"0s\" duration=\"{dur}\">\n"));
-            "gap"
-        };
-        // Connected offsets are relative to the parent's source clock.
+        }
         for item in &audio[index] {
-            let reference = resources.register(item.asset, item.asset.duration_us)?;
-            spine_xml.push_str(&format!(
-                "              <asset-clip ref=\"{reference}\" lane=\"-{}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\" srcEnable=\"audio\" enabled=\"{}\">\n                {}\n              </asset-clip>\n",
-                item.lane,
-                xml_escape(item.label),
-                clock.time(clock.ticks(parent_start) + item.local),
-                us_to_rational(item.start_us),
-                clock.time(item.length),
-                u8::from(item.gain > 0.0),
-                volume(item.gain, item.fades),
-            ));
+            resources.register(item.asset, clock.ticks(item.asset.duration_us))?;
         }
-        if let Some(text) = shot.subtitle {
-            spine_xml.push_str(&format!(
-                "              <title ref=\"basicTitle\" lane=\"1\" name=\"{name}\" offset=\"{parent_offset}\" duration=\"{dur}\">\n                <text><text-style>{}</text-style></text>\n              </title>\n",
-                xml_escape(text),
-            ));
-        }
-        spine_xml.push_str(&format!("            </{closing}>\n"));
     }
-    let resource_xml = resources.xml;
-    let xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
+    target.write_document(|out| {
+        writeln!(out, r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE fcpxml>
 <fcpxml version="1.10">
   <resources>
     <format id="r1" frameDuration="{fps_d}/{fps_n}s" width="{}" height="{}"/>
-    <effect id="basicTitle" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>
-{resource_xml}  </resources>
+    <effect id="basicTitle" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>"#,
+            project.settings.width,
+            project.settings.height,
+        )?;
+        resources.write(out, &clock)?;
+        writeln!(out, r#"  </resources>
   <library>
     <event name="{}">
       <project name="{}">
         <sequence format="r1" duration="{}" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="{rate}">
-          <spine>
-{spine_xml}          </spine>
+          <spine>"#,
+            xml_escape(&project.name),
+            xml_escape(&ep.title),
+            clock.time(total),
+        )?;
+        write_spine(out, assembled, &cuts, &audio, &resources, &clock)?;
+        writeln!(out, r#"          </spine>
         </sequence>
       </project>
     </event>
   </library>
-</fcpxml>
-"#,
-        project.settings.width,
-        project.settings.height,
-        xml_escape(&project.name),
-        xml_escape(&ep.title),
-        clock.time(total),
-    );
-
-    if !output_path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("fcpxml"))
-    {
-        return Err(VediaError::new("invalid_output", "请选择 .fcpxml 文件。"));
-    }
-    crate::documents::protect_sources(project, output_path)?;
-    crate::documents::write_document(output_path, xml.as_bytes())?;
+</fcpxml>"#)
+    })?;
     Ok(FcpxmlExportResult {
         output_path: output_path.to_string_lossy().into_owned(),
         clip_count,

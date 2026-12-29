@@ -1,6 +1,7 @@
 //! Both editable formats reference the selected sources directly. Validate
 //! only that edit, including disabled voice clips kept for later mixing.
 //! An invalid selection must never silently become an intentional gap.
+pub(crate) use super::delivery::Target as DocumentTarget;
 use crate::{
     error::VediaError,
     model::{Asset, AssetKind, BgmClip, Episode, Project, Take},
