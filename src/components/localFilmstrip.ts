@@ -54,7 +54,9 @@ export function localFilmstrip(path: string, startUs: number, endUs: number, sig
     signal.addEventListener("abort", stop, { once: true });
     video.muted = true;
     video.playsInline = true;
-    video.preload = "auto";
+    // Only local blobs reach this decoder. Eager playback buffering can
+    // interrupt the very first seek into larger files in WebKit.
+    video.preload = "metadata";
     video.onerror = stop;
     video.onloadedmetadata = () => {
       if (!video.videoWidth || !video.videoHeight || video.duration * 1e6 <= startUs) return stop();

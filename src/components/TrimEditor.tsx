@@ -47,7 +47,7 @@ function Boundary({
           onError={preview.onError}
           muted
           playsInline
-          preload="auto"
+          preload={preview.url?.startsWith("blob:") ? "metadata" : "auto"}
         />
         {(preview.status === "preparing" || preview.status === "error") && (
           <p role="status">{preview.message}</p>
