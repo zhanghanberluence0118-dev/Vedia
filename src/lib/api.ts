@@ -1,4 +1,6 @@
 import { uid } from "./time";
+import { downloadBlob, safeStem } from "./browserFiles";
+import type { OpenedProject } from "./nativeArchive";
 import { pickBrowserMedia } from "./browserMedia";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -44,13 +46,24 @@ export async function createProjectRemote(name: string, aspect: string, fps: str
   return invoke<Project>("create_project", { name, aspect, fps });
 }
 
-export async function openProjectDialog(): Promise<{ path: string; project: Project } | null> {
+export async function openProjectDialog(
+  unpack: (path: string, parent: string) => Promise<OpenedProject>,
+): Promise<OpenedProject | null> {
   const selected = await open({
     title: "打开 Vedia 工程",
     multiple: false,
-    filters: [{ name: "Vedia 工程", extensions: ["vedia", "json"] }],
+    filters: [{ name: "Vedia 工程与便携工程包", extensions: ["vedia", "json", "zip"] }],
   });
   if (!selected || typeof selected !== "string") return null;
+  if (/\.zip$/i.test(selected)) {
+    const parent = await open({
+      title: "选择存放位置，将新建独立工程文件夹",
+      directory: true,
+      multiple: false,
+      canCreateDirectories: true,
+    });
+    return parent && typeof parent === "string" ? unpack(selected, parent) : null;
+  }
   const project = await invoke<Project>("open_project", { path: selected });
   return { path: selected, project };
 }
@@ -167,10 +180,7 @@ export async function exportDocumentDialog(project: Project, kind: "csv" | "srt"
   const title = kind === "csv" ? "分镜清单" : kind === "retakes" ? "补镜清单" : "字幕";
   const ext = kind === "retakes" ? "csv" : kind;
   if (!isTauriEnv()) {
-    const [{ renderBrowserDocument }, { downloadBlob, safeStem }] = await Promise.all([
-      import("./browserDocuments"),
-      import("./browserFiles"),
-    ]);
+    const { renderBrowserDocument } = await import("./browserDocuments");
     const fileName = safeStem(name) + " - " + title + "." + ext;
     downloadBlob(renderBrowserDocument(project, kind), fileName);
     return fileName;

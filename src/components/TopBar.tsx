@@ -1,5 +1,7 @@
 import type { Panel as ProjectPanel } from "./ProjectMenu";
 import type { WorkspaceLayout } from "./useWorkspaceLayout";
+import { openArchive } from "./openArchive";
+import { isArchiveCancel } from "../lib/nativeArchive";
 import { useBrowserTransfer } from "./useBrowserTransfer";
 import { offlineIds } from "../lib/projectMedia";
 import { DocumentBar } from "./DocumentBar";
@@ -227,7 +229,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
       if (!(await confirmReplace())) return;
       nativePicker = true;
       setBusy("正在打开工程…");
-      const res = await openProjectDialog();
+      const res = await openProjectDialog(openArchive);
       if (!res) return;
       if (useWorkbenchStore.getState().project !== state.project) {
         showToast("info", "工程有新修改，已停止打开文件。");
@@ -237,7 +239,8 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
       loadProject(res.project, res.path);
       showToast("success", "已打开「" + res.project.name + "」");
     } catch (err) {
-      showToast("error", "打开失败。" + errorMessage(err));
+      if (isArchiveCancel(err)) showToast("info", "已取消打开，当前工程保持不变。");
+      else showToast("error", "打开失败。" + errorMessage(err));
     } finally {
       if (nativePicker) setBusy(null);
     }

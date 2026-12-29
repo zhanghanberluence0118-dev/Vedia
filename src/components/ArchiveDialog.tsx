@@ -1,296 +1,330 @@
-import { useState } from "react";
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Archive, CheckCircle2, FolderOpen, FolderPlus, X } from "lucide-react";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import {
+  ArrowLeft,
+  Check,
+  FileArchive,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  LoaderCircle,
+  X,
+} from "lucide-react";
+import { useWorkbenchStore as store } from "../store/useWorkbenchStore";
 import { errorMessage, isTauriEnv } from "../lib/api";
-import { uid } from "../lib/time";
-import { action, MediaPanel, primary, useMediaTask, type MediaPanelProps } from "./MediaPanel";
+import {
+  archiveJob,
+  isArchiveCancel,
+  type ArchiveKind,
+  type ArchiveOutput,
+  type ArchivePlan,
+  type ArchiveProgress,
+} from "../lib/nativeArchive";
+import { useMediaTask, type MediaPanelProps } from "./MediaPanel";
+import { ArchivePlanView, ArchiveResult, ArchiveWriting } from "./ArchivePlanView";
+import { Modal } from "./Modal";
+import type { Project } from "../types/vedia";
+import "../styles/archive.css";
 
-interface Entry {
-  source: string;
-  relative: string;
-  bytes: number;
-  reason: string | null;
-  stamp: string;
-  references: number;
-}
-interface ArchivePlan {
-  folder: string;
-  entries: Entry[];
-  bytes: number;
-  available: number | null;
-  unused: number;
-}
-interface Progress {
-  bytes: number;
-  completed: number;
-  name: string;
-}
-
-function size(bytes: number) {
-  const i = Math.max(0, Math.min(4, Math.floor(Math.log(Math.max(1, bytes)) / Math.log(1024))));
-  return (bytes / 1024 ** i).toFixed(i ? 1 : 0) + " " + ["B", "KiB", "MiB", "GiB", "TiB"][i];
-}
+const start = { bytes: 0, completed: 0, name: "准备复制…" };
+const kinds = [
+  { id: "folder", icon: Folder, title: "便携文件夹", description: "桌面版 · 保留原件，可离线重连" },
+  { id: "zip", icon: FileArchive, title: "工程包 ZIP", description: "浏览器与桌面版 · 需完整原件" },
+] as const;
 
 export function ArchiveDialog(props: MediaPanelProps) {
-  const project = useWorkbenchStore((s) => s.project);
+  const project = store((s) => s.project);
+  const [kind, format] = useState<ArchiveKind>("folder");
+  const zip = kind === "zip";
   const [folders, setFolders] = useState<string[]>([]);
   const [parent, setParent] = useState("");
-  const [plan, setPlan] = useState<ArchivePlan | null>(null);
-  const [allowOffline, setAllow] = useState(false);
-  const [output, setOutput] = useState("");
-  const [job, setJob] = useState("");
+  const [checked, review] = useState<{ project: Project; plan: ArchivePlan }>();
+  const plan = checked?.plan;
+  const [allowOffline, allow] = useState(false);
+  const [output, setOutput] = useState<ArchiveOutput>();
+  const [note, inform] = useState("");
+  const [writing, write] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [event, setEvent] = useState<Progress>({ bytes: 0, completed: 0, name: "" });
-  const { busy, run, status, setError } = useMediaTask();
+  const [event, report] = useState<ArchiveProgress>(start);
+  const job = useRef<ReturnType<typeof archiveJob>>();
+  const body = useRef<HTMLDivElement>(null);
+  const { busy, run, cancel, error, setError } = useMediaTask();
   const missing = plan?.entries.filter((e) => e.reason).length ?? 0;
   const count = (plan?.entries.length ?? 0) - missing;
-  const low = plan?.available != null && plan.available < plan.bytes;
+  const low = !!plan && plan.available != null && plan.available < plan.bytes;
+  const blocked = low || (!!missing && (zip || !allowOffline));
+  const stale = !!checked && project !== checked.project;
   const desktop = isTauriEnv();
+  useEffect(() => {
+    if (body.current) body.current.scrollTop = 0;
+  }, [plan, output, writing]);
+  useEffect(
+    () => () => {
+      void job.current?.cancel().catch(() => {});
+    },
+    [],
+  );
+
   const pick = (source: boolean) =>
     run("选择目录…", async (active) => {
+      inform("");
       const chosen = await open({
         title: source ? "选择允许收集的素材来源目录" : "选择便携工程的目标目录",
         directory: true,
         multiple: source,
+        canCreateDirectories: !source,
       });
       if (!chosen || !active()) return;
       const selected = typeof chosen === "string" ? [chosen] : chosen;
-      if (source) setFolders([...new Set([...folders, ...selected])]);
+      if (source) setFolders((old) => [...new Set([...old, ...selected])]);
       else if (selected.length) setParent(selected[0]);
     });
   const inspect = () =>
-    run("核对媒体引用与可用空间…", async (active) => {
-      const review = await invoke<ArchivePlan>("plan_archive", { project, folders, parent });
-      if (!active()) return;
-      setAllow(false);
-      setPlan(review);
-    });
-  const write = async () => {
-    if (!plan || job || busy || low || (missing && !allowOffline)) return;
-    if (useWorkbenchStore.getState().project !== project) {
-      setError("工程已变化，请重新预检。");
-      return;
-    }
-    const jobId = uid();
-    let active = true;
-    setJob(jobId);
-    setStopping(false);
-    setError("");
-    setEvent({ bytes: 0, completed: 0, name: "准备复制…" });
-    const progress = new Channel<Progress>();
-    progress.onmessage = (value) => {
-      if (active) setEvent(value);
-    };
-    try {
-      const output = await invoke<string>("write_archive", {
+    run("正在核对原件和可用空间…", async (active) => {
+      inform("");
+      const plan = await invoke<ArchivePlan>(zip ? "plan_browser_archive" : "plan_archive", {
         project,
         folders,
         parent,
-        reviewed: plan,
-        allowOffline,
-        jobId,
-        progress,
       });
-      setOutput(output);
-    } catch (err) {
-      setError(errorMessage(err));
-      setPlan(null);
-      setAllow(false);
+      if (!active()) return;
+      allow(false);
+      review({ project, plan });
+    });
+  function adjust() {
+    review(undefined);
+    allow(false);
+    setError("");
+    inform("");
+  }
+  async function save() {
+    const state = store.getState();
+    if (
+      !plan ||
+      !checked ||
+      job.current ||
+      busy ||
+      state.busyLabel ||
+      blocked ||
+      checked.project !== state.project
+    )
+      return;
+    const current = archiveJob(report);
+    job.current = current;
+    state.setBusy("正在整理便携工程…");
+    write(true);
+    setStopping(false);
+    report(start);
+    setError("");
+    const options = { project, folders, parent, reviewed: plan };
+    try {
+      const result = zip
+        ? await current.run<ArchiveOutput>("write_browser_archive", options)
+        : { path: await current.run<string>("write_archive", { ...options, allowOffline }) };
+      setOutput(result);
+    } catch (error) {
+      adjust();
+      if (isArchiveCancel(error)) inform("已取消整理，原工程保持不变。");
+      else setError(errorMessage(error));
     } finally {
-      active = false;
-      setJob("");
+      state.setBusy(null);
+      job.current = undefined;
+      write(false);
       setStopping(false);
     }
-  };
-  const cancel = async () => {
-    if (stopping || !job) return;
+  }
+  async function stop() {
+    const current = job.current;
+    if (!current?.active || stopping) return;
     setStopping(true);
     try {
-      await invoke("cancel_archive", { jobId: job });
-    } catch (err) {
-      setError(errorMessage(err));
+      await current.cancel();
+    } catch (error) {
+      if (job.current !== current) return;
+      setError(errorMessage(error));
       setStopping(false);
     }
+  }
+  const close = () => {
+    if (writing) void stop();
+    else if (busy) cancel();
+    else props.close();
   };
-  const percent = plan && plan.bytes ? Math.min(100, Math.round((event.bytes * 100) / plan.bytes)) : 0;
+  const back = plan ? adjust : props.back;
+  const locked = writing || !!busy;
   return (
-    <MediaPanel
-      {...props}
-      locked={!!job}
-      title="整理便携工程"
-      description="收集所有分集与剪辑方案引用的原片，包括候选版本和静音配乐。当前工作台仍编辑原工程。"
-    >
-      {status}
-      {output ? (
-        <div className="p-7">
-          <h3 className="flex gap-2 items-center text-emerald-300 text-base mb-3">
-            <CheckCircle2 size={19} />
-            便携工程已生成
-          </h3>
-          <p className="mb-3 text-slate-300">
-            已整理 {count} 个原文件。请移动整个文件夹，在目标电脑上打开其中的工程文件。
-          </p>
-          <p className="rounded bg-surface-950 p-3 break-all select-text text-indigo-200">{output}</p>
-          {!!missing && (
-            <p className="mt-3 text-amber-300">保留了 {missing} 个离线引用，可通过「素材管理」重连。</p>
-          )}
-          <div className="mt-5 flex justify-end">
-            <button className={primary} onClick={props.close}>
-              完成
-            </button>
-          </div>
-        </div>
-      ) : job ? (
-        <div className="p-7">
-          <div className="flex justify-between items-baseline mb-3 text-sm">
-            <span>{stopping ? "正在取消，等待清理…" : "正在整理便携工程"}</span>
-            <span className="tabular-nums">{percent}%</span>
-          </div>
-          <div
-            role="progressbar"
-            aria-label="复制进度"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={percent}
-            className="h-2 bg-surface-700 rounded-full overflow-hidden"
+    <Modal label="整理便携工程" className="archive" close={close}>
+      <header>
+        {!output && (
+          <button
+            className="vd-icon"
+            disabled={locked}
+            aria-label={plan ? "返回目录设置" : "返回工程管理"}
+            onClick={back}
           >
-            <div className="h-full bg-indigo-400 rounded-full" style={{ width: percent + "%" }} />
-          </div>
-          <div className="flex gap-3 justify-between mt-2 text-slate-400">
-            <span className="truncate">{event.name}</span>
-            <span className="shrink-0">
-              {size(event.bytes)} / {size(plan?.bytes ?? 0)} · {event.completed} / {count} 个文件
-            </span>
-          </div>
-          <div className="mt-6 flex justify-between items-center">
-            <p className="text-slate-400">请保持磁盘连接，取消后会尝试清理本次创建的文件。</p>
-            <button disabled={stopping} className={action} onClick={cancel}>
-              取消整理
-            </button>
-          </div>
+            <ArrowLeft size={17} />
+          </button>
+        )}
+        <div>
+          <h2>{plan && !writing && !output ? "核对便携工程" : "整理便携工程"}</h2>
+          <p title={project.name}>
+            {project.name || "未命名工程"} · {project.episodes.length} 集
+          </p>
         </div>
-      ) : plan ? (
-        <div className="flex flex-col min-h-0">
-          <div className="px-5 py-4">
-            <h3 className="font-medium text-sm">
-              整理预检 · {count} 个原文件 · {missing} 个离线 · 略过 {plan.unused} 个未引用记录
-            </h3>
-            <p className={"mt-2 " + (low ? "text-rose-300" : "text-slate-300")}>
-              预计占用 {size(plan.bytes)} ·{" "}
-              {plan.available == null ? "无法读取可用空间，请手动确认" : "可用 " + size(plan.available)}
-              {low && " · 空间不足，请更换目标目录"}
-            </p>
-            <p className="text-slate-400 mt-2 break-all select-text">新建目录 · {plan.folder}</p>
-          </div>
-          <div className="border-y overflow-auto bg-surface-950 min-h-0 max-h-[46vh]">
-            {!plan.entries.length && (
-              <p className="p-5 text-slate-400">当前工程没有引用素材，将仅保存工程文件。</p>
-            )}
-            {[...plan.entries]
-              .sort((a, b) => Number(!!b.reason) - Number(!!a.reason))
-              .map((entry) => (
-                <div className="flex items-start gap-3 px-5 py-3 border-b" key={entry.relative}>
-                  <div className="min-w-0 flex-1 select-text">
-                    <p className="break-all">{entry.source || "来源路径为空"}</p>
-                    <p className="text-slate-400 mt-1 break-all">
-                      → {entry.relative}{" "}
-                      {entry.references > 1 && " · 合并 " + entry.references + " 条素材记录"}
-                    </p>
+        <button
+          className="vd-icon"
+          aria-label="关闭整理便携工程"
+          disabled={locked}
+          onClick={props.close}
+        >
+          <X size={17} />
+        </button>
+      </header>
+      <div className="archive-body" ref={body}>
+        {output ? (
+          <ArchiveResult output={output} zip={zip} count={count} missing={missing} />
+        ) : writing && plan ? (
+          <ArchiveWriting event={event} plan={plan} count={count} stopping={stopping} />
+        ) : plan ? (
+          <ArchivePlanView
+            plan={plan}
+            missing={missing}
+            zip={zip}
+            low={low}
+            allow={allowOffline}
+            change={allow}
+          />
+        ) : (
+          <>
+            <fieldset className="archive-modes" disabled={!!busy} aria-label="副本格式">
+              {kinds.map(({ id, title, icon: Icon, description }) => (
+                <label key={id} data-active={kind === id}>
+                  <input
+                    className="sr-only"
+                    name="format"
+                    type="radio"
+                    checked={kind === id}
+                    onChange={() => {
+                      format(id);
+                      setError("");
+                      inform("");
+                    }}
+                    aria-label={title}
+                  />
+                  <Icon size={21} aria-hidden />
+                  <div>
+                    <strong>{title}</strong>
+                    <span>{description}</span>
                   </div>
-                  {entry.reason ? (
-                    <span className="text-amber-300">离线 · {entry.reason}</span>
-                  ) : (
-                    <span className="text-slate-300 tabular-nums">{size(entry.bytes)}</span>
-                  )}
-                </div>
+                  {kind === id && <Check size={15} aria-hidden />}
+                </label>
               ))}
-          </div>
-          {!!missing && (
-            <label className="flex items-center gap-2 text-amber-300 px-5 pt-3">
-              <input
-                type="checkbox"
-                className="accent-indigo-500"
-                checked={allowOffline}
-                onChange={(e) => setAllow(e.target.checked)}
-              />
-              允许保留离线引用，缺少的原片需在新电脑上重新指定
-            </label>
-          )}
-          <div className="flex gap-2 justify-end p-4">
-            <button
-              className={action}
-              onClick={() => {
-                setPlan(null);
-                setError("");
-              }}
-            >
-              调整目录
-            </button>
-            <button className={primary} onClick={write} disabled={low || (!!missing && !allowOffline)}>
-              <Archive size={14} />
-              确认整理
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="min-h-0 overflow-auto p-5 space-y-5">
-          <section>
-            <div className="flex justify-between gap-2 items-center">
-              <h3 className="text-sm font-medium">1 · 允许收集哪些原片</h3>
-              <button className={action} disabled={!desktop || !!busy} onClick={() => pick(true)}>
-                <FolderPlus size={14} />
-                添加来源目录
-              </button>
-            </div>
-            <p className="text-slate-400 mt-2 leading-5">
-              只选择你核实过的素材目录。工程引用的文件必须位于这些目录或子目录内。打开他人的工程时，请避免选择整个主目录或磁盘。
-            </p>
-            <div className="rounded-md bg-surface-950 mt-3 overflow-auto max-h-36">
-              {!folders.length && (
-                <p className="text-slate-400 p-4 text-center">尚未选择来源，所有原片将视为离线。</p>
+            </fieldset>
+            <p>副本包含当前修改和所有分集、剪辑方案引用的素材，包括未选用的候选版本与静音配乐。</p>
+            <section className="archive-step">
+              <div className="archive-row">
+                <h3>素材来源</h3>
+                <button className="vd-button" disabled={!desktop || !!busy} onClick={() => pick(true)}>
+                  <FolderPlus size={15} />
+                  添加来源目录
+                </button>
+              </div>
+              <p>只收集所选目录及其子目录中的原件。请避免选择整个主目录或磁盘。</p>
+              {folders.length > 0 && (
+                <ul>
+                  {folders.map((f) => (
+                    <li key={f}>
+                      <Folder size={15} aria-hidden />
+                      <span>{f}</span>
+                      <button
+                        className="vd-icon"
+                        disabled={!!busy}
+                        aria-label={"移除 " + f}
+                        onClick={() => setFolders((all) => all.filter((v) => v !== f))}
+                      >
+                        <X size={14} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               )}
-              {folders.map((f) => (
-                <div key={f} className="flex gap-3 items-center p-3 border-b">
-                  <span className="break-all flex-1 select-text">{f}</span>
-                  <button
-                    className="text-slate-400 hover:text-white"
-                    title={"移除 " + f}
-                    disabled={!!busy}
-                    onClick={() => setFolders(folders.filter((x) => x !== f))}
-                  >
-                    <X size={14} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </section>
-          <section>
-            <div className="flex gap-2 justify-between items-center">
-              <h3 className="font-medium text-sm">2 · 在哪里新建副本</h3>
-              <button className={action} disabled={!desktop || !!busy} onClick={() => pick(false)}>
-                <FolderOpen size={14} />
-                选择目标目录
-              </button>
-            </div>
-            <p className="mt-2 text-slate-400 leading-5">
-              副本包含当前尚未保存的修改。自动新建独立文件夹，重名时追加编号。仅收集原片，缩略图和缓存会略过。
+            </section>
+            <section className="archive-step">
+              <div className="archive-row">
+                <h3>存放位置</h3>
+                <button className="vd-button" disabled={!desktop || !!busy} onClick={() => pick(false)}>
+                  <FolderOpen size={15} />
+                  选择目标目录
+                </button>
+              </div>
+              <p>在所选位置新建{zip ? " .vedia.zip 工程包" : "独立文件夹"}，重名时自动追加编号。</p>
+              {parent && <p className="archive-path">{parent}</p>}
+            </section>
+            <p>
+              {!desktop
+                ? "整理本地文件需要桌面版。"
+                : zip
+                  ? "预检会核对路径、空间，并读取每份获准原件的前 16 字节检查文件格式。"
+                  : "预检只读取路径、文件状态与可用空间。"}
             </p>
-            {parent && (
-              <p className="mt-3 p-3 rounded-md bg-surface-950 break-all select-text">{parent}</p>
-            )}
-          </section>
-          <div className="flex items-center gap-3 justify-between pt-4 border-t">
-            <span className="text-slate-400">
-              {desktop ? "预检只读取路径、文件状态和可用空间。" : "整理本地文件需要桌面版。"}
-            </span>
-            <button className={primary} disabled={!desktop || !!busy || !parent} onClick={inspect}>
-              预检便携工程
-            </button>
-          </div>
+          </>
+        )}
+      </div>
+      {error && (
+        <div className="archive-message" role="alert">
+          {error}
         </div>
       )}
-    </MediaPanel>
+      {stale && !writing && !output && (
+        <div className="archive-message" role="alert">
+          工程已变化，请返回重新预检。
+        </div>
+      )}
+      {note && (
+        <div className="archive-message" role="status">
+          {note}
+        </div>
+      )}
+      <footer>
+        {output ? (
+          <button className="vd-button is-primary" onClick={props.close}>
+            完成
+          </button>
+        ) : writing ? (
+          <button className="vd-button" onClick={stop} disabled={stopping}>
+            取消整理
+          </button>
+        ) : busy ? (
+          <>
+            <span role="status">
+              <LoaderCircle size={14} className="animate-spin" />
+              {busy}
+            </span>
+            <button className="vd-button" onClick={cancel}>
+              取消操作
+            </button>
+          </>
+        ) : plan ? (
+          <>
+            <button className="vd-button" onClick={adjust}>
+              调整目录
+            </button>
+            <button className="vd-button is-primary" onClick={save} disabled={blocked || stale}>
+              {zip ? "生成工程包" : "确认整理"}
+            </button>
+          </>
+        ) : (
+          <>
+            <button className="vd-button" onClick={props.close}>
+              取消
+            </button>
+            <button className="vd-button is-primary" disabled={!desktop || !parent} onClick={inspect}>
+              预检便携工程
+            </button>
+          </>
+        )}
+      </footer>
+    </Modal>
   );
 }
