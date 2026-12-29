@@ -597,6 +597,31 @@ fn many_inputs_match_one_graph_through_a_fractional_range_and_music_fades() {
         power > 100.0 && error < power * 0.001,
         "error {error} / {power}"
     );
+    // A marked export must line up with the same samples in the full
+    // episode. Compare both neighbours to distinguish a one-sample shift
+    // from normal AAC differences at new packet boundaries.
+    let whole = temp.0.join("整集多轨.mp4");
+    export_mp4(&layered, &whole).unwrap();
+    let original = samples(&whole);
+    let offset = (146_495_u64 * 48_000 + 500_000) / 1_000_000;
+    for start in (4096..92_000).step_by(8192) {
+        let distance = |index: usize| {
+            let reference = &original[2 * (index + start)..][..8192];
+            let cut = &audio[2 * start..][..8192];
+            reference
+                .iter()
+                .zip(cut)
+                .map(|(a, b)| f64::from(a - b).powi(2))
+                .sum::<f64>()
+        };
+        let offset = offset as usize;
+        let aligned = distance(offset);
+        let neighbour = distance(offset - 1).min(distance(offset + 1));
+        assert!(
+            aligned * 2.0 < neighbour,
+            "sample {start}: {aligned} vs {neighbour}"
+        );
+    }
     assert!(!fs::read_dir(&temp.0).unwrap().any(|d| d
         .unwrap()
         .file_name()

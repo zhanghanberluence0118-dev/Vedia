@@ -145,7 +145,13 @@ impl<'a> Plan<'a> {
     }
 
     fn sample_at(&self, us: i64) -> i128 {
-        (i128::from(us.max(0)) * i128::from(self.settings.audio_sample_rate) + 500_000) / 1_000_000
+        // Round on the episode clock *before* subtracting the origin. A
+        // cue that began before the in-point has a negative sample index.
+        let absolute = |time: i64| {
+            (i128::from(time.max(0)) * i128::from(self.settings.audio_sample_rate) + 500_000)
+                / 1_000_000
+        };
+        absolute(us + self.range.start_us) - absolute(self.range.start_us)
     }
 
     pub fn samples(&self) -> i128 {
@@ -236,11 +242,13 @@ impl<'a> Plan<'a> {
             let samples = self.sample_at(shot.timeline_start_us + shot.duration_us) - start;
             let delay = start - first_sample;
             let take_audio = |input: usize, take: &Take| {
-                let from = take.trim_in_us + clip.offset;
-                let to = take.trim_out_us.min(from + shot.duration_us);
+                // Resample from the same original trim as the full edit.
+                // Starting a fresh resampler at the mark changes its phase.
+                let from = start - self.sample_at(shot.timeline_start_us - clip.offset);
+                let to = from + samples;
                 format!(
-                    "[{input}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.6},aresample={audio_sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=end_sample={samples},adelay={delay}S:all=1",
-                    us_to_ffmpeg(from), us_to_ffmpeg(to), take.volume
+                    "[{input}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.6},aresample={audio_sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample={from}:end_sample={to},asetpts=PTS-STARTPTS,adelay={delay}S:all=1",
+                    us_to_ffmpeg(take.trim_in_us), us_to_ffmpeg(take.trim_out_us), take.volume
                 )
             };
             let video = format!("[v{i}]");
@@ -300,7 +308,8 @@ impl<'a> Plan<'a> {
         let sample_rate = self.settings.audio_sample_rate;
         for &(bgm, asset, duration) in &self.music[tracks] {
             let input = graph.file(&asset.source_path);
-            let delay = self.sample_at(bgm.timeline_start_us - start_us);
+            let start = self.sample_at(bgm.timeline_start_us - start_us);
+            let delay = start.max(0);
             let (head, tail) = bgm.fades(duration);
             let mut ramps = String::new();
             if head > 0 {
@@ -315,13 +324,12 @@ impl<'a> Plan<'a> {
             }
             // Apply ramps before clipping so a marked section never restarts
             // its original fade or moves the music cue to a batch boundary.
-            let from = self.sample_at(start_us - bgm.timeline_start_us);
-            let to = self.sample_at((end_us - bgm.timeline_start_us).min(duration));
-            if from > 0 || to < self.sample_at(duration) {
-                ramps.push_str(&format!(
-                    ",atrim=start_sample={from}:end_sample={to},asetpts=PTS-STARTPTS"
-                ));
-            }
+            let from = (-start).max(0);
+            let to =
+                self.sample_at((bgm.timeline_start_us + duration).min(end_us) - start_us) - start;
+            ramps.push_str(&format!(
+                ",atrim=start_sample={from}:end_sample={to},asetpts=PTS-STARTPTS"
+            ));
             graph.audio(format!(
                 "[{input}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.6},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo{ramps},adelay={delay}S:all=1",
                 us_to_ffmpeg(bgm.trim_in_us), us_to_ffmpeg(bgm.trim_in_us + duration), bgm.volume
