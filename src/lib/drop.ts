@@ -1,72 +1,167 @@
 import { useEffect } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
-import { isTauriEnv, probePaths, errorMessage } from "./api";
-import { importBrowserFiles, observeBrowserMedia } from "./browserMedia";
+import { isTauriEnv, pickAndProbeMedia, probePaths, errorMessage } from "./api";
+import {
+  importBrowserFiles,
+  localMediaKind,
+  observeBrowserMedia,
+  pickBrowserMedia,
+} from "./browserMedia";
 
-export async function dropOnShot(shotId: string, paths: string[]) {
-  const state = useWorkbenchStore.getState();
-  if (state.busyLabel || !paths.length) return;
-  const audio = paths.filter((path) => /\.(mp3|wav|m4a|aac|flac|ogg|opus)$/i.test(path));
+type Slot = "picture" | "voice";
+type Source =
+  | { kind: "picker"; slot: Slot; selectAfter: boolean }
+  | { kind: "browser"; files: File[] }
+  | { kind: "native"; paths: string[]; slot: Slot };
+
+const state = useWorkbenchStore.getState;
+
+// A stable project ID can survive a reload. Every load, including an in-memory
+// reopen of the very same object, also replaces both history stacks.
+async function importVersions(shotId: string, source: Source) {
+  const before = state();
+  const picked = source.kind === "picker";
+  const select = !picked || source.selectAfter;
+  const episode = before.project.episodes.find((ep) => ep.id === before.project.active_episode_id);
   if (
-    (audio.length && audio.length !== paths.length) ||
-    (!audio.length &&
-      paths.some((path) => !/\.(mp4|mov|mkv|webm|m4v|avi|png|jpe?g|webp|bmp)$/i.test(path)))
-  ) {
-    state.showToast("error", "请分批拖入画面或配音，每批只放同类素材。");
-    return;
+    before.busyLabel ||
+    (!select && before.selectedShotId !== shotId) ||
+    !episode?.scenes.some((scene) => scene.shots.some((shot) => shot.id === shotId))
+  )
+    return false;
+
+  const count =
+    source.kind === "browser"
+      ? source.files.length
+      : source.kind === "native"
+        ? source.paths.length
+        : 0;
+  const monitor = picked && select;
+  const label = picked
+    ? monitor
+      ? "正在读取画面…"
+      : source.slot === "voice"
+        ? "正在读取配音素材…"
+        : "正在读取画面素材…"
+    : "正在读取 " + count + " 个本地文件…";
+  const controller = new AbortController();
+  const { signal } = controller;
+  const stopped = new Promise<null>((resolve) =>
+    signal.addEventListener("abort", () => resolve(null), { once: true }),
+  );
+  const owns = () => state().busyAction?.cancel === cancel;
+  let unsubscribe: () => void = () => {};
+  function finish() {
+    unsubscribe();
+    window.removeEventListener("pagehide", cancel);
+    window.removeEventListener("keydown", escape, true);
+    if (owns()) before.setBusy(null);
   }
-  state.setBusy(`正在读取 ${paths.length} 个本地文件…`);
-  try {
-    const assets = await probePaths(paths);
-    const current = useWorkbenchStore.getState().project;
+  function cancel() {
+    controller.abort();
+    finish();
+  }
+  function escape(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancel();
+  }
+  let progress = -1;
+  function onProgress(done: number, total: number) {
+    if (total < 2 || signal.aborted || !owns()) return;
+    const percent = Math.floor((done * 100) / total);
+    if (percent === progress) return;
+    progress = percent;
+    before.setBusy(label, { cancel, percent });
+  }
+  function start() {
+    const options = { signal, onProgress };
+    if (source.kind === "browser") return importBrowserFiles(source.files, options);
+    if (source.kind === "native") return probePaths(source.paths);
+    const mode = source.slot === "picture" ? "video" : "audio";
+    // The browser picker must open in the original trusted gesture.
+    return isTauriEnv() ? pickAndProbeMedia(mode) : pickBrowserMedia(mode, true, options);
+  }
+
+  before.setIsPlaying(false);
+  before.setBusy(label, { cancel });
+  unsubscribe = useWorkbenchStore.subscribe((current) => {
+    if (!owns()) return cancel();
     if (
-      current.id !== state.project.id ||
-      !current.episodes
-        .find((ep) => ep.id === current.active_episode_id)
-        ?.scenes.some((sc) => sc.shots.some((s) => s.id === shotId))
-    ) {
-      state.showToast("info", "目标镜头已切换，未添加素材。");
+      current.project === before.project &&
+      current.undoStack === before.undoStack &&
+      current.selectedShotId === before.selectedShotId
+    )
       return;
-    }
-    const slot = audio.length ? "voice" : "picture";
-    state.attachAssetsToShot(shotId, slot, assets);
-    state.selectShot(shotId);
-    state.showToast(
-      "success",
-      `已添加 ${assets.length} 个${audio.length ? "配音" : "画面"}版本，可撤销`,
+    cancel();
+    before.showToast(
+      "info",
+      monitor ? "目标镜头已变化，未添加画面。" : "工程或镜头已切换，未添加素材。",
     );
-  } catch (err) {
-    state.showToast("error", errorMessage(err));
+  });
+  window.addEventListener("pagehide", cancel);
+  window.addEventListener("keydown", escape, true);
+  try {
+    // A native probe may still finish after cancellation. Its late result and
+    // finally block must not change a newer import, even one with the same label.
+    const assets = await Promise.race([start(), stopped]);
+    if (!assets || signal.aborted || !owns()) return false;
+    if (picked && !assets.length) return false;
+    const voice = source.kind === "browser" ? assets[0]?.kind === "audio" : source.slot === "voice";
+    if (
+      !assets.length ||
+      (count && assets.length !== count) ||
+      assets.some((asset) =>
+        voice ? asset.kind !== "audio" : asset.kind !== "video" && asset.kind !== "image",
+      )
+    )
+      throw new Error("未能读取同类的全部素材，本批未导入。");
+    unsubscribe();
+    before.attachAssetsToShot(shotId, voice ? "voice" : "picture", assets);
+    if (select) before.selectShot(shotId);
+    if (!monitor)
+      before.showToast(
+        "success",
+        "已添加 " + assets.length + " 个" + (voice ? "配音" : "画面") + "版本，可撤销",
+      );
+    return true;
+  } catch (error) {
+    if (!signal.aborted && owns()) before.showToast("error", errorMessage(error));
+    return false;
   } finally {
-    state.setBusy(null);
+    finish();
   }
 }
 
-async function dropFiles(shotId: string, files: File[]) {
-  const state = useWorkbenchStore.getState();
-  if (state.busyLabel || !files.length) return;
-  const episode = state.project.episodes.find((ep) => ep.id === state.project.active_episode_id);
-  if (!episode?.scenes.some((scene) => scene.shots.some((s) => s.id === shotId))) return;
-  const busy = `正在读取 ${files.length} 个本地文件，按 Esc 取消…`;
-  state.setBusy(busy);
-  try {
-    const assets = await importBrowserFiles(files);
-    if (!assets.length) return;
-    const current = useWorkbenchStore.getState();
-    if (current.project !== state.project || current.busyLabel !== busy) {
-      state.showToast("info", "工程已切换，未添加素材。");
-      return;
-    }
-    const audio = assets[0].kind === "audio";
-    state.attachAssetsToShot(shotId, audio ? "voice" : "picture", assets);
-    state.selectShot(shotId);
-    state.showToast("success", `已添加 ${assets.length} 个${audio ? "配音" : "画面"}版本，可撤销`);
-  } catch (error) {
-    state.showToast("error", errorMessage(error));
-  } finally {
-    if (useWorkbenchStore.getState().busyLabel === busy) state.setBusy(null);
+export function importShotMedia(shotId: string, slot: Slot, selectAfter = false): Promise<boolean> {
+  return importVersions(shotId, { kind: "picker", slot, selectAfter });
+}
+
+export async function dropOnShot(shotId: string, paths: string[]) {
+  if (state().busyLabel || !paths.length) return;
+  const kinds = paths.map(localMediaKind);
+  const voice = kinds[0] === "audio";
+  if (kinds.some((kind) => !kind || (kind === "audio") !== voice)) {
+    state().showToast("error", "请分批拖入画面或配音，每批只放同类素材。");
+    return;
   }
+  await importVersions(shotId, { kind: "native", paths, slot: voice ? "voice" : "picture" });
+}
+
+function dropTarget(element: Element | null, enabled: boolean) {
+  if (
+    !enabled ||
+    !element ||
+    element.closest("[inert]") ||
+    state().busyLabel ||
+    document.querySelector(
+      'dialog[open]:not([data-workbench-drawer]), [role="dialog"]:not([data-workbench-drawer]), [role="alertdialog"], [role="menu"]',
+    )
+  )
+    return null;
+  return element.closest<HTMLElement>("[data-shot-drop]");
 }
 
 function watchBrowserDrops(enabled: boolean) {
@@ -90,16 +185,7 @@ function watchBrowserDrops(enabled: boolean) {
     // a file lands outside a shot or while a modal is open. Internal pointer
     // reordering and ordinary text drags are deliberately left alone.
     e.preventDefault();
-    const blocked =
-      !enabled ||
-      useWorkbenchStore.getState().busyLabel ||
-      document.querySelector(
-        'dialog[open]:not([data-workbench-drawer]), [role="dialog"]:not([data-workbench-drawer]), [role="alertdialog"], [role="menu"]',
-      );
-    const node =
-      !blocked && e.target instanceof Element && !e.target.closest("[inert]")
-        ? e.target.closest<HTMLElement>("[data-shot-drop]")
-        : null;
+    const node = dropTarget(e.target instanceof Element ? e.target : null, enabled);
     const id = node?.dataset.shotDrop;
     if (e.type !== "drop") {
       data.dropEffect = id ? "copy" : "none";
@@ -120,7 +206,7 @@ function watchBrowserDrops(enabled: boolean) {
       useWorkbenchStore.getState().showToast("error", "无法读取全部文件，请重新选择本地素材。");
       return;
     }
-    void dropFiles(id, files);
+    void importVersions(id, { kind: "browser", files });
   }
   window.addEventListener("dragenter", drag, true);
   window.addEventListener("dragover", drag, true);
@@ -150,15 +236,15 @@ export function useShotDrop(enabled: boolean) {
     let active = true;
     let target: HTMLElement | null = null;
     const subscription = getCurrentWebview().onDragDropEvent(({ payload }) => {
-      if (!active || document.querySelector("dialog[open]")) return;
+      if (!active) return;
       target?.classList.remove("drop-target");
       target = null;
       if (payload.type === "leave") return;
       const { x, y } = payload.position;
-      target =
-        document
-          .elementFromPoint(x / devicePixelRatio, y / devicePixelRatio)
-          ?.closest<HTMLElement>("[data-shot-drop]") ?? null;
+      target = dropTarget(
+        document.elementFromPoint(x / devicePixelRatio, y / devicePixelRatio),
+        enabled,
+      );
       if (payload.type === "drop") {
         if (target?.dataset.shotDrop) void dropOnShot(target.dataset.shotDrop, payload.paths);
       } else target?.classList.add("drop-target");

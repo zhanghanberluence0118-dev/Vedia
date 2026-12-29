@@ -69,11 +69,17 @@ function movie(audio: boolean): Upload {
   return { name, mimeType: "video/mp4", buffer: readFileSync(path) };
 }
 
-async function open(page: Page) {
+async function open(page: Page, anotherShot = false) {
   await page.goto("/");
   await page.locator("[data-shot-drop]").first().waitFor();
-  return page.evaluate(async () => {
-    const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+  return page.evaluate(async (another) => {
+    const { useWorkbenchStore: store, blankProject } = await import("/src/store/useWorkbenchStore.ts");
+    if (another) {
+      const project = blankProject();
+      const shots = project.episodes[0].scenes[0].shots;
+      shots.push({ ...structuredClone(shots[0]), id: "drop-destination", number: 2 });
+      store.getState().loadProject(project, null);
+    }
     // Exercise the actual shared API with a trusted gesture, without depending
     // on which panel happens to expose an import button at this window size.
     const { pickAndProbeMedia } = await import("/src/lib/api.ts");
@@ -100,7 +106,7 @@ async function open(page: Page) {
     };
     document.body.append(button);
     return store.getState().project.episodes[0].scenes[0].shots.map((shot) => shot.id);
-  });
+  }, anotherShot);
 }
 
 async function choose(page: Page, mode: "video" | "audio", multiple = true) {
@@ -272,7 +278,7 @@ test("本地视频掠览在真实画布上显示画面，切换与离开不抢�
 });
 
 test("拖到另一镜头会添加同类版本，混入配音、拖到空白处、忙碌和对话框均不写入", async ({ page }) => {
-  const [first, second] = await open(page);
+  const [first, second] = await open(page, true);
   const picture = still(),
     audio = voice();
   expect(await drag(page, null, [picture])).toEqual({

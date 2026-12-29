@@ -12,6 +12,10 @@ const kinds = new Map(
   Object.entries(formats).flatMap(([kind, ext]) => ext.map((s) => [s, kind as AssetKind] as const)),
 );
 
+export function localMediaKind(name: string) {
+  return kinds.get(/\.([^.]+)$/.exec(name)?.[1].toLowerCase() ?? "");
+}
+
 // Only revoke URLs we created. Sample clips, other tabs and export downloads
 // use their own URL lifetimes, even when the underlying bytes are identical.
 const files = new Map<string, Blob>();
@@ -70,12 +74,16 @@ export function observeBrowserMedia(store: typeof useWorkbenchStore) {
   if (files.size) visit(store.getState().project, managed);
   collectors.add(schedule);
   const unsubscribe = store.subscribe((state, old) => {
+    // A shot import with an owner watches its own busy token and gives a
+    // context-specific notice. Standalone pickers still need this guard.
     if (
-      (old.project !== state.project || old.selectedShotId !== state.selectedShotId) &&
+      !active?.owned &&
+      (old.project !== state.project ||
+        old.undoStack !== state.undoStack ||
+        old.selectedShotId !== state.selectedShotId) &&
       cancelBrowserMediaImport()
-    ) {
+    )
       state.showToast("info", "工程或镜头已切换，未添加素材。");
-    }
     if (!files.size) return;
     // A restore can register many blobs asynchronously. Manage them only
     // after loadProject accepts them, never while they are still being staged.
@@ -95,10 +103,15 @@ export function observeBrowserMedia(store: typeof useWorkbenchStore) {
   };
 }
 
-let active: AbortController | undefined;
+interface ImportOptions {
+  signal: AbortSignal;
+  onProgress?: (completed: number, total: number) => void;
+}
+
+let active: { controller: AbortController; owned: boolean } | undefined;
 export function cancelBrowserMediaImport() {
-  if (!active || active.signal.aborted) return false;
-  active.abort();
+  if (!active || active.controller.signal.aborted) return false;
+  active.controller.abort();
   return true;
 }
 
@@ -121,8 +134,7 @@ function choose(mode: Mode, multiple: boolean, signal: AbortSignal) {
 function classify(batch: readonly File[], mode?: Mode): AssetKind[] {
   let audio: boolean | undefined;
   return batch.map((file) => {
-    const ext = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase() ?? "";
-    const kind = kinds.get(ext);
+    const kind = localMediaKind(file.name);
     if (!kind) throw new Error(`不支持「${file.name}」的格式，请选择本地视频、图片或音频文件。`);
     if (!file.size) throw new Error(`「${file.name}」是空文件，未导入本批素材。`);
     const sound = kind === "audio";
@@ -138,11 +150,14 @@ function classify(batch: readonly File[], mode?: Mode): AssetKind[] {
 async function importMedia(
   select: (signal: AbortSignal) => Promise<readonly File[]>,
   mode?: Mode,
+  options?: ImportOptions,
 ): Promise<Asset[]> {
+  if (options?.signal.aborted) return [];
   if (active) throw new Error("正在导入本地素材，按 Esc 可取消。");
   const controller = new AbortController();
   const { signal } = controller;
-  active = controller;
+  const job = { controller, owned: !!options };
+  active = job;
   const pending: string[] = [];
   const reserve = (blob: Blob) => {
     if (signal.aborted) throw new DOMException("已取消", "AbortError");
@@ -151,22 +166,33 @@ async function importMedia(
     return url;
   };
   function escape(e: KeyboardEvent) {
-    if (e.key !== "Escape" || e.isComposing) return;
+    if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
     e.preventDefault();
     e.stopPropagation();
-    cancelBrowserMediaImport();
+    controller.abort();
   }
-  window.addEventListener("keydown", escape, true);
+  function release() {
+    if (active === job) active = undefined;
+    releaseBrowserBlobs(pending);
+    pending.length = 0;
+  }
+  const stop = () => controller.abort();
+  signal.addEventListener("abort", release, { once: true });
+  options?.signal.addEventListener("abort", stop, { once: true });
+  if (!options) window.addEventListener("keydown", escape, true);
+  window.addEventListener("pagehide", stop);
   try {
     const batch = await select(signal);
     if (!batch.length || signal.aborted) return [];
     const kinds = classify(batch, mode);
+    options?.onProgress?.(0, batch.length);
     const { probeBrowserAsset } = await import("./browserMediaProbe");
     const assets: Asset[] = [];
     for (const [i, file] of batch.entries()) {
       if (signal.aborted) return [];
       // Only one decoder and thumbnail canvas are needed, regardless of batch size.
       assets.push(await probeBrowserAsset(file, kinds[i], reserve, signal));
+      if (!signal.aborted) options?.onProgress?.(i + 1, batch.length);
     }
     if (signal.aborted) return [];
     for (const url of pending) managed.add(url);
@@ -179,15 +205,17 @@ async function importMedia(
     if (signal.aborted) return [];
     throw error;
   } finally {
-    releaseBrowserBlobs(pending);
+    release();
+    options?.signal.removeEventListener("abort", stop);
+    signal.removeEventListener("abort", release);
     window.removeEventListener("keydown", escape, true);
-    active = undefined;
+    window.removeEventListener("pagehide", stop);
   }
 }
 
-export function pickBrowserMedia(mode: Mode, multiple = true) {
-  return importMedia((signal) => choose(mode, multiple, signal), mode);
+export function pickBrowserMedia(mode: Mode, multiple = true, options?: ImportOptions) {
+  return importMedia((signal) => choose(mode, multiple, signal), mode, options);
 }
-export function importBrowserFiles(batch: readonly File[]) {
-  return importMedia(async () => batch);
+export function importBrowserFiles(batch: readonly File[], options?: ImportOptions) {
+  return importMedia(async () => batch, undefined, options);
 }
