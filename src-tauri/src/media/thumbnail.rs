@@ -1,22 +1,36 @@
-//! Derive previews only from an already authorized, open original. Never
-//! read a thumbnail path found in the project, even if it exists locally.
+//! Build previews from originals. When archiving, only read from the
+//! already authorized file handle, never from a project's thumbnail path.
 use super::{capture, geometry, waveform, AssetKind};
 use crate::timeutil::us_to_ffmpeg;
 use std::{
-    fs::File,
-    io::{Read, Seek},
+    fs::{self, File},
+    io::{Read, Seek, Write},
     path::Path,
     process::{Command, Stdio},
     sync::atomic::AtomicBool,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-const MAX_PNG: u64 = 512 * 1024;
+const MAX_BITMAP: u64 = 512 * 1024;
+const PICTURE_TIMEOUT: Duration = Duration::from_secs(10);
+
+// Cache failure must not discard a valid original or change its duration.
+pub(super) fn save(dir: &Path, id: &str, extension: &str, bytes: &[u8]) -> Option<String> {
+    fs::create_dir_all(dir).ok()?;
+    let path = dir.join(format!("{id}.{extension}"));
+    let mut file = File::create_new(&path).ok()?;
+    if file.write_all(bytes).is_err() {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return None;
+    }
+    Some(path.to_string_lossy().into_owned())
+}
 
 // Validate the bounded sidecar output before adding a new media reference.
 // A truncated preview is recoverable. An incomplete archive is not.
 fn checked_png(data: Vec<u8>, kind: AssetKind) -> Option<Vec<u8>> {
-    if data.len() as u64 > MAX_PNG {
+    if data.len() as u64 > MAX_BITMAP {
         return None;
     }
     let mut cursor = std::io::Cursor::new(&data);
@@ -47,7 +61,11 @@ pub(crate) fn generate(
 ) -> Option<Vec<u8>> {
     let input = input(binary, source, format)?;
     match kind {
-        AssetKind::Video => video(input, cancel),
+        AssetKind::Video => {
+            let mut cmd = input;
+            cmd.args(["-vf", &geometry::preview(320), "-c:v", "png"]);
+            checked_png(frame(cmd, cancel, PICTURE_TIMEOUT)?, kind)
+        }
         AssetKind::Audio => audio(input, 8000, None, cancel).map(|(png, _)| png),
         AssetKind::Image => None,
     }
@@ -84,27 +102,56 @@ pub(super) fn input(binary: &Path, source: &mut File, format: &str) -> Option<Co
     Some(cmd)
 }
 
-fn video(mut cmd: Command, cancel: &AtomicBool) -> Option<Vec<u8>> {
+fn frame(mut cmd: Command, cancel: &AtomicBool, timeout: Duration) -> Option<Vec<u8>> {
     cmd.args([
         "-map",
         "0:V:0",
-        "-vf",
-        &geometry::preview(320),
         "-frames:v",
         "1",
-        "-c:v",
-        "png",
         "-threads",
         "1",
         "-f",
         "image2pipe",
         "pipe:1",
     ]);
-    capture::read(cmd, cancel, Duration::from_secs(10), |output| {
+    capture::read(cmd, cancel, timeout, |output| {
         let mut data = Vec::new();
-        output.take(MAX_PNG + 1).read_to_end(&mut data).ok()?;
-        checked_png(data, AssetKind::Video)
+        output.take(MAX_BITMAP + 1).read_to_end(&mut data).ok()?;
+        (data.len() as u64 <= MAX_BITMAP).then_some(data)
     })
+}
+
+// Seek within the selected picture track. An audio tail can outlast the
+// video, and some containers don't declare a duration for each stream.
+pub(super) fn poster(binary: &Path, source: &Path, picture_us: i64) -> Option<Vec<u8>> {
+    let started = Instant::now();
+    let cancel = AtomicBool::new(false);
+    let attempt = |at| {
+        let remaining = PICTURE_TIMEOUT.checked_sub(started.elapsed())?;
+        let mut cmd = Command::new(binary);
+        cmd.args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-threads",
+            "1",
+            "-filter_threads",
+            "1",
+            "-protocol_whitelist",
+            "file",
+        ]);
+        if at > 0 {
+            cmd.args(["-ss", &us_to_ffmpeg(at)]);
+        }
+        cmd.arg("-i")
+            .arg(source)
+            .args(["-vf", &geometry::preview(360), "-c:v", "mjpeg", "-q:v", "5"])
+            .stdin(Stdio::null());
+        let data = frame(cmd, &cancel, remaining)?;
+        (data.starts_with(b"\xff\xd8") && data.ends_with(b"\xff\xd9")).then_some(data)
+    };
+    let seek = (picture_us / 5).min(1_000_000);
+    attempt(seek).or_else(|| if seek > 0 { attempt(0) } else { None })
 }
 
 // One decode supplies both the complete waveform and a sample count. Respect

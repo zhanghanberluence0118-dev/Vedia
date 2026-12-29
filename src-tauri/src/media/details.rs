@@ -83,11 +83,13 @@ pub(super) fn extend_audio(stamp: u64, measured_us: i64) {
     }
 }
 
+pub(super) fn duration_us(record: &Value) -> Option<i64> {
+    let seconds = record["duration"].as_str()?.parse::<f64>().ok()?;
+    (seconds.is_finite() && seconds > 0.0).then(|| (seconds * 1_000_000.0).round() as i64)
+}
+
 pub(super) fn remember(stamp: Option<u64>, value: &Value) -> Option<Details> {
-    let seconds = value["format"]["duration"].as_str()?.parse::<f64>().ok()?;
-    if !seconds.is_finite() || seconds <= 0.0 {
-        return None;
-    }
+    let duration_us = duration_us(&value["format"])?;
     let mut color_options = Vec::new();
     let mut scale_options = String::new();
     if let Some(video) = super::geometry::video_stream(value) {
@@ -116,7 +118,7 @@ pub(super) fn remember(stamp: Option<u64>, value: &Value) -> Option<Details> {
         }
     }
     let details = Details {
-        duration_us: (seconds * 1_000_000.0).round() as i64,
+        duration_us,
         color_options,
         scale_options,
     };

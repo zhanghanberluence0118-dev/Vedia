@@ -17,7 +17,7 @@ pub(crate) use sources::source_stamp;
 
 use crate::error::VediaError;
 use crate::model::{Asset, AssetKind, Project};
-use crate::timeutil::{new_id, us_to_ffmpeg};
+use crate::timeutil::new_id;
 use serde::Serialize;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -220,18 +220,19 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
     let mut height: Option<u32> = None;
     let mut has_audio = false;
     let mut wave = None;
+    let mut picture_us = None;
 
     if let Some(ffprobe) = resolve_binary("ffprobe") {
         let stamp = sources::read_stamp(source_path);
         let mut probe = Command::new(&ffprobe);
         let mut fields = concat!(
-            "format=duration:stream=codec_type,width,height,sample_aspect_ratio,",
+            "format=duration:stream=codec_type,duration,width,height,sample_aspect_ratio,",
             "color_range,color_space,color_transfer,color_primaries:",
             "stream_disposition=attached_pic,timed_thumbnails,still_image:stream_side_data=rotation"
         )
         .to_owned();
         if kind == AssetKind::Audio {
-            fields.push_str(":format=format_name:stream=duration,sample_rate");
+            fields.push_str(":format=format_name:stream=sample_rate");
         }
         if kind == AssetKind::Image {
             // JPEG orientation is frame metadata. Don't decode any video
@@ -268,7 +269,11 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
                     if kind == AssetKind::Audio && has_audio {
                         let inspected = audio::inspect(source_path, stamp, &json, duration_us)?;
                         duration_us = inspected.duration_us;
-                        wave = Some(inspected);
+                        wave = inspected.png;
+                    } else if kind == AssetKind::Video {
+                        // Only the poster seek uses this clock. Video edits
+                        // still use the duration of the complete container.
+                        picture_us = geometry::video_stream(&json).and_then(details::duration_us);
                     }
                     if let Some((w, h)) = geometry::display_size(&json, kind) {
                         width = Some(w);
@@ -290,49 +295,18 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
         ));
     }
 
-    // Generate lightweight thumbnail for videos & images
-    let mut thumbnail_path: Option<String> = None;
-    if kind == AssetKind::Image {
-        thumbnail_path = Some(source_path.to_string_lossy().into_owned());
-    } else if kind == AssetKind::Video {
-        if let Some(ffmpeg) = resolve_binary("ffmpeg") {
-            let _ = fs::create_dir_all(thumb_cache_dir);
-            let thumb_file = thumb_cache_dir.join(format!("{asset_id}.jpg"));
-            let seek_us = (duration_us / 5).min(1_000_000);
-            let status = Command::new(&ffmpeg)
-                .args([
-                    "-nostdin",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    "-ss",
-                    &us_to_ffmpeg(seek_us),
-                    "-i",
-                ])
-                .arg(source_path)
-                .args([
-                    "-map",
-                    "0:V:0",
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    &geometry::preview(360),
-                    "-q:v",
-                    "5",
-                    "-update",
-                    "1",
-                ])
-                .arg(&thumb_file)
-                .stdin(Stdio::null())
-                .status();
-            if status.is_ok_and(|s| s.success()) && thumb_file.is_file() {
-                thumbnail_path = Some(thumb_file.to_string_lossy().into_owned());
-            }
+    let thumbnail_path = match kind {
+        AssetKind::Image => Some(source_path.to_string_lossy().into_owned()),
+        AssetKind::Video => {
+            let span = picture_us.unwrap_or(duration_us).min(duration_us);
+            resolve_binary("ffmpeg")
+                .and_then(|binary| thumbnail::poster(&binary, source_path, span))
+                .and_then(|bytes| thumbnail::save(thumb_cache_dir, &asset_id, "jpg", &bytes))
         }
-    } else if let Some(wave) = wave {
-        thumbnail_path = wave.save(thumb_cache_dir, &asset_id);
-    }
+        AssetKind::Audio => {
+            wave.and_then(|bytes| thumbnail::save(thumb_cache_dir, &asset_id, "png", &bytes))
+        }
+    };
 
     Ok(Asset {
         id: asset_id,

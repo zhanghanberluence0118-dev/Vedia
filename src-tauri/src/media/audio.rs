@@ -5,8 +5,8 @@ use super::{capture, details, resolve_binary, sources, thumbnail};
 use crate::error::VediaError;
 use serde_json::Value;
 use std::{
-    fs::{self, File},
-    io::{BufRead, BufReader, Write},
+    fs::File,
+    io::{BufRead, BufReader},
     path::Path,
     process::{Command, Stdio},
     sync::atomic::AtomicBool,
@@ -23,23 +23,7 @@ fn micros(frames: u128, rate: u128) -> Option<i64> {
 
 pub(super) struct Audio {
     pub duration_us: i64,
-    png: Option<Vec<u8>>,
-}
-
-impl Audio {
-    // Cache failure must not discard a valid original or change its duration.
-    pub fn save(self, dir: &Path, id: &str) -> Option<String> {
-        let png = self.png?;
-        fs::create_dir_all(dir).ok()?;
-        let path = dir.join(format!("{id}.png"));
-        let mut file = File::create_new(&path).ok()?;
-        if file.write_all(&png).is_err() {
-            drop(file);
-            let _ = fs::remove_file(&path);
-            return None;
-        }
-        Some(path.to_string_lossy().into_owned())
-    }
+    pub png: Option<Vec<u8>>,
 }
 
 pub(super) fn inspect(
@@ -56,11 +40,7 @@ pub(super) fn inspect(
                 .find(|stream| stream["codec_type"] == "audio")
         })
         .ok_or_else(|| VediaError::new("invalid_media", "音频文件缺少可读取的音轨。"))?;
-    let declared = stream["duration"]
-        .as_str()
-        .and_then(|s| s.parse::<f64>().ok())
-        .filter(|d| d.is_finite() && *d > 0.)
-        .map(|s| (s * 1_000_000.).round() as i64);
+    let declared = details::duration_us(stream);
     let format = probe["format"]["format_name"]
         .as_str()
         .unwrap_or("")

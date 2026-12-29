@@ -886,6 +886,41 @@ fn grayscale(path: &Path) -> Vec<u8> {
 }
 
 #[test]
+fn poster_uses_picture_duration_then_falls_back_to_the_first_frame() {
+    let temp = Temp::new();
+    for (name, video, white) in [
+        // Position one fifth into the picture, beyond the two black frames.
+        (
+            "声音更长.mov",
+            "color=white:s=160x90:r=25:d=0.52,drawbox=w=iw:h=ih:color=black:t=fill:enable='lt(n,2)'",
+            true,
+        ),
+        // Matroska can omit the video duration. Seeking into the sound
+        // tail produces no frame at all. A valid black first frame counts.
+        ("黑场.mkv", "color=black:s=160x90:r=25:d=0.04", false),
+    ] {
+        let path = temp.0.join(name);
+        assert!(ffmpeg()
+            .args([
+                "-f", "lavfi", "-i", video,
+                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=9",
+                "-c:v", "mpeg4", "-threads:v", "1", "-c:a", "pcm_s16le",
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        let asset = probe_asset(&path, &temp.0).unwrap();
+        assert!(asset.has_audio);
+        assert_eq!(asset.duration_us, 9_000_000, "{name}");
+        let poster = asset.thumbnail_path.expect(name);
+        let pixels = grayscale(Path::new(&poster));
+        assert_eq!(pixels.len(), 160 * 90, "{name}");
+        assert!(pixels.iter().all(|&p| if white { p > 220 } else { p < 28 }), "{name}");
+    }
+}
+
+#[test]
 fn portrait_matrix_anamorphic_movie_and_exif_photo_keep_their_display_shape() {
     let temp = Temp::new();
     let dir = &temp.0;
@@ -933,9 +968,17 @@ fn portrait_matrix_anamorphic_movie_and_exif_photo_keep_their_display_shape() {
         let asset = probe_asset(path, dir).unwrap();
         assert_eq!((asset.width, asset.height), (Some(width), Some(height)));
         if path != &photo {
-            let info = probe(Path::new(asset.thumbnail_path.as_ref().unwrap()));
+            let poster = Path::new(asset.thumbnail_path.as_ref().unwrap());
+            let info = probe(poster);
             assert_eq!(info["streams"][0]["width"], width);
             assert_eq!(info["streams"][0]["height"], height);
+            let pixels = grayscale(poster);
+            let (bright, gray) = if path == &wide {
+                (90 * 320 + 60, 90 * 320 + 260)
+            } else {
+                (60 * 180 + 90, 260 * 180 + 90)
+            };
+            assert!(pixels[bright] > 220 && (95..=160).contains(&pixels[gray]));
         }
         let mut shot = Shot::new(shots.len() as u32 + 1, "镜头");
         let take = Take {
