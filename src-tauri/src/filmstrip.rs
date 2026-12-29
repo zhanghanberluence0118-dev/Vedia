@@ -1,6 +1,10 @@
 //! A single compressed contact sheet per visible trim. No cache files and no
 //! remote/playlist inputs. Failure must leave normal thumbnail playback intact.
-use crate::{error::VediaError, media::resolve_binary, timeutil::us_to_ffmpeg};
+use crate::{
+    error::VediaError,
+    media::{geometry, resolve_binary},
+    timeutil::us_to_ffmpeg,
+};
 use std::{
     io::Read,
     path::Path,
@@ -31,7 +35,8 @@ pub fn sheet(path: &Path, start: i64, end: i64) -> Result<Vec<u8>, VediaError> {
     }
     let ffmpeg = resolve_binary("ffmpeg").ok_or_else(unavailable)?;
     let span = end - start;
-    let filters=format!("setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=1,fps=8000000/{span},scale=128:72:force_original_aspect_ratio=decrease,pad=128:72:(ow-iw)/2:(oh-ih)/2,setsar=1,tile=8x1");
+    let scale = geometry::canvas(128, 72, "");
+    let filters = format!("setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=1,fps=8000000/{span},{scale},tile=8x1");
     let mut child = Command::new(ffmpeg)
         .args([
             "-nostdin",
@@ -54,7 +59,7 @@ pub fn sheet(path: &Path, start: i64, end: i64) -> Result<Vec<u8>, VediaError> {
         .arg(path)
         .args([
             "-map",
-            "0:v:0",
+            "0:V:0",
             "-an",
             "-vf",
             &filters,

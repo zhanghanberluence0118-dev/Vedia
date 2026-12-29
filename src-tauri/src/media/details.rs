@@ -39,10 +39,7 @@ pub(super) fn remember(stamp: Option<u64>, value: &Value) -> Option<Details> {
     }
     let mut color_options = Vec::new();
     let mut scale_options = String::new();
-    if let Some(video) = value["streams"]
-        .as_array()
-        .and_then(|streams| streams.iter().find(|s| s["codec_type"] == "video"))
-    {
+    if let Some(video) = super::geometry::video_stream(value) {
         for (field, option) in [
             ("color_range", "-color_range"),
             ("color_space", "-colorspace"),
@@ -98,7 +95,7 @@ pub(super) fn read(
             "-protocol_whitelist",
             "file",
             "-select_streams",
-            "v:0",
+            "V:0",
             "-show_entries",
             "stream=codec_type,color_range,color_space,color_transfer,color_primaries:format=duration",
             "-of",

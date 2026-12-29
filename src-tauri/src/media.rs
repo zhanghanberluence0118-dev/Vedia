@@ -1,6 +1,7 @@
 mod batches;
 mod details;
 mod encoder;
+pub(crate) mod geometry;
 mod graph;
 mod sources;
 
@@ -214,14 +215,30 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
 
     if let Some(ffprobe) = resolve_binary("ffprobe") {
         let stamp = sources::read_stamp(source_path);
-        let output = Command::new(&ffprobe)
+        let mut probe = Command::new(&ffprobe);
+        let mut fields = concat!(
+            "format=duration:stream=codec_type,width,height,sample_aspect_ratio,",
+            "color_range,color_space,color_transfer,color_primaries:",
+            "stream_disposition=attached_pic,timed_thumbnails,still_image:stream_side_data=rotation"
+        )
+        .to_owned();
+        if kind == AssetKind::Image {
+            // JPEG orientation is frame metadata. Don't decode any video
+            // frames (or a complete image sequence) during import.
+            probe.args(["-read_intervals", "%+#1"]);
+            fields.push_str(":frame_side_data=rotation");
+        }
+        let output = probe
             .args([
                 "-v",
                 "quiet",
-                "-print_format",
+                "-threads",
+                "1",
+                "-of",
                 "json",
-                "-show_format",
-                "-show_streams",
+                "-show_entries",
+                &fields,
+                "-i",
             ])
             .arg(source_path)
             .stdin(Stdio::null())
@@ -234,26 +251,12 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
                             duration_us = details.duration_us;
                         }
                     }
-                    if let Some(streams) = json.get("streams").and_then(|s| s.as_array()) {
-                        has_audio = false;
-                        for stream in streams {
-                            match stream.get("codec_type").and_then(|c| c.as_str()) {
-                                Some("video") => {
-                                    width = stream
-                                        .get("width")
-                                        .and_then(|v| v.as_u64())
-                                        .map(|v| v as u32);
-                                    height = stream
-                                        .get("height")
-                                        .and_then(|v| v.as_u64())
-                                        .map(|v| v as u32);
-                                }
-                                Some("audio") => {
-                                    has_audio = true;
-                                }
-                                _ => {}
-                            }
-                        }
+                    has_audio = json["streams"].as_array().is_some_and(|streams| {
+                        streams.iter().any(|stream| stream["codec_type"] == "audio")
+                    });
+                    if let Some((w, h)) = geometry::display_size(&json, kind) {
+                        width = Some(w);
+                        height = Some(h);
                     }
                 }
             }
@@ -293,10 +296,12 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
                 ])
                 .arg(source_path)
                 .args([
+                    "-map",
+                    "0:V:0",
                     "-frames:v",
                     "1",
                     "-vf",
-                    "scale=360:-2",
+                    &geometry::preview(360),
                     "-q:v",
                     "5",
                     "-update",

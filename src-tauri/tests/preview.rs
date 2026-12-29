@@ -39,7 +39,7 @@ fn probe(path: &Path) -> serde_json::Value {
     let result = Command::new(resolve_binary("ffprobe").unwrap())
         .args([
             "-v", "error", "-show_entries",
-            "stream=codec_name,pix_fmt,width,height,has_b_frames,channels,color_space,color_range,color_transfer,color_primaries:frame=media_type,best_effort_timestamp_time",
+            "stream=codec_name,pix_fmt,width,height,sample_aspect_ratio,has_b_frames,channels,color_space,color_range,color_transfer,color_primaries:frame=media_type,best_effort_timestamp_time",
             "-of", "json",
         ])
         .arg(path)
@@ -867,5 +867,137 @@ fn a_color_matrix_change_at_a_batch_boundary_matches_a_two_shot_edit() {
         "color_primaries",
     ] {
         assert_eq!(expected[tag], stream[tag], "{tag}: {expected} vs {stream}");
+    }
+}
+
+fn grayscale(path: &Path) -> Vec<u8> {
+    let output = ffmpeg()
+        .arg("-i")
+        .arg(path)
+        .args(["-an", "-pix_fmt", "gray", "-f", "rawvideo", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+#[test]
+fn portrait_matrix_anamorphic_movie_and_exif_photo_keep_their_display_shape() {
+    let temp = Temp::new();
+    let dir = &temp.0;
+    let wide = dir.join("宽银幕.mov");
+    let rotated = dir.join("竖拍.mov");
+    let photo = dir.join("相机照片.jpg");
+    // A 240x180 raster shown as 16:9. The bright half is on the left
+    // before rotation and at the top after a quarter-turn clockwise.
+    assert!(ffmpeg()
+        .args([
+            "-f","lavfi","-i",
+            "color=c=white:s=240x180:r=25:d=0.4,drawbox=x=iw/2:w=iw/2:h=ih:t=fill:color=gray,setsar=4/3",
+            "-c:v","mpeg4","-threads:v","1",
+        ])
+        .arg(&wide).status().unwrap().success());
+    assert!(ffmpeg()
+        .args(["-display_rotation", "-90", "-i"])
+        .arg(&wide)
+        .args(["-c", "copy"])
+        .arg(&rotated)
+        .status()
+        .unwrap()
+        .success());
+
+    // Same coded image, but JFIF density is a printing hint. EXIF 6 is a
+    // clockwise turn; the photo should be 3:4, unlike the 9:16 movie.
+    assert!(ffmpeg()
+        .arg("-i")
+        .arg(&wide)
+        .args(["-frames:v", "1", "-update", "1"])
+        .arg(&photo)
+        .status()
+        .unwrap()
+        .success());
+    let original = fs::read(&photo).unwrap();
+    let exif = b"\xff\xe1\x00\x22Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+    fs::write(&photo, [&original[..2], exif, &original[2..]].concat()).unwrap();
+
+    let mut project = Project::new("横竖混剪", "16:9", "25/1");
+    project.settings.width = 320;
+    project.settings.height = 180;
+    let shots = &mut project.episodes[0].scenes[0].shots;
+    shots.clear();
+    for (path, width, height) in [(&wide, 320, 180), (&rotated, 180, 320), (&photo, 180, 240)] {
+        let asset = probe_asset(path, dir).unwrap();
+        assert_eq!((asset.width, asset.height), (Some(width), Some(height)));
+        if path != &photo {
+            let info = probe(Path::new(asset.thumbnail_path.as_ref().unwrap()));
+            assert_eq!(info["streams"][0]["width"], width);
+            assert_eq!(info["streams"][0]["height"], height);
+        }
+        let mut shot = Shot::new(shots.len() as u32 + 1, "镜头");
+        let take = Take {
+            id: new_id(),
+            asset_id: asset.id.clone(),
+            label: "原片".into(),
+            trim_in_us: 0,
+            trim_out_us: 200_000,
+            volume: 1.0,
+            muted: false,
+            rating: TakeRating::Normal,
+            note: String::new(),
+            created_at: String::new(),
+        };
+        shot.active_picture_id = Some(take.id.clone());
+        shot.picture_takes.push(take);
+        shots.push(shot);
+        project.assets.push(asset);
+    }
+
+    let proxy = PreviewJobs::default()
+        .begin(new_id())
+        .unwrap()
+        .prepare(&rotated, &dir.join("cache"), false)
+        .unwrap();
+    let info = probe(&proxy.preview_path);
+    let video = &info["streams"][0];
+    assert_eq!(video["width"], 180);
+    assert_eq!(video["height"], 320);
+    assert_eq!(video["sample_aspect_ratio"], "1:1");
+    let pixels = grayscale(&proxy.preview_path);
+    assert!(pixels[60 * 180 + 90] > 220 && (95..=160).contains(&pixels[260 * 180 + 90]));
+
+    let strip = dir.join("胶片.jpg");
+    fs::write(
+        &strip,
+        vedia_lib::filmstrip::sheet(&wide, 0, 400_000).unwrap(),
+    )
+    .unwrap();
+    let pixels = grayscale(&strip);
+    assert_eq!(pixels.len(), 1024 * 72);
+    assert!(pixels[36 * 1024 + 5] > 220 && (95..=160).contains(&pixels[36 * 1024 + 122]));
+
+    // Check content bounds as well as the container dimensions. Metadata
+    // alone can't distinguish a stretched image from a letterboxed one.
+    for (width, height) in [(320, 180), (180, 320)] {
+        project.settings.width = width;
+        project.settings.height = height;
+        let output = dir.join(format!("{width}x{height}.mp4"));
+        export_mp4(&project, &output).unwrap();
+        let pixels = grayscale(&output);
+        let (w, h) = (width as usize, height as usize);
+        assert_eq!(pixels.len(), w * h * 15);
+        let at = |shot: usize, x: usize, y: usize| pixels[(shot * 5 + 2) * w * h + y * w + x];
+        assert!(at(0, 8, h / 2) > 220 && (95..=160).contains(&at(0, w - 8, h / 2)));
+        assert!(at(1, w / 2, 12) > 220 && (95..=160).contains(&at(1, w / 2, h - 12)));
+        if width == 320 {
+            assert!(at(1, 100, 20) < 25 && at(1, 117, 20) > 220);
+            assert!(at(2, 84, 20) < 25 && at(2, 100, 20) > 220);
+        } else {
+            assert!(at(0, 10, 100) < 25 && at(0, 10, 120) > 220);
+            assert!(at(2, 10, 30) < 25 && at(2, 10, 50) > 220);
+        }
     }
 }

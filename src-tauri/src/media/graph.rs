@@ -263,9 +263,8 @@ impl<'a> Plan<'a> {
         let conversion = self
             .first_video()
             .map_or("", |video| video.scale_options.as_str());
-        let scale = format!(
-            "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2{conversion},pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
-        );
+        let canvas = super::geometry::canvas(*width, *height, conversion);
+        let scale = format!("{canvas},format=yuv420p");
         for i in batch {
             let shot = &self.shots[i];
             let clip = &self.clips[i];
@@ -294,8 +293,9 @@ impl<'a> Plan<'a> {
                         "-i".into(),
                         asset.source_path.clone(),
                     ]);
+                    // A JPEG or PNG print density isn't a movie pixel ratio.
                     graph.filters.push(format!(
-                        "[{input}:v:0]{scale},trim=end_frame={frames},setpts=PTS-STARTPTS{video}"
+                        "[{input}:v:0]setsar=1,{scale},trim=end_frame={frames},setpts=PTS-STARTPTS{video}"
                     ));
                 } else if asset.kind != AssetKind::Image && (frames > 0 || clip.original_audio) {
                     let input = graph.file(&asset.source_path);
@@ -304,7 +304,7 @@ impl<'a> Plan<'a> {
                         // frame can start before the mark and remain visible
                         // throughout the entire selected interval.
                         graph.filters.push(format!(
-                            "[{input}:v:0]setpts=PTS-STARTPTS,trim=end={},fps={rate}:eof_action=pass,tpad=stop_mode=clone:stop=-1,trim=start_frame={skip}:end_frame={},setpts=PTS-STARTPTS,{scale}{video}",
+                            "[{input}:V:0]setpts=PTS-STARTPTS,trim=end={},fps={rate}:eof_action=pass,tpad=stop_mode=clone:stop=-1,trim=start_frame={skip}:end_frame={},setpts=PTS-STARTPTS,{scale}{video}",
                             us_to_ffmpeg(take.trim_out_us),skip+frames
                         ));
                     }

@@ -3,7 +3,7 @@
 use crate::{
     error::VediaError,
     media::{
-        infer_kind, inspect_mp4, resolve_binary, run_encoder, source_stamp, with_encoder,
+        geometry, infer_kind, inspect_mp4, resolve_binary, run_encoder, source_stamp, with_encoder,
         H264Encoder,
     },
     model::AssetKind,
@@ -81,7 +81,12 @@ fn source_key(path: &Path) -> Result<u64, VediaError> {
     if !meta.is_file() || meta.len() == 0 {
         return Err(failed());
     }
-    source_stamp(path, &meta).map_err(|_| missing())
+    // Include the square-pixel profile revision. Older files stay eligible
+    // for normal eviction but cannot be returned for a new request.
+    const PROFILE: u64 = u64::from_be_bytes(*b"square01");
+    source_stamp(path, &meta)
+        .map(|stamp| stamp ^ PROFILE)
+        .map_err(|_| missing())
 }
 
 struct Entry {
@@ -216,9 +221,7 @@ fn encode_once(
     stage: &Path,
     cancel: &AtomicBool,
 ) -> Result<(), VediaError> {
-    let scale = format!(
-        "scale='min({LONG_EDGE},iw)':'min({LONG_EDGE},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=sar:max=1000,format=yuv420p"
-    );
+    let scale = format!("{},format=yuv420p", geometry::preview(LONG_EDGE));
     // Keep the source presentation clock, including VFR and leading audio.
     // Short GOPs and no reordered frames make individual seeks inexpensive.
     let mut args = vec![
