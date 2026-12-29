@@ -22,12 +22,13 @@ import {
   openProjectDialog,
   saveProjectDialog,
 } from "../lib/api";
-import { ProjectMenu } from "./ProjectMenu";
+import { flushSync } from "react-dom";
 import { restoreDraft, useRecovery, type Draft } from "../lib/recovery";
 import type { Project } from "../types/vedia";
 import { blankProject, useWorkbenchStore } from "../store/useWorkbenchStore";
 
 const loadReview = () => import("./ExportReview");
+const loadHome = () => import("./ProjectMenu");
 
 interface TopBarProps {
   layout: WorkspaceLayout;
@@ -56,9 +57,13 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   const recovery = useRecovery(project, dirty);
   const hasRecovery = recovery.drafts.length > 0;
   const showMenu = () => {
-    useWorkbenchStore.getState().setIsPlaying(false);
+    const state = useWorkbenchStore.getState();
+    if (state.busyLabel) return;
+    state.setIsPlaying(false);
+    if (state.toast?.type === "error") state.clearToast();
     setMenu(true);
   };
+  const closeHome = () => setMenu(false);
   useEffect(() => {
     const title = project.name.trim() || "未命名工程";
     document.title = (dirty ? "● " : "") + title + " · Vedia";
@@ -392,6 +397,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   };
 
   const importScript = () => {
+    closeHome();
     useWorkbenchStore.getState().setIsPlaying(false);
     onOpenImportModal();
   };
@@ -415,18 +421,28 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
       {job && <RenderProgress job={job} />}
       {web.progress !== null && <RenderProgress percent={web.progress} cancel={web.cancel} />}
       {menu && (
-        <ProjectMenu
-          deliver={deliver}
-          {...recovery}
-          path={projectPath}
-          close={() => setMenu(false)}
-          create={() => void replace()}
-          openExample={openExample}
-          saveAs={() => {
-            setMenu(false);
-            void handleSave(true);
+        <DeferredDialog
+          load={loadHome}
+          close={closeHome}
+          props={{
+            ...recovery,
+            deliver,
+            path: projectPath,
+            close: closeHome,
+            create: () => void replace(),
+            openDocument: () => {
+              // A picker needs a live parent through its async change event.
+              flushSync(closeHome);
+              void handleOpen();
+            },
+            openExample,
+            importScript,
+            saveAs: () => {
+              closeHome();
+              void handleSave(true);
+            },
+            restore: (d) => void replace(d),
           }}
-          restore={(d) => void replace(d)}
         />
       )}
       <DocumentBar
