@@ -3,6 +3,7 @@ import { copyDescription, maxEncodedBytes, type RenderJob } from "./browserRende
 import { withMedia } from "./browserRenderMedia";
 import { pcmReader, type SoundReader } from "./browserRenderPcm";
 import { maxAudioUs, sampleRate, type RenderSound, type RenderTimeline } from "./browserRenderPlan";
+import { cameraClock, packetSamples, soundOrigin } from "./browserRenderSoundTime";
 import type { OpusTrack } from "./browserRenderWebm";
 
 const packet = 960; // 20 ms at 48 kHz
@@ -26,10 +27,13 @@ async function decode(
   }
   if (file.size > maxEncodedBytes || asset.duration_us > maxAudioUs)
     throw new Error(label + "无法分段解码且超过 3 分钟或 96 MiB，请缩短原件或使用桌面版。");
-  const duration = await withMedia(asset, job, async (el) => el.duration);
+  const bytes = await job.wait(file.arrayBuffer(), "无法完整读取" + label + "。");
+  // Normal MP4/MOV edits provide a reliable container time even when
+  // WebKit cannot start both streams simultaneously in a media element.
+  const clock = asset.kind === "video" ? cameraClock(bytes) : undefined;
+  const duration = clock?.movieSeconds ?? (await withMedia(asset, job, async (el) => el.duration));
   if (duration * 1e6 > maxAudioUs + 1000)
     throw new Error(label + "音频超过 3 分钟，请缩短原件或使用桌面版。");
-  const bytes = await job.wait(file.arrayBuffer(), "无法完整读取" + label + "。");
   const buffer = await job.wait(
     context.decodeAudioData(bytes),
     label + "的声音无法在本机解码，请检查文件或使用桌面版。",
@@ -37,7 +41,13 @@ async function decode(
   );
   if (buffer.sampleRate !== sampleRate || !buffer.length || buffer.numberOfChannels > 2)
     throw new Error(label + "无法转换为单声道或立体声，请使用桌面版。");
-  return async (at) => (at < buffer.length ? { buffer, start: 0, end: buffer.length } : null);
+  const start = clock ? soundOrigin(clock, buffer.length) : 0;
+  if (clock?.span && buffer.length + 2 * packet < clock.span)
+    throw Error(label + "的同期声短于文件声明的时长，请检查原片或使用桌面版。");
+  const window = { buffer, start, end: start + buffer.length };
+  // An identified camera track may legitimately end before the picture.
+  // Keep that part silent. A shortened audio-only file is still an error.
+  return async (at) => (clock || at < window.end ? window : null);
 }
 
 // Add one source at a time to the bounded stereo timeline, releasing its
@@ -67,13 +77,21 @@ export async function mix(timeline: RenderTimeline, job: RenderJob) {
           if (block > 0 && cue.samples - block <= packet) break;
           throw new Error("「" + asset.file_name + "」的音频短于所选范围，请检查入点和出点。");
         }
+        // Intersect the cue with the decoded samples. Leave silent gaps
+        // untouched in the accumulator so other tracks remain audible.
+        const first = Math.max(block, window.start - cue.from);
+        if (first >= cue.samples || window.end <= cue.from + first) {
+          done += cue.samples - block;
+          await job.step(5 + (15 * done) / work);
+          break;
+        }
         const mono = window.buffer.numberOfChannels === 1;
         const l = window.buffer.getChannelData(0);
         const r = mono ? l : window.buffer.getChannelData(1);
         // The desktop stereo downmix treats a mono channel as center.
         const level = cue.volume * (mono ? Math.SQRT1_2 : 1);
-        const end = Math.min(block + 32_768, cue.samples, window.end - cue.from);
-        for (let i = block; i < end; i++) {
+        const end = Math.min(first + 32_768, cue.samples, window.end - cue.from);
+        for (let i = first; i < end; i++) {
           const t = cue.elapsed + i;
           let gain = level;
           if (t < cue.head) gain *= t / cue.head;
@@ -90,20 +108,6 @@ export async function mix(timeline: RenderTimeline, job: RenderJob) {
     }
   }
   return { left, right };
-}
-
-// Confirm the duration from the Opus TOC (RFC 6716 §3.1) rather than
-// repeating an input timestamp that some encoders attach to multiple outputs.
-function packetSamples(bytes: Uint8Array) {
-  const config = bytes[0] >>> 3;
-  const size =
-    config >= 16
-      ? 120 << (config & 3)
-      : config >= 12
-        ? 480 << (config & 1)
-        : [480, 960, 1920, 2880][config & 3];
-  const code = bytes[0] & 3;
-  return size * (code === 0 ? 1 : code === 3 ? bytes[1] & 63 : 2);
 }
 
 interface AudioBlocks {

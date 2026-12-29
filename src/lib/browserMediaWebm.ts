@@ -69,3 +69,7 @@ export async function verifyWebmDuration(file: Blob, seconds: number) {
     if (verify(view, seconds) || file.size <= limit) return;
   }
 }
+
+// Reuse the same bounded element reader when an offline mix needs the
+// first audio block's source time, without opening a second video decoder.
+export const ebml = { elements, width, uint };
