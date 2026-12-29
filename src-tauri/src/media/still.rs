@@ -1,6 +1,9 @@
 //! A single full-size frame of the active cut. The sidecar reads a local
 //! descriptor only. Neither an output path nor encoded bytes come from IPC.
-use super::{capture, details, geometry, graph, publish_new, resolve_binary, sources, thumbnail};
+use super::{
+    capture, details, geometry, graph, partial::Partial, publish_new, resolve_binary, sources,
+    thumbnail,
+};
 use crate::{
     documents::protect_sources,
     error::VediaError,
@@ -123,9 +126,9 @@ impl Frame {
         Ok(())
     }
 
-    fn duration(&self, source: &File) -> Option<i64> {
+    fn inspect(&self, source: &mut File) -> Option<(i64, Option<Partial>)> {
         if let Some(info) = details::cached(self.stamp) {
-            return Some(info.duration_us);
+            return Some((info.duration_us, info.partial));
         }
         let mut cmd = Command::new(resolve_binary("ffprobe")?);
         cmd.args([
@@ -145,22 +148,24 @@ impl Frame {
             "-fd",
             "0",
             "-show_entries",
-            "format=duration",
+            concat!(
+                "format=duration,start_time:stream=codec_type,start_time,duration:",
+                "stream_disposition=attached_pic,timed_thumbnails,still_image"
+            ),
             "-of",
             "json",
             "-i",
             "fd:",
         ])
         .stdin(Stdio::from(source.try_clone().ok()?));
-        capture::read(
+        let value: serde_json::Value = capture::read(
             cmd,
             &AtomicBool::new(false),
             Duration::from_secs(6),
-            |pipe| {
-                let value: serde_json::Value = serde_json::from_reader(pipe.take(8192)).ok()?;
-                details::duration_us(&value["format"])
-            },
-        )
+            |pipe| serde_json::from_reader(pipe.take(1024 * 1024)).ok(),
+        )?;
+        let duration = details::duration_us(&value["format"])?;
+        Some((duration, Partial::inspect(source, self.format, &value)))
     }
 
     fn rgb(&self) -> Result<Vec<u8>, VediaError> {
@@ -175,11 +180,28 @@ impl Frame {
         // tpad holds a legitimate last frame, but must never disguise a
         // source which was replaced by a shorter clip at the same path.
         if let Some(required) = self.required_us {
-            let duration = self
-                .duration(&source)
+            let (duration, partial) = self
+                .inspect(&mut source)
                 .ok_or_else(|| failed("无法核验原片时长，请检查素材和媒体工具。"))?;
             if duration.saturating_add(1000) < required {
                 return Err(failed("原片已短于所选位置，请检查素材或重新连接。"));
+            }
+            // An interrupted copy can advertise its full duration. Verify
+            // packet coverage only for the requested picture, never audio.
+            if let Some(partial) = partial {
+                let ffprobe = resolve_binary("ffprobe")
+                    .ok_or_else(|| failed("找不到 FFprobe，无法核验原片。"))?;
+                if !partial.covers(
+                    &ffprobe,
+                    &mut source,
+                    [required, 0],
+                    &AtomicBool::new(false),
+                ) {
+                    return Err(VediaError::new(
+                        "incomplete_video",
+                        "原片未完整复制到这一帧。请重新复制原片，或选择更早的画面。",
+                    ));
+                }
             }
         }
 
@@ -282,8 +304,7 @@ impl Frame {
             out.sync_all().map_err(|e| VediaError::io("写入 PNG", e))?;
             drop(out);
             self.unchanged()?;
-            publish_new(&stage, target)
-                .map_err(|e| VediaError::io("保存 PNG，请确认文件名未被占用", e))
+            publish_new(&stage, target).map_err(|e| VediaError::io("保存 PNG", e))
         })();
         if result.is_err() {
             let _ = fs::remove_file(stage);

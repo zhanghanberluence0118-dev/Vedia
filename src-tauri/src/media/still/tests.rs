@@ -310,3 +310,68 @@ fn sparse_movie_holds_a_frame_that_began_before_the_source_in_point() {
     check_frame(&p, 120_000, 5, &temp.0);
     check_frame(&p, 320_000, 20, &temp.0);
 }
+
+#[test]
+fn interrupted_copy_can_export_an_intact_frame_but_never_clones_an_absent_tail() {
+    for name in ["短拷贝.mov", "短拷贝.mkv"] {
+        let temp = Temp::new();
+        let master = temp.0.join("master.mov");
+        camera(&master, "0");
+        let path = temp.0.join(name);
+        let mut remux = Command::new(resolve_binary("ffmpeg").unwrap());
+        remux
+            .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
+            .arg(&master)
+            .args(["-map", "0:V:0", "-an", "-c:v", "copy"]);
+        if name.ends_with(".mov") {
+            remux.args(["-movflags", "+faststart"]);
+        }
+        assert!(remux.arg(&path).status().unwrap().success());
+
+        // A clean packet boundary may look like a normal decoder EOF.
+        // Retain both the declared two-second duration and the sample table.
+        let positions = Command::new(resolve_binary("ffprobe").unwrap())
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "V:0",
+                "-show_entries",
+                "packet=pos",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        let cutoff = std::str::from_utf8(&positions.stdout)
+            .unwrap()
+            .lines()
+            .nth(34)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(cutoff)
+            .unwrap();
+        let mut p = project(&path, AssetKind::Video);
+        p.episodes[0].scenes[0].shots[0].picture_takes[0].trim_out_us = 2_000_000;
+        let dest = temp.0.join("损坏尾部.png");
+        let tail = plan(&p, 1_200_000).unwrap();
+        assert!(details::cached(tail.stamp).is_none());
+        check_frame(&p, 0, 12, &temp.0);
+        let rejected = || {
+            let err = tail.save(&p, &dest).unwrap_err();
+            assert_eq!(err.code, "incomplete_video", "{name}: {err}");
+            assert!(!dest.exists());
+        };
+        rejected();
+        crate::media::probe_asset_metadata(&path).unwrap();
+        assert!(details::cached(tail.stamp).unwrap().partial.is_some());
+        check_frame(&p, 120_000, 15, &temp.0);
+        rejected();
+    }
+}
