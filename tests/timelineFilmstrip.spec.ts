@@ -33,6 +33,13 @@ test("本地视频按需生成胶片，重复素材共用压缩缓存，关闭�
     .first()
     .evaluate((cell) => getComputedStyle(cell).backgroundImage.split('"')[1]);
   expect(url.startsWith("blob:")).toBe(true);
+  const urls = () =>
+    strips.evaluateAll((items) =>
+      items.map(
+        (el) => getComputedStyle(el.querySelector("[data-sample]")!).backgroundImage.split('"')[1],
+      ),
+    );
+  expect(await urls()).toEqual([url, url, url]);
   await film.click();
   await expect(strips).toHaveCount(0);
   await expect
@@ -40,11 +47,28 @@ test("本地视频按需生成胶片，重复素材共用压缩缓存，关闭�
     .toBe(true);
   await film.click();
   await expect(strips).toHaveCount(3);
+  const [next] = await urls();
+  expect(next).not.toBe(url);
+  expect(await urls()).toEqual([next, next, next]);
   const after = await page.evaluate(async () => {
     const { useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
     return [(window as any).probe.sheets, useWorkbenchStore.getState().undoStack.length];
   });
   expect(after).toEqual([1, before]);
+
+  // Removing just one visible reference must not invalidate the others.
+  await page.evaluate(async () => {
+    const { useWorkbenchStore, assembleEpisode } = await import("/src/store/useWorkbenchStore.ts");
+    const state = useWorkbenchStore.getState();
+    state.deleteShots([assembleEpisode(state.project)[0].shot_id]);
+  });
+  await expect(strips).toHaveCount(2);
+  expect(await urls()).toEqual([next, next]);
+  const releases = () =>
+    page.evaluate((id) => (window as any).probe.released.filter((u: string) => u === id).length, next);
+  expect(await releases()).toBe(0);
+  await film.click();
+  await expect.poll(releases).toBe(1);
 });
 
 test("浏览器解码可在首帧之前取消，不读取文件路径或远程地址", async ({ page }) => {

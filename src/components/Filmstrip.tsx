@@ -17,6 +17,9 @@ type Task = {
 // unbounded bitmap or object URL allocations across a long edit.
 const cache = new Map<string, Blob>();
 const queue = new Map<string, Task>();
+// CSS image caches are keyed by URL. Clips using the same compressed sheet
+// share one decoded image while mounted. The LRU never keeps a URL alive.
+const previews = new WeakMap<Blob, { url: string; users: number }>();
 let running = false;
 async function decode(task: Task) {
   const { path, startUs, endUs } = task;
@@ -118,10 +121,20 @@ export const Filmstrip = memo(function Filmstrip({ shot, width, height, from, to
   }, [key, path, startUs, endUs, sample, desktop, image, defer]);
 
   useEffect(() => {
-    if (!image) return;
-    const url = URL.createObjectURL(image);
-    setPreview({ key, url });
-    return () => URL.revokeObjectURL(url);
+    if (!image) {
+      setPreview(null);
+      return;
+    }
+    const shared = previews.get(image) ?? { url: URL.createObjectURL(image), users: 0 };
+    if (!shared.users) previews.set(image, shared);
+    shared.users++;
+    setPreview({ key, url: shared.url });
+    return () => {
+      shared.users--;
+      if (shared.users) return;
+      previews.delete(image);
+      URL.revokeObjectURL(shared.url);
+    };
   }, [image, key]);
 
   const sheet = sample ?? (preview?.key === key ? preview.url : null);
