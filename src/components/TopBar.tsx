@@ -3,6 +3,7 @@ import type { WorkspaceLayout } from "./useWorkspaceLayout";
 import { openArchive } from "./openArchive";
 import { isArchiveCancel } from "../lib/nativeArchive";
 import { finishDocumentInput, useDocumentInput } from "../lib/documentInput";
+import { menuOwnsKey } from "../lib/menuKeys";
 import { useIncomingDocument } from "./useIncomingDocument";
 import type { DocumentSource } from "../lib/documentDrop";
 import { useBrowserTransfer } from "./useBrowserTransfer";
@@ -315,7 +316,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
 
   useEffect(() => {
     function save(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.code === "KeyS") {
+      if (!menuOwnsKey(e) && (e.metaKey || e.ctrlKey) && e.code === "KeyS") {
         e.preventDefault();
         if (
           !e.isComposing &&

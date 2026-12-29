@@ -61,6 +61,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { macDesktop } from "../lib/menuKeys";
 import { isTauriEnv } from "../lib/api";
 import type { SearchCommand } from "../lib/commandSearch";
 import type { WorkbenchCommand } from "../lib/commands";
@@ -136,7 +137,7 @@ export function commandCatalog(layout: WorkspaceLayout): PaletteCommand[] {
   group(
     "工程",
     ["project-menu", "工程管理", Menu, "草稿 恢复 项目 project recovery"],
-    ["project-new", "新建空白工程", FilePlus2, "创建 项目 new"],
+    ["project-new", "新建空白工程", FilePlus2, "创建 项目 new", macDesktop() ? "⌘N" : undefined],
     ["project-open", "打开工程", FolderOpen, "载入 项目 压缩包 zip open", "⌘O"],
     ["project-save", "保存工程", Save, "项目 备份 下载 save zip", "⌘S"],
     [

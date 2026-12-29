@@ -1,3 +1,5 @@
+import { useMacMenu } from "./components/useMacMenu";
+import { macDesktop, menuOwnsKey } from "./lib/menuKeys";
 import { useDirectorReview, ReviewPanel, ReviewEditor } from "./components/DirectorReview";
 import { importMusicMedia, importShotMedia, useShotDrop } from "./lib/drop";
 import { studioModes } from "./lib/layout";
@@ -131,10 +133,12 @@ export default function App() {
     else if (!runWorkbenchCommand(id))
       useWorkbenchStore.getState().showToast("info", "当前视图无法使用这个操作。");
   }
+  useMacMenu(layout, runAction);
   useEffect(() => {
     function onWorkspaceKey(e: KeyboardEvent) {
       if (
         e.defaultPrevented ||
+        menuOwnsKey(e) ||
         e.isComposing ||
         importOpen ||
         useWorkbenchStore.getState().busyLabel ||
@@ -162,6 +166,11 @@ export default function App() {
         }
       }
       if (!(e.ctrlKey || e.metaKey) || e.shiftKey) return;
+      if (macDesktop() && e.metaKey && !e.altKey && e.code === "KeyN") {
+        e.preventDefault();
+        if (!e.repeat) runWorkbenchCommand("project-new");
+        return;
+      }
       if (!e.altKey && (e.code === "KeyE" || e.code === "KeyO")) {
         e.preventDefault();
         if (!e.repeat) runWorkbenchCommand(e.code === "KeyE" ? "export-video" : "project-open");
@@ -192,6 +201,7 @@ export default function App() {
       if (
         importOpen ||
         e.isComposing ||
+        menuOwnsKey(e) ||
         e.defaultPrevented ||
         hasBlockingModal() ||
         document.querySelector('[role="menu"]')
