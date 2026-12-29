@@ -1,0 +1,194 @@
+//! Desktop opening and re-saving of an extracted browser project.
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+use vedia_lib::{
+    model::{Asset, AssetKind, Project},
+    project_io::{load_project_file, save_project_file},
+    timeutil::new_id,
+};
+
+struct Folder(PathBuf);
+impl Folder {
+    fn new() -> Self {
+        let base = std::env::temp_dir().join(format!("Vedia 交接 {}", new_id()));
+        fs::create_dir_all(&base).unwrap();
+        Self(base)
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn transfer(root: &Path) -> (PathBuf, Project) {
+    let folder = root.join("雨夜 · 终剪");
+    fs::create_dir_all(folder.join("media/thumbnails")).unwrap();
+    let mut project = Project::new("候车 🎬", "16:9", "30000/1001");
+    for (i, name) in [
+        "000001-同一 镜头.MP4",
+        "000002-同一 镜头.mp4",
+        "000003-咖啡 e\u{301} 🎞️.mp4",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let source = format!("media/{name}");
+        let thumb = format!("media/thumbnails/{i:06}.jpg");
+        fs::write(folder.join(&source), format!("source {i}")).unwrap();
+        fs::write(folder.join(&thumb), format!("thumbnail {i}")).unwrap();
+        project.assets.push(Asset {
+            id: new_id(),
+            source_path: source,
+            file_name: r"本地\同一 镜头.MP4".into(),
+            kind: AssetKind::Video,
+            duration_us: 1_000_000,
+            width: Some(320),
+            height: Some(180),
+            has_audio: false,
+            thumbnail_path: Some(thumb),
+        });
+    }
+    let mut shared = project.assets[0].clone();
+    shared.id = new_id();
+    project.assets.push(shared);
+    let file = folder.join("project.vedia.json");
+    fs::write(&file, serde_json::to_vec(&project).unwrap()).unwrap();
+    (file, project)
+}
+
+fn originals(project: &Project) {
+    for (asset, index) in project.assets.iter().zip([0, 1, 2, 0]) {
+        assert!(Path::new(&asset.source_path).is_absolute());
+        assert_eq!(
+            fs::read_to_string(&asset.source_path).unwrap(),
+            format!("source {index}")
+        );
+        assert_eq!(
+            fs::read_to_string(asset.thumbnail_path.as_ref().unwrap()).unwrap(),
+            format!("thumbnail {index}")
+        );
+    }
+}
+
+#[test]
+fn save_as_offline_and_relocation_preserve_the_exact_sources() {
+    let root = Folder::new();
+    let (path, packed) = transfer(&root.0);
+    let home = path.parent().unwrap();
+    let mut edit = load_project_file(&path).unwrap();
+    originals(&edit);
+    let media = home.join("media");
+    let offline = home.join("offline");
+    fs::rename(&media, &offline).unwrap();
+    edit.name = "调整台词".into();
+    save_project_file(&path, &mut edit).unwrap();
+    let copy = home.join("定稿.VEDIA.JSON");
+    save_project_file(&copy, &mut edit).unwrap();
+    for file in [&path, &copy] {
+        let data: Project = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(data.assets).unwrap(),
+            serde_json::to_value(&packed.assets).unwrap()
+        );
+        let opened = load_project_file(file).unwrap();
+        assert!(!Path::new(&opened.assets[0].source_path).exists());
+    }
+    fs::rename(&offline, &media).unwrap();
+    originals(&edit);
+    // A different folder happens to have identically named media. A
+    // Save As is a new document, not an implicit relink or media copy.
+    let other = root.0.join("另一份");
+    fs::create_dir_all(other.join("media")).unwrap();
+    let unrelated = other.join(&packed.assets[0].source_path);
+    fs::write(&unrelated, b"unrelated").unwrap();
+    let outside = other.join("剪辑.vedia");
+    save_project_file(&outside, &mut edit).unwrap();
+    originals(&load_project_file(&outside).unwrap());
+    assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
+    let moved = root.0.join("归档 · 移动后");
+    fs::rename(home, &moved).unwrap();
+    originals(&load_project_file(&moved.join("project.vedia.json")).unwrap());
+}
+
+#[test]
+fn windows_paths_survive_and_portable_separators_cannot_escape_media() {
+    let root = Folder::new();
+    let (path, mut packed) = transfer(&root.0);
+    let source = packed.assets[0].source_path.clone();
+    packed.assets[0].source_path = source.replace('/', "\\");
+    packed.assets[1].source_path = r"D:\Rushes\夜 雨.MOV".into();
+    packed.assets[2].source_path = r"\\Server\Shared\拍摄 2.MP4".into();
+    fs::write(&path, serde_json::to_vec(&packed).unwrap()).unwrap();
+    let mut edit = load_project_file(&path).unwrap();
+    assert_eq!(edit.assets[0].source_path, edit.assets[3].source_path);
+    save_project_file(&path, &mut edit).unwrap();
+    let disk: Project = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(disk.assets[0].source_path, source);
+    for i in [1, 2] {
+        assert_eq!(disk.assets[i].source_path, packed.assets[i].source_path);
+    }
+    for bad in [
+        r"media\..\原片.mov",
+        r"media\目录/原片.mov",
+        r"media\D:\原片.mov",
+        r"media/分镜\逃逸.mov",
+        r"media\\文件.mov",
+    ] {
+        packed.assets[0].source_path = bad.into();
+        fs::write(&path, serde_json::to_vec(&packed).unwrap()).unwrap();
+        assert_eq!(load_project_file(&path).unwrap_err().code, "relative_media");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn opening_a_project_shortcut_uses_the_target_folder_and_keeps_literal_backslashes() {
+    use std::os::unix::fs::symlink;
+    let root = Folder::new();
+    let (path, _) = transfer(&root.0);
+    let shortcut = root.0.join("快捷方式.json");
+    symlink(&path, &shortcut).unwrap();
+    let mut project = load_project_file(&shortcut).unwrap();
+    originals(&project);
+    let original = path.parent().unwrap().join(r"media/原片\终剪.MP4");
+    fs::write(&original, b"literal").unwrap();
+    project.assets[0].source_path = original.to_str().unwrap().into();
+    let saved = path.with_file_name("稍后再剪.vedia.json");
+    save_project_file(&saved, &mut project).unwrap();
+    let reopened = load_project_file(&saved).unwrap();
+    assert_eq!(
+        fs::read(&reopened.assets[0].source_path).unwrap(),
+        b"literal"
+    );
+}
+
+#[test]
+fn document_diagnostics_are_localised_and_never_rewrite_an_input() {
+    let root = Folder::new();
+    let (path, packed) = transfer(&root.0);
+    let original = serde_json::to_vec(&packed).unwrap();
+    fs::write(&path, [b"\xef\xbb\xbf".as_slice(), &original].concat()).unwrap();
+    originals(&load_project_file(&path).unwrap());
+    let cases: &[(&[u8], &str, &str)] = &[
+        (b"PK\x03\x04fake", "packed_project", "解压"),
+        (b"", "invalid_project", "为空"),
+        (b"\xff\xfe{\x00", "invalid_project", "UTF-8"),
+        (b"{\n\"schema_version\":2,", "invalid_project", "第 2 行"),
+        (br#"{"schema_version":999}"#, "unsupported_schema", "999"),
+        (
+            br#"{"schema_version":2,"id":123}"#,
+            "invalid_project",
+            "字段",
+        ),
+    ];
+    for &(data, code, detail) in cases {
+        fs::write(&path, data).unwrap();
+        let error = load_project_file(&path).unwrap_err();
+        assert_eq!(error.code, code);
+        assert!(error.message.contains(detail));
+        assert_eq!(fs::read(&path).unwrap(), data);
+    }
+}
