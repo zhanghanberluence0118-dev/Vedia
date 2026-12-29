@@ -4,6 +4,13 @@ import { join } from "node:path";
 import { packPortable, unpackPortable } from "../src/lib/portable";
 import type { Project } from "../src/types/vedia";
 
+// Keep filechooser interception enabled across navigations. Chromium arms it
+// asynchronously on the first listener. A synchronous Ctrl+O can beat that
+// round-trip if interception is enabled and removed for each individual pick.
+test.beforeEach(({ page }) => {
+  page.on("filechooser", () => {});
+});
+
 const root = "public/samples/late-tide";
 async function tide(): Promise<Project> {
   return JSON.parse(await readFile(join(root, "project.vedia.json"), "utf8"));
