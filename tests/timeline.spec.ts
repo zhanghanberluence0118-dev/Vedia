@@ -222,7 +222,15 @@ test("精修可输入帧偏移，输入期间不触发时间线快捷键", async
   await command(page, "trim");
   const dialog = page.getByRole("dialog", { name: "双画面精修" });
   const field = dialog.getByLabel("输入帧偏移");
-  await field.fill("26");
+  // Let the dialog finish restoring its initial slider focus before typing.
+  // Check the text itself so a missed keystroke cannot pass as validation.
+  await expect(dialog.getByRole("slider")).toBeFocused();
+  await field.click();
+  await expect(field).toBeFocused();
+  await field.press("ControlOrMeta+a");
+  await field.pressSequentially("26");
+  await expect(field).toHaveValue("26");
+  await expect(field).toHaveAttribute("aria-invalid", "true");
   await expect(dialog.getByRole("button", { name: "应用精修" })).toBeDisabled();
   await expect(dialog.getByRole("alert")).toContainText("25");
   await field.fill("12");
