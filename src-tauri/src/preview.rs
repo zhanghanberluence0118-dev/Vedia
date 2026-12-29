@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -327,14 +327,41 @@ pub struct PreviewJobs(Arc<Pool>);
 
 #[derive(Default)]
 struct Pool {
-    writer: Mutex<()>,
+    ready: Condvar,
     active: Mutex<Active>,
 }
 
 #[derive(Default)]
 struct Active {
+    writing: bool,
     clearing: bool,
     flags: HashMap<String, Arc<AtomicBool>>,
+}
+
+// Do not leave a cancelled request blocking a worker (or occupying one of
+// the 16 slots) for the rest of an unrelated, possibly very long render.
+struct Writer<'a>(&'a Pool);
+
+impl Pool {
+    fn writer(&self, cancel: &AtomicBool) -> Result<Writer<'_>, VediaError> {
+        let active = self.active.lock().map_err(|_| busy())?;
+        let mut active = self
+            .ready
+            .wait_while(active, |a| a.writing && !cancel.load(Ordering::Acquire))
+            .map_err(|_| busy())?;
+        check_cancel(cancel)?;
+        active.writing = true;
+        Ok(Writer(self))
+    }
+}
+
+impl Drop for Writer<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.0.active.lock() {
+            active.writing = false;
+            self.0.ready.notify_all();
+        }
+    }
 }
 
 pub struct PreviewTask {
@@ -362,6 +389,7 @@ impl PreviewJobs {
         let active = self.0.active.lock().map_err(|_| busy())?;
         if let Some(flag) = active.flags.get(id) {
             flag.store(true, Ordering::Release);
+            self.0.ready.notify_all();
         }
         Ok(())
     }
@@ -376,9 +404,10 @@ impl PreviewJobs {
             for flag in active.flags.values() {
                 flag.store(true, Ordering::Release);
             }
+            self.0.ready.notify_all();
         }
         let result = (|| {
-            let _writer = self.0.writer.lock().map_err(|_| busy())?;
+            let _writer = self.0.writer(&AtomicBool::new(false))?;
             for file in entries(dir, true)? {
                 fs::remove_file(file.path).map_err(|_| cache_error())?;
             }
@@ -404,8 +433,7 @@ impl PreviewTask {
         dir: &Path,
         refresh: bool,
     ) -> Result<PreviewProxy, VediaError> {
-        let _writer = self.jobs.0.writer.lock().map_err(|_| busy())?;
-        check_cancel(&self.cancel)?;
+        let _writer = self.jobs.0.writer(&self.cancel)?;
         let key = source_key(source)?;
         let check_source = || {
             check_cancel(&self.cancel)?;
@@ -537,6 +565,30 @@ pub async fn clear_preview_cache_cmd(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelling_a_queued_preview_does_not_wait_for_another_encode() {
+        let jobs = PreviewJobs::default();
+        let held = jobs.0.writer(&AtomicBool::new(false)).unwrap();
+        let request = jobs.begin("next".into()).unwrap();
+        let (started, ready) = std::sync::mpsc::channel();
+        let (finished, result) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            let error = request
+                .prepare(Path::new("unused"), Path::new("unused"), false)
+                .unwrap_err();
+            finished.send(error.code).unwrap();
+        });
+        ready.recv().unwrap();
+        jobs.cancel("next").unwrap();
+        let cancelled = result.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+        assert_eq!(cancelled, "cancelled");
+        // The slot must be reusable before dropping a different task.
+        jobs.begin("next".into()).unwrap();
+        drop(held);
+    }
 
     #[test]
     fn evict_oldest_only_when_the_new_entry_fits() {
