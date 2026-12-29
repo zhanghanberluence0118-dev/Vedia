@@ -184,7 +184,9 @@ async function inspect(
         : document.createElement("audio");
   if (el instanceof HTMLMediaElement) {
     el.muted = true;
-    el.preload = "auto";
+    // WebKit can fail the first seek on large local videos if an eager
+    // download is already in flight. Audio inspection still needs its data.
+    el.preload = el instanceof HTMLVideoElement && url.startsWith("blob:") ? "metadata" : "auto";
     if (el instanceof HTMLVideoElement) el.playsInline = true;
   }
   const unmount = el instanceof HTMLVideoElement ? mountFrameDecoder(el) : undefined;

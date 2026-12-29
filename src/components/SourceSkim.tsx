@@ -44,6 +44,7 @@ function open(host: HTMLSpanElement, url: string, start: number, end: number, im
     window.removeEventListener("scroll", onScroll, true);
     if (video) {
       video.onloadeddata = null;
+      video.onseeking = null;
       video.onseeked = null;
       video.onerror = null;
       video.pause();
@@ -115,10 +116,11 @@ function open(host: HTMLSpanElement, url: string, start: number, end: number, im
       stop();
       return;
     }
-    host.dataset.time = formatTimecode(us);
+    const shown = Math.round(video.currentTime * 1e6);
+    host.dataset.time = formatTimecode(shown);
     host.style.setProperty(
       "--skim-progress",
-      Math.max(0, (100 * (us - start)) / Math.max(1, end - start)) + "%",
+      Math.max(0, Math.min(100, (100 * (shown - start)) / Math.max(1, end - start))) + "%",
     );
   }
   function leave(e: Event) {
@@ -132,8 +134,13 @@ function open(host: HTMLSpanElement, url: string, start: number, end: number, im
     video = document.createElement("video");
     video.muted = true;
     video.playsInline = true;
-    video.preload = "auto";
+    video.preload = url.startsWith("blob:") ? "metadata" : "auto";
     video.onloadeddata = schedule;
+    // WebKit may clamp an unfinished WebM to a buffered frame and dispatch
+    // only "seeking", already settled. Label the actual frame in that case.
+    video.onseeking = () => {
+      if (video && !video.seeking) schedule();
+    };
     video.onseeked = schedule;
     video.onerror = stop;
     unmount = mountFrameDecoder(video);

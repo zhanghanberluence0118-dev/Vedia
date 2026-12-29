@@ -34,7 +34,7 @@ export function useSourceMedia(asset: Asset, initialUs: number, volume = 1) {
   }, [asset.kind, preview.url, volume]);
   const props = {
     ref: attach,
-    preload: "auto",
+    preload: asset.kind === "video" && preview.url?.startsWith("blob:") ? "metadata" : "auto",
     onError: preview.onError,
     onLoadedMetadata: () => seek(cursor.current),
   };

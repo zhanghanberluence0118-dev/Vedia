@@ -165,6 +165,7 @@ function PictureVideo({
   return (
     <video
       ref={ref}
+      preload={url.startsWith("blob:") ? "metadata" : undefined}
       src={url}
       playsInline
       aria-label={shot.title + " · 节目画面"}

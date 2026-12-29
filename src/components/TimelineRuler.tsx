@@ -261,13 +261,14 @@ function EdgeFrame({ drag }: { drag: Extract<TimelineDrag, { kind: "trim" }> }) 
     if (el.readyState >= 1) update();
     else el.addEventListener("loadedmetadata", update, { once: true });
     return () => el.removeEventListener("loadedmetadata", update);
-  }, [time]);
+  }, [time, src]);
   return src && asset?.kind === "video" ? (
     <video
       ref={video}
       className="vtl-edge-frame"
       muted
       playsInline
+      preload={src.startsWith("blob:") ? "metadata" : undefined}
       src={src}
       aria-hidden
       hidden={!ready}
