@@ -1,4 +1,5 @@
 import { chooseLocalFiles } from "./localFile";
+import { uid } from "./time";
 import type { useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Asset, AssetKind, Project } from "../types/vedia";
 
@@ -20,6 +21,10 @@ export function localMediaKind(name: string) {
 // use their own URL lifetimes, even when the underlying bytes are identical.
 const files = new Map<string, Blob>();
 const managed = new Set<string>();
+// The same File can be dropped into several shots. A different File with
+// identical name, size and timestamp can have completely different pixels.
+// Keep no bytes here and never resurrect a released object URL.
+const inspected = new WeakMap<File, Asset>();
 
 export function getBrowserBlob(url: string) {
   return files.get(url);
@@ -54,7 +59,7 @@ export function observeBrowserMedia(store: typeof useWorkbenchStore) {
     timer = undefined;
     if (!managed.size) return;
     const state = store.getState();
-    const retained = new Set<string>();
+    const retained = new Set(active?.borrowed);
     const seen = new Set<Asset[]>();
     function keep(project: Project) {
       if (seen.has(project.assets)) return;
@@ -108,7 +113,7 @@ interface ImportOptions {
   onProgress?: (completed: number, total: number) => void;
 }
 
-let active: { controller: AbortController; owned: boolean } | undefined;
+let active: { controller: AbortController; owned: boolean; borrowed: Set<string> } | undefined;
 export function cancelBrowserMediaImport() {
   if (!active || active.controller.signal.aborted) return false;
   active.controller.abort();
@@ -147,6 +152,18 @@ function classify(batch: readonly File[], mode?: Mode): AssetKind[] {
   });
 }
 
+function reuse(file: File, kind: AssetKind, borrowed: Set<string>) {
+  const asset = inspected.get(file);
+  if (!asset || asset.kind !== kind) return;
+  const { source_path, thumbnail_path } = asset;
+  if (!managed.has(source_path) || (thumbnail_path && !managed.has(thumbnail_path))) return;
+  // Another batch may still be probing when history drops the original
+  // reference. Protect it until this batch is accepted or abandoned.
+  borrowed.add(source_path);
+  if (thumbnail_path) borrowed.add(thumbnail_path);
+  return asset;
+}
+
 // A File can point at a disk snapshot rather than owned bytes. While a later
 // movie is being decoded, an earlier file might be removed or replaced.
 // Read a single byte at handoff, with bounded concurrency and cancellation.
@@ -182,7 +199,8 @@ async function importMedia(
   if (active) throw new Error("正在导入本地素材，按 Esc 可取消。");
   const controller = new AbortController();
   const { signal } = controller;
-  const job = { controller, owned: !!options };
+  const borrowed = new Set<string>();
+  const job = { controller, owned: !!options, borrowed };
   active = job;
   const pending: string[] = [];
   const reserve = (blob: Blob) => {
@@ -201,6 +219,10 @@ async function importMedia(
     if (active === job) active = undefined;
     releaseBrowserBlobs(pending);
     pending.length = 0;
+    if (borrowed.size) {
+      borrowed.clear();
+      for (const schedule of collectors) schedule();
+    }
     options?.signal.removeEventListener("abort", stop);
     window.removeEventListener("keydown", escape, true);
     window.removeEventListener("pagehide", stop);
@@ -217,17 +239,28 @@ async function importMedia(
     options?.onProgress?.(0, batch.length);
     const { probeBrowserAsset } = await import("./browserMediaProbe");
     const assets: Asset[] = [];
+    const unique = new Map<File, Asset>();
     for (const [i, file] of batch.entries()) {
       if (signal.aborted) return [];
-      // Only one decoder and thumbnail canvas are needed, regardless of batch size.
-      assets.push(await probeBrowserAsset(file, kinds[i], reserve, signal));
+      // Probe serially. Each occurrence still gets its own asset and take
+      // so relinking or replacing one does not change the others.
+      const hit = unique.get(file) ?? reuse(file, kinds[i], borrowed);
+      const asset = hit
+        ? { ...hit, id: uid() }
+        : await probeBrowserAsset(file, kinds[i], reserve, signal);
+      unique.set(file, asset);
+      assets.push(asset);
       if (!signal.aborted && i + 1 < batch.length) options?.onProgress?.(i + 1, batch.length);
     }
-    for (let i = 0; i < batch.length && !signal.aborted; i += 8)
-      await Promise.all(batch.slice(i, i + 8).map((file) => stillReadable(file, signal)));
+    const originals = Array.from(unique.keys());
+    for (let i = 0; i < originals.length && !signal.aborted; i += 8)
+      await Promise.all(originals.slice(i, i + 8).map((file) => stillReadable(file, signal)));
     if (!signal.aborted) options?.onProgress?.(batch.length, batch.length);
     if (signal.aborted) return [];
+    for (const url of borrowed)
+      if (!managed.has(url)) throw new Error("原件已不可用，请重新选择这批素材。");
     for (const url of pending) managed.add(url);
+    for (const [file, asset] of unique) inspected.set(file, { ...asset });
     pending.length = 0;
     // Existing callers attach the complete batch synchronously after await.
     // Reclaim candidates rejected by a relink check in the following task.
