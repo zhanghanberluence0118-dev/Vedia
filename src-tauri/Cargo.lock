@@ -3474,6 +3474,7 @@ dependencies = [
  "chrono",
  "csv",
  "libc",
+ "png",
  "serde",
  "serde_json",
  "tauri",

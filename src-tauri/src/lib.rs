@@ -1,4 +1,6 @@
 pub mod archive;
+#[cfg(any(feature = "desktop", test))]
+pub mod board_frames;
 #[cfg(feature = "desktop")]
 pub mod commands;
 pub mod documents;
@@ -32,6 +34,8 @@ pub fn run() {
             archive::cancel_archive,
             commands::open_project,
             example::open_example_project,
+            board_frames::persist_board_frames,
+            board_frames::board_frames_directory,
             commands::save_project,
             commands::export_document_cmd,
             commands::probe_local_files,
