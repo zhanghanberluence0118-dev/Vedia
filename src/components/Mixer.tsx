@@ -1,9 +1,12 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Headphones, SlidersHorizontal, Volume2, VolumeX, X } from "lucide-react";
 import { useWorkbenchCommand } from "../lib/commands";
-import { useEffect, useRef, useState } from "react";
-import { SlidersHorizontal, Volume2, VolumeX, X } from "lucide-react";
 import { type Bus, musicDuration } from "../lib/audio";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { peakLabel } from "../lib/mixAnalysis";
+import { assembleEpisode, useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
 import type { AssembledShot, BgmClip } from "../types/vedia";
+import { MixCheck } from "./MixCheck";
+import "../styles/mixer.css";
 
 const labels = { picture: "原声", voice: "配音", music: "配乐" } as const;
 const buses = Object.keys(labels) as Bus[];
@@ -19,80 +22,131 @@ interface MixerProps {
 
 export function Mixer({ shot, music, totalUs, gain, solo, setSolo }: MixerProps) {
   const [open, setOpen] = useState(false);
+  const [db, setDb] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const now = useWorkbenchStore((s) => (open ? s.playheadUs : 0));
+  const panel = useRef<HTMLElement>(null);
+  const serial = useStore((s) => s.documentSerial);
+  const project = useStore((s) => s.project);
+  const episode = project.active_episode_id;
+  const available = useMemo(() => {
+    if (!open && !solo) return null;
+    const shots = assembleEpisode(project);
+    return {
+      picture: shots.some((s) => s.picture_asset?.has_audio),
+      voice: shots.some((s) => s.voice_asset?.has_audio),
+      music: music.some((c) => musicDuration(c, totalUs) > 0),
+    };
+  }, [open, solo, project, music, totalUs]);
+  useEffect(() => {
+    if (solo && available && !available[solo]) setSolo(null);
+  }, [solo, available, setSolo]);
+  const { updateTake, updateBgm } = useStore.getState();
   useWorkbenchCommand("mixer", () => setOpen((v) => !v));
-  const updateTake = useWorkbenchStore((s) => s.updateTake);
-  const updateBgm = useWorkbenchStore((s) => s.updateBgm);
+  function dismiss() {
+    setOpen(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+  useLayoutEffect(() => {
+    setOpen(false);
+  }, [serial, episode]);
+  useLayoutEffect(() => {
+    if (!open || !panel.current) return;
+    const sheet = panel.current;
+    sheet.focus({ preventScroll: true });
+    // Toolbar height changes when workspace modes move to a second row.
+    const fit = () => {
+      const anchor = trigger.current?.getBoundingClientRect();
+      if (anchor) sheet.style.setProperty("--mix-top", Math.ceil(anchor.bottom + 6) + "px");
+    };
+    fit();
+    const resize = new ResizeObserver(fit);
+    if (ref.current?.parentElement) resize.observe(ref.current.parentElement);
+    window.addEventListener("resize", fit);
+    return () => {
+      resize.disconnect();
+      window.removeEventListener("resize", fit);
+    };
+  }, [open]);
   useEffect(() => {
     if (!open) return;
-    function outside(e: PointerEvent) {
+    function outside(e: Event) {
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
     }
     function close(e: KeyboardEvent) {
-      if (!e.defaultPrevented && e.key === "Escape") {
+      if (!e.defaultPrevented && !e.isComposing && e.key === "Escape") {
         e.preventDefault();
-        setOpen(false);
-        trigger.current?.focus();
+        dismiss();
       }
     }
     document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
     document.addEventListener("keydown", close);
     return () => {
       document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
       document.removeEventListener("keydown", close);
     };
   }, [open]);
-
-  const attenuation = gain < 1 ? ` −${(-20 * Math.log10(gain)).toFixed(1)} dB` : "";
+  const attenuation = gain < 1 ? " " + peakLabel(gain) + " dB" : "";
   return (
     <div ref={ref} className="viewer-mix">
-      <div className="flex gap-1 justify-end">
-        {solo && (
-          <button
-            className="flex items-center gap-1 bg-amber-300 text-amber-950 px-2 rounded"
-            onClick={() => setSolo(null)}
-            aria-label="退出独听"
-          >
-            {labels[solo]}独听 <X size={12} />
-          </button>
-        )}
+      {solo && (
         <button
-          ref={trigger}
-          aria-label="调音台"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          title={"调音台" + attenuation}
-          className="vd-icon viewer-mix-open"
+          className="mix-solo"
+          onClick={() => setSolo(null)}
+          aria-label="退出独听"
+          title="退出独听"
         >
-          <SlidersHorizontal size={16} />
-          <span>调音台{attenuation}</span>
+          <Headphones size={14} />
+          {labels[solo]}独听
+          <X size={12} />
         </button>
-      </div>
+      )}
+      <button
+        ref={trigger}
+        aria-label="调音台"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        title={"调音台" + attenuation}
+        className="vd-icon viewer-mix-open"
+      >
+        <SlidersHorizontal size={16} />
+        <span>调音台{attenuation}</span>
+      </button>
       {open && (
-        <section aria-label="混音监听" className="viewer-mix-panel vd-glass">
-          <div className="flex items-center justify-between gap-3">
-            <strong className="truncate">{shot?.title ?? "无镜头"}</strong>
-            <button aria-label="关闭调音台" onClick={() => setOpen(false)}>
-              <X size={15} />
+        <section aria-label="混音监听" ref={panel} tabIndex={-1} className="viewer-mix-panel vd-glass">
+          <div className="mix-head">
+            <h2>调音台</h2>
+            <span title={shot?.title}>{shot?.title ?? "无镜头"}</span>
+            <button
+              className="mix-action mix-unit"
+              aria-label="以分贝显示音量"
+              aria-pressed={db}
+              title="切换百分比和分贝"
+              onClick={() => setDb(!db)}
+            >
+              {db ? "dB" : "%"}
+            </button>
+            <button className="vd-icon" aria-label="关闭调音台" onClick={dismiss}>
+              <X size={16} />
             </button>
           </div>
-          <div className="flex items-center gap-1.5 mt-2 text-[11px]">
-            <span className="text-slate-400 mr-auto">独听 · 仅预览</span>
+          <div className="mix-tabs" role="group" aria-label="独听 · 仅预览">
             {[null, ...buses].map((bus) => (
               <button
                 key={bus ?? "all"}
                 aria-label={bus ? "独听" + labels[bus] : "全混监听"}
                 aria-pressed={solo === bus}
+                disabled={!!bus && !available?.[bus]}
+                title={bus && !available?.[bus] ? "本集无" + labels[bus] : undefined}
                 onClick={() => setSolo(solo === bus ? null : bus)}
-                className={`rounded px-2 py-1 ${solo === bus ? "bg-amber-300 text-amber-950" : "bg-surface-800 hover:bg-surface-700"}`}
               >
                 {bus ? labels[bus] : "全混"}
               </button>
             ))}
           </div>
-          <div className="mt-2 divide-y divide-surface-800">
+          <div className="mix-channels">
             {(["picture", "voice"] as const).map((bus) => {
               const take = bus === "picture" ? shot?.picture_take : shot?.voice_take;
               const asset = bus === "picture" ? shot?.picture_asset : shot?.voice_asset;
@@ -100,39 +154,42 @@ export function Mixer({ shot, music, totalUs, gain, solo, setSolo }: MixerProps)
                 <Channel
                   key={take.id}
                   name={labels[bus]}
-                  label={take.label}
+                  label={take.label || asset.file_name}
                   track={take}
-                  active={!solo || solo === bus}
+                  db={db}
+                  start={shot.timeline_start_us}
+                  duration={Math.min(shot.duration_us, take.trim_out_us - take.trim_in_us)}
+                  enabled={!solo || solo === bus}
                   update={(patch) => updateTake(shot.shot_id, bus, take.id, patch)}
                 />
               ) : (
-                <p key={bus} className="py-2 text-slate-500">
+                <p key={bus} className="mix-missing">
                   此镜无{labels[bus]}
                 </p>
               );
             })}
-            {!music.length && <p className="py-2 text-slate-500">本集无配乐</p>}
-            {music.map((clip, i) => {
-              const time = now - clip.timeline_start_us;
-              return (
-                <Channel
-                  key={clip.id}
-                  name={"配乐 " + (i + 1)}
-                  label={clip.label}
-                  track={clip}
-                  active={
-                    (!solo || solo === "music") && time >= 0 && time < musicDuration(clip, totalUs)
-                  }
-                  update={(patch) => updateBgm(clip.id, patch)}
-                />
-              );
-            })}
+            {!music.length && <p className="mix-missing">本集无配乐</p>}
+            {music.map((clip, i) => (
+              <Channel
+                key={clip.id}
+                name={"配乐 " + (i + 1)}
+                label={clip.label}
+                track={clip}
+                db={db}
+                start={clip.timeline_start_us}
+                duration={musicDuration(clip, totalUs)}
+                enabled={!solo || solo === "music"}
+                update={(patch) => updateBgm(clip.id, patch)}
+              />
+            ))}
           </div>
-          <p className="mt-1 text-[11px] text-slate-400 leading-relaxed">
-            静音与音量写入工程。
-            {gain < 1
-              ? "整集等比监听" + attenuation + "，导出保留设定音量。"
-              : "导出前请留意多轨叠加可能过载。"}
+          <MixCheck
+            totalUs={totalUs}
+            hasTracks={!!available && Object.values(available).some(Boolean)}
+          />
+          <p className="mix-hint">
+            {gain < 1 ? "监听等比衰减" + attenuation + "。" : "独听仅影响预览。"}
+            峰值按导出混音计算，含音量、静音和淡变。
           </p>
         </section>
       )}
@@ -144,52 +201,85 @@ interface Levels {
   volume: number;
   muted?: boolean;
 }
+
 function Channel({
   name,
   label,
   track,
-  active,
+  enabled,
+  db,
+  start,
+  duration,
   update,
 }: {
   name: string;
   label: string;
   track: Levels;
-  active: boolean;
+  enabled: boolean;
+  db: boolean;
+  start: number;
+  duration: number;
   update: (patch: Partial<Levels>) => void;
 }) {
+  // Subscribe only to crossings into or out of this clip, never every tick.
+  const active = useStore((s) => s.playheadUs >= start && s.playheadUs < start + duration);
+  const finish = useStore((s) => s.finishEditing);
+  const percent = Math.round(track.volume * 100);
+  const display = db ? peakLabel(track.volume) + " dB" : percent + "%";
   return (
-    <div className="py-2">
-      <div className="flex gap-2 items-center">
-        <span className={active && !track.muted ? "text-indigo-300" : "text-slate-500"}>{name}</span>
-        <span className="flex-1 truncate text-slate-400" title={label}>
-          {label}
-        </span>
+    <div
+      className="mix-channel"
+      data-live={(active && enabled && !track.muted && track.volume > 0) || undefined}
+    >
+      <div className="mix-track">
+        <span>{name}</span>
+        <span title={label}>{label}</span>
         <button
-          className={track.muted ? "text-amber-300" : "text-slate-300"}
+          className="vd-icon"
           aria-label={name + "静音"}
           aria-pressed={!!track.muted}
+          title={track.muted ? "取消静音" : "静音"}
           onClick={() => update({ muted: !track.muted })}
         >
           {track.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
         </button>
       </div>
-      <div className="flex gap-2 items-center mt-1.5">
+      <div className="mix-fader">
         <input
           className="viewer-mix-slider"
           type="range"
           aria-label={name + "音量"}
+          aria-valuetext={display}
+          style={{ "--fill": percent / 2 + "%" } as CSSProperties}
           min="0"
           max="2"
           step="0.01"
           value={track.volume}
-          onChange={(e) => update({ volume: Number(e.target.value) })}
+          onPointerDown={finish}
+          onPointerUp={finish}
+          onPointerCancel={finish}
+          onBlur={finish}
+          onKeyDown={(e) => {
+            if (!e.key.startsWith("Arrow") || e.ctrlKey || e.metaKey || e.altKey) return;
+            e.stopPropagation();
+            if (!e.shiftKey) return;
+            e.preventDefault();
+            const step = e.key === "ArrowLeft" || e.key === "ArrowDown" ? -10 : 10;
+            update({ volume: Math.min(200, Math.max(0, percent + step)) / 100 });
+          }}
+          onChange={(e) => update({ volume: e.currentTarget.valueAsNumber })}
         />
         <button
-          className="w-12 text-right font-mono text-xs"
+          className="mix-level"
+          aria-label={name + "恢复至 100%"}
           title="恢复至 100%"
-          onClick={() => update({ volume: 1 })}
+          onClick={() => {
+            finish();
+            update({ volume: 1 });
+            finish();
+          }}
         >
-          {Math.round(track.volume * 100)}%
+          {display}
         </button>
       </div>
     </div>

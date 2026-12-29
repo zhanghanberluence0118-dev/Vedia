@@ -382,38 +382,6 @@
 .viewer-play:active:enabled {
   background: var(--pressed);
 }
-.viewer-mix {
-  position: relative;
-}
-.viewer-mix-open > span {
-  position: absolute;
-  clip-path: inset(50%);
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-}
-.viewer-mix-panel {
-  position: absolute;
-  top: calc(100% + 5px);
-  right: 0;
-  width: min(304px, 100cqw - 28px);
-  padding: 14px;
-  max-height: min(540px, 70vh);
-  overflow-y: auto;
-  white-space: normal;
-  animation: vd-arrive var(--quick) var(--ease);
-}
-.viewer-mix-slider {
-  min-width: 0;
-  flex: 1;
-}
-.viewer-mix-panel button[aria-label="关闭调音台"] {
-  padding: 5px;
-}
-.viewer-mix-panel button:hover {
-  background-color: var(--hover);
-}
-
 .viewer-stage[data-timeline]:not([data-cinema]) .viewer-rail {
   opacity: 0;
   transition:

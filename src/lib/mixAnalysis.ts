@@ -49,7 +49,7 @@ export function measureMix(
   return {
     left: l,
     right: r,
-    peakUs: at(peakIndex),
+    peakUs: l === 0 && r === 0 ? startUs : at(peakIndex),
     firstOverUs: first < 0 ? null : at(first),
     overSamples,
     samples: left.length,

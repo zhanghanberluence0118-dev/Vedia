@@ -29,6 +29,8 @@ test("峰值取左右绝对最大值的首次位置，满刻度不算超限，�
     firstOverUs: null,
     overSamples: 0,
   });
+  const quiet = { startUs: 1_000_012, endUs: 1_000_116 };
+  expect(measureMix(new Float32Array(5), new Float32Array(5), 48000, quiet).peakUs).toBe(quiet.startUs);
   expect(() => measureMix(Float32Array.of(1), Float32Array.of(NaN), 48000, range)).toThrow(/无效采样/);
   expect(() => measureMix(Float32Array.of(1, 2), Float32Array.of(3), 48000, range)).toThrow(/不完整/);
 });
@@ -168,4 +170,38 @@ test("8、16、24、32 位 PCM 按二进制满刻度读取，两侧符号和最�
   }
   view.setFloat32(1, -1.25, true);
   expect(pcmSample(view, 1, 4, true)).toBe(-1.25);
+});
+
+test("检查导出峰值不受独听干扰，回听可分别定位首次超限和最高点，调音后旧数值失效", async ({ page }) => {
+  await loadMix(page);
+  const hit = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  const panel = page.getByLabel("混音监听");
+  const result = panel.getByLabel("混音峰值结果");
+  const state = () =>
+    page.evaluate(async () => {
+      const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+      const s = store.getState();
+      return { time: s.playheadUs, undo: s.undoStack.length, marked: s.marks };
+    });
+  await hit("调音台");
+  await hit("独听配乐");
+  await hit("检查峰值");
+  await expect(result).toContainText("2 个采样帧超限");
+  await expect(result).toContainText("+3.7 dBFS");
+  await hit("定位首次超限");
+  expect(await state()).toMatchObject({ time: 100000, undo: 0 });
+  await hit("定位最高峰");
+  expect(await state()).toMatchObject({ time: 150000, undo: 0 });
+  await hit("配乐 1静音");
+  await expect(result).toBeHidden();
+  await hit("检查峰值");
+  await expect(result).toContainText("−1.2 dBFS");
+  await expect(result).not.toContainText("超限");
+  await page.evaluate(async () => {
+    const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    store.getState().setMark("in");
+  });
+  await expect(result).not.toBeVisible();
+  await expect(panel).toContainText("选段采样峰值");
+  expect(await state()).toMatchObject({ undo: 1, marked: { startUs: 160000 } });
 });
