@@ -7,12 +7,14 @@ mod encoder;
 pub(crate) mod geometry;
 mod graph;
 pub(crate) mod interchange;
+mod mix;
 mod sources;
 pub(crate) mod thumbnail;
 mod waveform;
 
 pub(crate) use delivery::publish_new;
 pub(crate) use encoder::{with_encoder, H264Encoder};
+pub use mix::{analyze_mix, MixAnalysis};
 pub(crate) use sources::source_stamp;
 
 use crate::error::VediaError;

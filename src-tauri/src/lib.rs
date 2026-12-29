@@ -15,6 +15,8 @@ pub mod import_folders;
 pub mod media;
 #[cfg(any(test, all(feature = "desktop", target_os = "macos")))]
 mod menu;
+#[cfg(any(feature = "desktop", test))]
+mod mix;
 pub mod model;
 pub mod preview;
 pub mod project_io;
@@ -26,6 +28,7 @@ pub mod timeutil;
 pub fn run() {
     let builder = tauri::Builder::default()
         .manage(commands::ExportJob::default())
+        .manage(mix::MixJobs::default())
         .manage(archive::ArchiveJobs::default())
         .manage(preview::PreviewJobs::default())
         .plugin(tauri_plugin_dialog::init())
@@ -66,6 +69,8 @@ pub fn run() {
             commands::parse_storyboard_script,
             commands::export_mp4_cmd,
             commands::cancel_export,
+            mix::analyze_mix,
+            mix::cancel_mix,
             commands::export_jianying_cmd,
             commands::export_fcpxml_cmd,
         ])

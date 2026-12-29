@@ -33,6 +33,20 @@ pub(super) struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     pub fn new(project: &'a Project, range: Option<RenderRange>) -> Result<Self, VediaError> {
+        Self::build(project, range, false)
+    }
+
+    // A sound check shares the export's input selection and clock, without
+    // requiring a silent/offline picture or a whole frame at the marks.
+    pub fn for_mix(project: &'a Project, range: RenderRange) -> Result<Self, VediaError> {
+        Self::build(project, Some(range), true)
+    }
+
+    fn build(
+        project: &'a Project,
+        range: Option<RenderRange>,
+        audio_only: bool,
+    ) -> Result<Self, VediaError> {
         let (mut shots, episode_us) =
             project.assemble_episode_range(range.map(|r| r.start_us..r.end_us));
         if episode_us == 0 {
@@ -56,7 +70,7 @@ impl<'a> Plan<'a> {
         if start_us < 0
             || end_us > episode_us
             || start_us >= end_us
-            || frames < 1
+            || (!audio_only && frames < 1)
             || episode_us == i64::MAX
         {
             return Err(VediaError::new(
@@ -74,7 +88,7 @@ impl<'a> Plan<'a> {
             let offset = clip_start - source_start;
             let skip = frame_at(clip_start) - frame_at(source_start);
             let frames = frame_at(clip_end) - frame_at(clip_start);
-            if frames < 1 && source_start >= start_us && source_end <= end_us {
+            if !audio_only && frames < 1 && source_start >= start_us && source_end <= end_us {
                 return Err(VediaError::new(
                     "short_shot",
                     format!("「{}」在当前帧率下不足一帧。", shot.title),
@@ -87,7 +101,9 @@ impl<'a> Plan<'a> {
             shot.subtitle_enabled &= frames > 0;
 
             let audible = |take: &Take| {
-                !take.muted && take.volume > 0.0 && take.trim_in_us + offset < take.trim_out_us
+                !take.muted
+                    && take.volume > 0.0
+                    && take.trim_in_us.saturating_add(offset) < take.trim_out_us
             };
             let required_end = |take: &Take| {
                 take.trim_in_us
@@ -95,7 +111,15 @@ impl<'a> Plan<'a> {
                     .min(take.trim_out_us)
             };
             let mut source_frame = skip;
-            let original_audio = if let Some(take) = &shot.picture_take {
+            let picture = shot.picture_take.as_ref().filter(|take| {
+                !audio_only
+                    || (audible(take)
+                        && shot
+                            .picture_asset
+                            .as_ref()
+                            .is_none_or(|a| a.kind != AssetKind::Image && a.has_audio))
+            });
+            let original_audio = if let Some(take) = picture {
                 source_frame += frame_at(take.trim_in_us.max(0));
                 let asset = shot.picture_asset.as_ref().ok_or_else(|| {
                     VediaError::new("missing_file", format!("「{}」画面引用无效", shot.title))
@@ -257,8 +281,34 @@ impl<'a> Plan<'a> {
         batches
     }
 
+    // With no pictures or source scaling, only the number of active
+    // decoders bounds each batch. A short selection may contain zero
+    // video frames and still have a valid audio sample range.
+    pub fn sound_batches(&self) -> Vec<Range<usize>> {
+        let (mut first, mut count) = (0, 0);
+        let mut batches = Vec::new();
+        for (i, clip) in self.clips.iter().enumerate() {
+            let slots = usize::from(clip.original_audio) + usize::from(clip.voice_audio);
+            if count + slots > INPUT_LIMIT {
+                batches.push(first..i);
+                first = i;
+                count = 0;
+            }
+            count += slots;
+        }
+        batches.push(first..self.clips.len());
+        batches
+    }
+
     pub fn pictures(&self, batch: Range<usize>) -> Graph {
-        let mut graph = Graph::default();
+        self.tracks(batch, Graph::default())
+    }
+
+    pub fn sound(&self, batch: Range<usize>) -> Graph {
+        self.tracks(batch, Graph::audio_only())
+    }
+
+    fn tracks(&self, batch: Range<usize>, mut graph: Graph) -> Graph {
         let mut pictures = Vec::new();
         let first_sample = self.sample_at(self.shots[batch.start].timeline_start_us);
         let ProjectSettings {
@@ -278,7 +328,8 @@ impl<'a> Plan<'a> {
         for i in batch {
             let shot = &self.shots[i];
             let clip = &self.clips[i];
-            let (frames, skip) = (clip.frames, clip.skip);
+            let frames = if graph.audio_only { 0 } else { clip.frames };
+            let skip = clip.skip;
             let start = self.sample_at(shot.timeline_start_us);
             let samples = self.sample_at(shot.timeline_start_us + shot.duration_us) - start;
             let delay = start - first_sample;
@@ -336,6 +387,9 @@ impl<'a> Plan<'a> {
                     graph.audio(take_audio(input, take));
                 }
             }
+        }
+        if graph.audio_only {
+            return graph;
         }
         // Single-frame concat inputs have no PTS interval. Use their known
         // output order, otherwise the CFR muxer drops consecutive short cuts.
@@ -405,12 +459,20 @@ impl<'a> Plan<'a> {
 
 #[derive(Default)]
 pub(super) struct Graph {
+    audio_only: bool,
     inputs: Vec<Vec<String>>,
     filters: Vec<String>,
     audio_labels: Vec<String>,
 }
 
 impl Graph {
+    pub fn audio_only() -> Self {
+        Self {
+            audio_only: true,
+            ..Self::default()
+        }
+    }
+
     pub fn input(&mut self, args: Vec<String>) -> usize {
         let id = self.inputs.len();
         self.inputs.push(args);
@@ -418,6 +480,21 @@ impl Graph {
     }
 
     pub fn file(&mut self, path: &str) -> usize {
+        if self.audio_only {
+            // Do not open video decoders, playlists or nested URLs for
+            // audio inspection. The previous mix, if any, uses pipe:0.
+            return self.input(vec![
+                "-protocol_whitelist".into(),
+                "file".into(),
+                "-format_whitelist".into(),
+                "mov,matroska,webm,avi,wav,flac,mp3,aac,ogg".into(),
+                "-vn".into(),
+                "-sn".into(),
+                "-dn".into(),
+                "-i".into(),
+                path.to_owned(),
+            ]);
+        }
         self.input(vec!["-i".into(), path.to_owned()])
     }
 
