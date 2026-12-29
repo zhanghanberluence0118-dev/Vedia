@@ -1,5 +1,5 @@
 import { assembleEpisode, indexAssets } from "../store/useWorkbenchStore";
-import type { Asset, BgmClip, Project, Take } from "../types/vedia";
+import type { Asset, BgmClip, Project, ProjectSettings, Take } from "../types/vedia";
 import { musicDuration, ramps } from "./audio";
 import { validateProject } from "./projectValidation";
 import { projectRate } from "./time";
@@ -7,6 +7,34 @@ import { projectRate } from "./time";
 export interface BrowserRenderRange {
   startUs: number;
   endUs: number;
+}
+
+export type BrowserRenderMaxEdge = 1280 | 1920;
+
+/** Preview exactly the pixel dimensions that will go to the encoder.
+ * The larger preset fits either orientation of a 1920 × 1080 frame. */
+export function browserRenderSize(
+  settings: Pick<ProjectSettings, "width" | "height">,
+  maxEdge: BrowserRenderMaxEdge = 1280,
+) {
+  if (maxEdge !== 1280 && maxEdge !== 1920)
+    throw new Error("审片尺寸无效，请选择长边上限 1280 或 1920 像素。");
+  const w = settings?.width,
+    h = settings?.height;
+  if (
+    !Number.isSafeInteger(w) ||
+    !Number.isSafeInteger(h) ||
+    w <= 0 ||
+    h <= 0 ||
+    !Number.isSafeInteger(w * h)
+  )
+    throw new Error("工程画面尺寸无效，请检查宽度和高度。");
+  const scale = Math.min(1, maxEdge / Math.max(w, h), maxEdge === 1920 ? 1080 / Math.min(w, h) : 1);
+  const fit = (size: number) => Math.min(Math.floor(size / 2), Math.round((size * scale) / 2)) * 2;
+  const width = fit(w),
+    height = fit(h);
+  if (width < 2 || height < 2) throw new Error("画幅太窄，无法生成审片视频。");
+  return { width, height };
 }
 
 export interface BrowserRenderPlan {
@@ -59,7 +87,11 @@ function clock(num: number, den: number) {
 }
 const sampleAt = clock(sampleRate, 1);
 
-export function buildRenderTimeline(project: Project, range?: BrowserRenderRange): RenderTimeline {
+export function buildRenderTimeline(
+  project: Project,
+  range?: BrowserRenderRange,
+  maxEdge: BrowserRenderMaxEdge = 1280,
+): RenderTimeline {
   validateProject(project);
   const shots = assembleEpisode(project);
   const ep = project.episodes.find((e) => e.id === project.active_episode_id);
@@ -84,12 +116,9 @@ export function buildRenderTimeline(project: Project, range?: BrowserRenderRange
   const frameAt = clock(num, den);
   const frames = frameAt(endUs) - frameAt(startUs);
   if (frames < 1) throw new Error("导出范围不足一帧，请延长选段。");
-  const { width: w, height: h } = project.settings;
-  const scale = Math.min(1, 1280 / Math.max(w, h));
-  const fit = (size: number) => Math.min(Math.floor(size / 2), Math.round((size * scale) / 2)) * 2;
-  const width = fit(w),
-    height = fit(h);
-  if (width < 2 || height < 2) throw new Error("画幅太窄，无法生成审片视频。");
+  const { width, height } = browserRenderSize(project.settings, maxEdge);
+  if (maxEdge === 1920 && (durationUs > 20_000_000 || frames > 600))
+    throw new Error("高清审片单次最多 20 秒、600 帧。请用 I/O 缩短选段、改用标准尺寸或使用桌面版。");
   const origin = sampleAt(startUs);
   const samples = sampleAt(endUs) - origin;
   const pictures: RenderPicture[] = [];
@@ -164,6 +193,10 @@ export function buildRenderTimeline(project: Project, range?: BrowserRenderRange
   };
 }
 
-export function planBrowserRender(project: Project, range?: BrowserRenderRange): BrowserRenderPlan {
-  return buildRenderTimeline(project, range).plan;
+export function planBrowserRender(
+  project: Project,
+  range?: BrowserRenderRange,
+  maxEdge?: BrowserRenderMaxEdge,
+): BrowserRenderPlan {
+  return buildRenderTimeline(project, range, maxEdge).plan;
 }

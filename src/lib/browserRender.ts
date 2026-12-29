@@ -8,7 +8,9 @@ import { buildRenderTimeline, type BrowserRenderPlan } from "./browserRenderPlan
 import { webm } from "./browserRenderWebm";
 
 export {
+  browserRenderSize,
   planBrowserRender,
+  type BrowserRenderMaxEdge,
   type BrowserRenderPlan,
   type BrowserRenderRange,
 } from "./browserRenderPlan";
@@ -102,7 +104,7 @@ export async function renderBrowser(
   options: BrowserRenderOptions = {},
 ): Promise<RenderFile> {
   const job = new RenderJob(options);
-  const timeline = buildRenderTimeline(project, options.range);
+  const timeline = buildRenderTimeline(project, options.range, options.maxEdge);
   const rate = project.settings.fps;
   const extension = options.format ?? "webm";
   if (extension !== "webm" && extension !== "mp4") throw new Error("请选择 WebM 或 MP4。");

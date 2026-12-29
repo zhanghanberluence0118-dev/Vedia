@@ -1,12 +1,13 @@
 import type { Asset } from "../types/vedia";
 import { mediaSource } from "./browserMediaProbe";
-import type { BrowserRenderRange, RenderTimeline } from "./browserRenderPlan";
+import type { BrowserRenderMaxEdge, BrowserRenderRange, RenderTimeline } from "./browserRenderPlan";
 
 export interface BrowserRenderOptions {
   signal?: AbortSignal;
   onProgress?: (percent: number) => void;
   range?: BrowserRenderRange;
   format?: "webm" | "mp4";
+  maxEdge?: BrowserRenderMaxEdge;
 }
 
 export type BrowserRenderResolver = (path: string) => Blob | undefined | Promise<Blob | undefined>;

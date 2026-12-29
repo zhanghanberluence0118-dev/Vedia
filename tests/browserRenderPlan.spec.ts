@@ -1,6 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { planBrowserRender } from "../src/lib/browserRender";
+import {
+  browserRenderSize,
+  planBrowserRender,
+  renderBrowser,
+  type BrowserRenderMaxEdge,
+} from "../src/lib/browserRender";
 import { RenderJob } from "../src/lib/browserRenderJob";
 import { buildRenderTimeline } from "../src/lib/browserRenderPlan";
 import { blankProject } from "../src/store/useWorkbenchStore";
@@ -121,6 +126,46 @@ test("拒绝无效区间、受损引用、过窄画幅和不可编码的帧率",
   expect(planBrowserRender(p)).toMatchObject({ width: 1280, height: 720 });
   p.episodes[0].scenes[0].shots[0].active_picture_id = "missing";
   expect(() => planBrowserRender(p)).toThrow(/选用/);
+});
+
+test("高清必须明确选择，横竖屏按实际画幅适配，不放大或将超限选段自动降档", async () => {
+  for (const [width, height, w, h] of [
+    [3840, 2160, 1920, 1080],
+    [1080, 1920, 1080, 1920],
+    [2160, 3840, 1080, 1920],
+    [2048, 1536, 1440, 1080],
+    [2160, 2160, 1080, 1080],
+    [2560, 1080, 1920, 810],
+    [853, 479, 852, 478],
+  ])
+    expect(browserRenderSize({ width, height }, 1920)).toEqual({ width: w, height: h });
+  expect(browserRenderSize({ width: 2048, height: 2048 })).toEqual({ width: 1280, height: 1280 });
+  for (const width of [0, -1, 0.1, Infinity, NaN, Number.MAX_SAFE_INTEGER])
+    expect(() => browserRenderSize({ width, height: 1080 })).toThrow(/尺寸/);
+  const p = blankProject();
+  Object.assign(p.settings, { width: 3840, height: 2160, fps: "29.97" });
+  p.episodes[0].scenes[0].shots[0].fallback_duration_us = 60_000_000;
+  const full = planBrowserRender(p);
+  expect(full).toMatchObject({ width: 1280, height: 720, frames: 1798 });
+  expect(planBrowserRender(p, undefined, 1280)).toEqual(full);
+  const cut = (endUs: number) => planBrowserRender(p, { startUs: 0, endUs }, 1920);
+  expect(cut(20_000_000)).toMatchObject({ width: 1920, height: 1080, frames: 599 });
+  expect(() => cut(20_000_001)).toThrow(/20 秒.*I\/O/);
+  p.settings.fps = "59.94";
+  expect(cut(10_010_000)).toMatchObject({ frames: 600 });
+  expect(() => cut(10_030_000)).toThrow(/600 帧/);
+  let reads = 0;
+  const resolve = () => {
+    reads++;
+    return undefined;
+  };
+  await expect(renderBrowser(p, resolve, { maxEdge: 1920 })).rejects.toThrow(/高清/);
+  for (const value of [0, 1080, 1921, NaN, Infinity, "1920", null]) {
+    const maxEdge = value as BrowserRenderMaxEdge;
+    expect(() => browserRenderSize(p.settings, maxEdge)).toThrow(/尺寸/);
+    await expect(renderBrowser(p, resolve, { maxEdge })).rejects.toThrow(/尺寸/);
+  }
+  expect(reads).toBe(0);
 });
 
 test("编码超出内存预算立即终止等待，不再复制后续数据", async () => {
