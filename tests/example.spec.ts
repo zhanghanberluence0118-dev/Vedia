@@ -134,3 +134,54 @@ test("示例入口装载后可以离线播放并逐帧定位", async ({ page, co
     }),
   ).toBe(400_000);
 });
+
+test("晚潮的静帧版本、海潮与车厢声可独立编辑，示例来源相互隔离", async ({ page, context }) => {
+  const requests = new Set<string>();
+  page.on("request", (r) => {
+    if (r.url().includes("/samples/")) requests.add(new URL(r.url()).pathname);
+  });
+  await page.goto("/?example=late-tide");
+  await expect(page.getByLabel("工程名称")).toHaveValue("晚潮");
+  const monitor = page.getByLabel("节目监视器").locator(".viewer-canvas img");
+  await expect.poll(() => monitor.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(836);
+  expect(requests.size).toBe(13);
+  expect([...requests].every((path) => path.startsWith("/samples/late-tide/"))).toBe(true);
+  await context.setOffline(true);
+  await page.keyboard.press("ArrowRight");
+  await expect(monitor).toHaveAttribute("alt", "车窗倒影");
+  const original = await monitor.getAttribute("src");
+  await page.keyboard.press("2");
+  await expect(monitor).not.toHaveAttribute("src", original);
+  await page.keyboard.press("Control+z");
+  await expect(monitor).toHaveAttribute("src", original);
+  expect(
+    await page.evaluate(async () => {
+      const { useWorkbenchStore: store, assembleEpisode } =
+        await import("/src/store/useWorkbenchStore.ts");
+      const { exampleBlob, examplePath, exampleFiles } = await import("/src/lib/example.ts");
+      const p = store.getState().project;
+      const a = p.assets[0];
+      const file = await exampleFiles({ ...a, source_path: examplePath(a.source_path) });
+      return {
+        count: p.assets.length,
+        clips: p.episodes[0].bgm_clips.length,
+        duration: assembleEpisode(p).reduce((n, s) => n + s.duration_us, 0),
+        blobs: p.assets.every(
+          (a) => exampleBlob(a.source_path)?.size && exampleBlob(a.thumbnail_path)?.size,
+        ),
+        source: file?.source_path === a.source_path,
+        unknown: await exampleFiles({ ...a, source_path: "../private" }),
+      };
+    }),
+  ).toEqual({ count: 10, clips: 2, duration: 16_000_000, blobs: true, source: true, unknown: null });
+});
+
+test("地址参数不能指定示例工程以外的资源", async ({ page }) => {
+  const external: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/samples/")) external.push(r.url());
+  });
+  await page.goto("/?example=../../private");
+  await expect(page.getByLabel("工程名称")).toHaveValue("未命名 AI 短剧");
+  expect(external).toEqual([]);
+});

@@ -95,6 +95,15 @@ function EmptyFrame({ shot, example }: { shot: Shot | null; example: boolean }) 
             <FileVideo size={15} />
             <span>试剪《末班车》</span>
           </button>
+          <button
+            disabled={busy}
+            className="viewer-try"
+            aria-label="打开示例《晚潮》"
+            onClick={() => runWorkbenchCommand("project-tide")}
+          >
+            <ImagePlus size={15} />
+            <span>试剪《晚潮》</span>
+          </button>
         </div>
       )}
     </div>

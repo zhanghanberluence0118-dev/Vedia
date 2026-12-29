@@ -4,7 +4,7 @@ import { useWorkbenchCommands } from "../lib/commands";
 import type { ReviewItem } from "../lib/director";
 import { RenderProgress } from "./RenderProgress";
 import { useState, useEffect, useRef } from "react";
-import { openExampleProject, hasEmbeddedExample } from "../lib/example";
+import { openExampleProject, initialExample, exampleNames, type ExampleId } from "../lib/example";
 import { ExportReview } from "./ExportReview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm } from "@tauri-apps/plugin-dialog";
@@ -123,15 +123,15 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
       showToast("error", errorMessage(err));
     }
   };
-  const openExample = async () => {
+  const openExample = async (id: ExampleId = "last-train") => {
     const state = useWorkbenchStore.getState();
     if (state.busyLabel) return;
     state.setIsPlaying(false);
     try {
       if (!(await confirmReplace())) return;
       setMenu(false);
-      setBusy("正在打开《末班车》…");
-      const next = await openExampleProject();
+      setBusy("正在打开《" + exampleNames[id] + "》…");
+      const next = await openExampleProject(id);
       if (useWorkbenchStore.getState().project !== state.project) {
         showToast("info", "工程有新修改，已停止打开示例。");
         return;
@@ -149,8 +149,8 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   useEffect(() => {
     if (began.current) return;
     began.current = true;
-    if (!isTauriEnv() && (hasEmbeddedExample() || new URLSearchParams(location.search).has("example")))
-      void openExample();
+    const sample = initialExample();
+    if (!isTauriEnv() && sample) void openExample(sample);
   }, []);
   const handleOpen = async () => {
     try {
@@ -290,7 +290,8 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   useWorkbenchCommands({
     "project-menu": showMenu,
     "project-new": () => void replace(),
-    "project-example": openExample,
+    "project-example": () => void openExample("last-train"),
+    "project-tide": () => void openExample("late-tide"),
     "project-open": handleOpen,
     "project-save": () => void handleSave(),
     "project-save-as": () => void handleSave(true),

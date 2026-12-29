@@ -11,6 +11,7 @@ export type WorkbenchCommand =
   | "project-menu"
   | "project-new"
   | "project-example"
+  | "project-tide"
   | "project-open"
   | "project-save"
   | "project-save-as"

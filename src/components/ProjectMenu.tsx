@@ -1,3 +1,4 @@
+import { exampleNames, examples, type ExampleId } from "../lib/example";
 import { MediaManager } from "./MediaManager";
 import { FolderImport } from "./FolderImport";
 import { ArchiveDialog } from "./ArchiveDialog";
@@ -13,7 +14,7 @@ interface Props {
   close: () => void;
   deliver: (kind: "srt" | "csv") => void;
   create: () => void;
-  openExample: () => void;
+  openExample: (id: ExampleId) => void;
   saveAs: () => void;
   restore: (draft: Draft) => void;
   remove: (id: string) => void;
@@ -71,9 +72,6 @@ function ProjectHome({
           <FilePlus2 size={15} />
           新建空白工程
         </button>
-        <button className="vd-button" onClick={openExample}>
-          试剪《末班车》
-        </button>
         <button
           className="flex items-center gap-2 p-3 rounded bg-indigo-600 hover:bg-indigo-500"
           onClick={saveAs}
@@ -81,6 +79,13 @@ function ProjectHome({
           <Save size={15} />
           另存为…
         </button>
+      </div>
+      <div className="flex flex-wrap gap-2 mb-4">
+        {examples.map((id) => (
+          <button key={id} className="vd-button" onClick={() => openExample(id)}>
+            试剪《{exampleNames[id]}》
+          </button>
+        ))}
       </div>
       <h3 className="text-sm font-semibold border-t pt-4">工程素材</h3>
       <div className="grid grid-cols-3 gap-2 my-4">

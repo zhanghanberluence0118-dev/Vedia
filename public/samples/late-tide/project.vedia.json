@@ -1,0 +1,326 @@
+{
+  "schema_version": 2,
+  "id": "late-tide",
+  "name": "晚潮",
+  "created_at": "2026-12-29T12:10:00Z",
+  "updated_at": "2026-12-29T12:10:00Z",
+  "settings": {
+    "width": 1280,
+    "height": 720,
+    "aspect": "16:9",
+    "fps": "25/1",
+    "audio_sample_rate": 48000
+  },
+  "assets": [
+    {
+      "id": "still1",
+      "kind": "image",
+      "file_name": "still1.png",
+      "source_path": "media/still1.png",
+      "thumbnail_path": "media/still1.png",
+      "width": 836,
+      "height": 470,
+      "has_audio": false,
+      "duration_us": 10000000
+    },
+    {
+      "id": "still2",
+      "kind": "image",
+      "file_name": "still2.png",
+      "source_path": "media/still2.png",
+      "thumbnail_path": "media/still2.png",
+      "width": 836,
+      "height": 470,
+      "has_audio": false,
+      "duration_us": 10000000
+    },
+    {
+      "id": "still3",
+      "kind": "image",
+      "file_name": "still3.png",
+      "source_path": "media/still3.png",
+      "thumbnail_path": "media/still3.png",
+      "width": 836,
+      "height": 470,
+      "has_audio": false,
+      "duration_us": 10000000
+    },
+    {
+      "id": "still4",
+      "kind": "image",
+      "file_name": "still4.png",
+      "source_path": "media/still4.png",
+      "thumbnail_path": "media/still4.png",
+      "width": 836,
+      "height": 470,
+      "has_audio": false,
+      "duration_us": 10000000
+    },
+    {
+      "id": "still5",
+      "kind": "image",
+      "file_name": "still5.png",
+      "source_path": "media/still5.png",
+      "thumbnail_path": "media/still5.png",
+      "width": 836,
+      "height": 470,
+      "has_audio": false,
+      "duration_us": 10000000
+    },
+    {
+      "id": "still6",
+      "kind": "image",
+      "file_name": "still6.png",
+      "source_path": "media/still6.png",
+      "thumbnail_path": "media/still6.png",
+      "width": 836,
+      "height": 470,
+      "has_audio": false,
+      "duration_us": 10000000
+    },
+    {
+      "id": "still7",
+      "kind": "image",
+      "file_name": "still7.png",
+      "source_path": "media/still7.png",
+      "thumbnail_path": "media/still7.png",
+      "width": 836,
+      "height": 470,
+      "has_audio": false,
+      "duration_us": 10000000
+    },
+    {
+      "id": "still8",
+      "kind": "image",
+      "file_name": "still8.png",
+      "source_path": "media/still8.png",
+      "thumbnail_path": "media/still8.png",
+      "width": 836,
+      "height": 470,
+      "has_audio": false,
+      "duration_us": 10000000
+    },
+    {
+      "id": "surf",
+      "kind": "audio",
+      "file_name": "surf.wav",
+      "source_path": "media/surf.wav",
+      "thumbnail_path": "media/surf.png",
+      "width": null,
+      "height": null,
+      "has_audio": true,
+      "duration_us": 16000000
+    },
+    {
+      "id": "cabin",
+      "kind": "audio",
+      "file_name": "cabin.wav",
+      "source_path": "media/cabin.wav",
+      "thumbnail_path": "media/cabin.png",
+      "width": null,
+      "height": null,
+      "has_audio": true,
+      "duration_us": 6000000
+    }
+  ],
+  "episodes": [
+    {
+      "id": "tide1",
+      "number": 1,
+      "title": "第一集",
+      "scenes": [
+        {
+          "id": "coast",
+          "number": 1,
+          "title": "沿海线",
+          "shots": [
+            {
+              "id": "tide-shot-1",
+              "number": 1,
+              "title": "沿海列车",
+              "dialogue_text": "末班车贴着海岸走。",
+              "picture_description": "沿山壁留出列车的来路，让水面占据前景。",
+              "picture_takes": [
+                {
+                  "id": "tide-2",
+                  "asset_id": "still2",
+                  "label": "远景 · 海岸",
+                  "note": "在海浪声中入画。",
+                  "trim_in_us": 0,
+                  "trim_out_us": 4000000,
+                  "volume": 1,
+                  "muted": false,
+                  "rating": "normal",
+                  "created_at": "2026-12-29T12:10:00Z"
+                },
+                {
+                  "id": "tide-6",
+                  "asset_id": "still6",
+                  "label": "全景 · 弯道",
+                  "note": "用尾灯把视线带入山谷。",
+                  "trim_in_us": 0,
+                  "trim_out_us": 4000000,
+                  "volume": 1,
+                  "muted": false,
+                  "rating": "normal",
+                  "created_at": "2026-12-29T12:10:00Z"
+                }
+              ],
+              "active_picture_id": "tide-2",
+              "voice_takes": [],
+              "active_voice_id": null,
+              "subtitle_enabled": false,
+              "fallback_duration_us": 4000000,
+              "review_marks": []
+            },
+            {
+              "id": "tide-shot-2",
+              "number": 2,
+              "title": "车窗倒影",
+              "dialogue_text": "我还记得那扇窗。",
+              "picture_description": "让晚霞的反光滑过侧脸，留意玻璃的双重倒影。",
+              "picture_takes": [
+                {
+                  "id": "tide-1",
+                  "asset_id": "still1",
+                  "label": "车窗 · 侧影",
+                  "note": "停在眼神转向海面的瞬间。",
+                  "trim_in_us": 0,
+                  "trim_out_us": 6000000,
+                  "volume": 1,
+                  "muted": false,
+                  "rating": "normal",
+                  "created_at": "2026-12-29T12:10:00Z"
+                },
+                {
+                  "id": "tide-5",
+                  "asset_id": "still5",
+                  "label": "车窗 · 反打",
+                  "note": "手触玻璃，海面留在画面左侧。",
+                  "trim_in_us": 0,
+                  "trim_out_us": 6000000,
+                  "volume": 1,
+                  "muted": false,
+                  "rating": "normal",
+                  "created_at": "2026-12-29T12:10:00Z"
+                }
+              ],
+              "active_picture_id": "tide-1",
+              "voice_takes": [],
+              "active_voice_id": null,
+              "subtitle_enabled": false,
+              "fallback_duration_us": 6000000,
+              "review_marks": []
+            },
+            {
+              "id": "tide-shot-3",
+              "number": 3,
+              "title": "倒映",
+              "dialogue_text": "潮水刚刚淹过那年的刻度。",
+              "picture_description": "接住上一个镜头的光点，保留一瞬呼吸。",
+              "picture_takes": [
+                {
+                  "id": "tide-3",
+                  "asset_id": "still3",
+                  "label": "特写 · 眼神",
+                  "note": "眼睛里要能看见那一点夕阳。",
+                  "trim_in_us": 0,
+                  "trim_out_us": 2000000,
+                  "volume": 1,
+                  "muted": false,
+                  "rating": "normal",
+                  "created_at": "2026-12-29T12:10:00Z"
+                },
+                {
+                  "id": "tide-7",
+                  "asset_id": "still7",
+                  "label": "特写 · 车票",
+                  "note": "换用车票，交代时间。",
+                  "trim_in_us": 0,
+                  "trim_out_us": 2000000,
+                  "volume": 1,
+                  "muted": false,
+                  "rating": "normal",
+                  "created_at": "2026-12-29T12:10:00Z"
+                }
+              ],
+              "active_picture_id": "tide-3",
+              "voice_takes": [],
+              "active_voice_id": null,
+              "subtitle_enabled": false,
+              "fallback_duration_us": 2000000,
+              "review_marks": []
+            },
+            {
+              "id": "tide-shot-4",
+              "number": 4,
+              "title": "海边车站",
+              "dialogue_text": "下车的时候，天还亮着。",
+              "picture_description": "拉回远景，以静默的站台作结。",
+              "picture_takes": [
+                {
+                  "id": "tide-4",
+                  "asset_id": "still4",
+                  "label": "全景 · 背影",
+                  "note": "站台灯亮，车轮声已经消失。",
+                  "trim_in_us": 0,
+                  "trim_out_us": 4000000,
+                  "volume": 1,
+                  "muted": false,
+                  "rating": "normal",
+                  "created_at": "2026-12-29T12:10:00Z"
+                },
+                {
+                  "id": "tide-8",
+                  "asset_id": "still8",
+                  "label": "中景 · 站台",
+                  "note": "以抬头的动作结束。",
+                  "trim_in_us": 0,
+                  "trim_out_us": 4000000,
+                  "volume": 1,
+                  "muted": false,
+                  "rating": "normal",
+                  "created_at": "2026-12-29T12:10:00Z"
+                }
+              ],
+              "active_picture_id": "tide-4",
+              "voice_takes": [],
+              "active_voice_id": null,
+              "subtitle_enabled": false,
+              "fallback_duration_us": 4000000,
+              "review_marks": []
+            }
+          ]
+        }
+      ],
+      "bgm_clips": [
+        {
+          "id": "fx-surf",
+          "label": "海潮 · 环境声",
+          "asset_id": "surf",
+          "timeline_start_us": 0,
+          "trim_in_us": 0,
+          "trim_out_us": 16000000,
+          "fade_in_us": 560000,
+          "fade_out_us": 1240000,
+          "volume": 0.74,
+          "muted": false
+        },
+        {
+          "id": "fx-cabin",
+          "label": "车厢 · 铁轨",
+          "asset_id": "cabin",
+          "timeline_start_us": 4000000,
+          "trim_in_us": 0,
+          "trim_out_us": 6000000,
+          "fade_in_us": 440000,
+          "fade_out_us": 520000,
+          "volume": 0.76,
+          "muted": false
+        }
+      ],
+      "cuts": []
+    }
+  ],
+  "active_episode_id": "tide1"
+}

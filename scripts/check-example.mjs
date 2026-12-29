@@ -18,26 +18,47 @@ try {
   });
   page.on("pageerror", (e) => errors.push(e.message));
   await page.setContent(html);
-  await expect(page.getByLabel("工程名称")).toHaveValue("末班车");
-  const logo = page.getByRole("button", { name: "工程管理" }).locator("img");
+  const start = html.includes('data-example="late-tide"') ? "晚潮" : "末班车";
+  const name = page.getByLabel("工程名称");
+  await expect(name).toHaveValue(start);
+  const home = page.getByRole("button", { name: "工程管理" });
+  const logo = home.locator("img");
   await expect.poll(() => logo.evaluate((i) => i.naturalWidth)).toBeGreaterThan(0);
-  const video = page.getByLabel("节目监视器").locator("video").first();
-  await expect(video).toHaveAttribute("src", /^blob:/);
-  const source = await video.getAttribute("src");
-  if (await video.evaluate((v) => v.canPlayType('video/mp4; codecs="avc1.64001f"'))) {
-    await expect.poll(() => video.evaluate((v) => v.videoWidth)).toBe(1280);
-    await page.keyboard.press("Space");
-    await expect.poll(() => video.evaluate((v) => v.currentTime)).toBeGreaterThan(0.2);
-    await page.keyboard.press("k");
+  const monitor = page.getByLabel("节目监视器");
+  async function openSample(title) {
+    await home.click();
+    await page.getByRole("button", { name: "试剪《" + title + "》" }).click();
+    await expect(name).toHaveValue(title);
   }
-  await page.keyboard.press("Home");
-  await page.keyboard.press("2");
-  await expect(video).not.toHaveAttribute("src", source);
-  await page.keyboard.press("Control+z");
-  await expect(video).toHaveAttribute("src", source);
+  async function verify(title) {
+    const video = title === "末班车";
+    const image = monitor.locator(".viewer-canvas " + (video ? "video" : "img")).first();
+    await expect(image).toHaveAttribute("src", /^blob:/);
+    const source = await image.getAttribute("src");
+    if (!video) {
+      await expect.poll(() => image.evaluate((el) => el.naturalWidth)).toBe(836);
+    } else if (await image.evaluate((el) => el.canPlayType('video/mp4; codecs="avc1.64001f"'))) {
+      await expect.poll(() => image.evaluate((el) => el.videoWidth)).toBe(1280);
+      await page.keyboard.press("Space");
+      await expect.poll(() => image.evaluate((el) => el.currentTime)).toBeGreaterThan(0.2);
+      await page.keyboard.press("k");
+    }
+    await page.keyboard.press("Home");
+    await page.keyboard.press("2");
+    await expect(image).not.toHaveAttribute("src", source);
+    await page.keyboard.press("Control+z");
+    await expect(image).toHaveAttribute("src", source);
+    return source;
+  }
+  const original = await verify(start);
+  const other = start === "末班车" ? "晚潮" : "末班车";
+  await openSample(other);
+  await verify(other);
+  await openSample(start);
+  expect(await verify(start)).toBe(original);
   expect(requests).toEqual([]);
   expect(errors).toEqual([]);
-  console.log("离线示例启动、切换、撤销均正常。未请求外部资源。");
+  console.log("离线示例《末班车》和《晚潮》启动、切换、撤销、复用均正常。未请求外部资源。");
 } finally {
   await browser.close();
 }

@@ -7,7 +7,9 @@ import { join } from "node:path";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const out = join(root, "dist-example");
-const sample = join(root, "public", "samples", "last-train");
+const examples = ["last-train", "late-tide"];
+const start = process.env.VEDIA_EXAMPLE ?? examples[0];
+if (!examples.includes(start)) throw Error("找不到该示例工程");
 const result = await build({
   root,
   mode: "example",
@@ -54,19 +56,25 @@ if (
   throw Error("离线应用入口检查失败");
 const license = await readFile(join(root, "public", "licenses", "Inter.txt"), "utf8");
 const tags = ['<script type="text/plain" id="inter-ofl">' + license + "</script>"];
-for (const folder of ["", "media", "strips"]) {
-  const files = folder ? (await readdir(join(sample, folder))).sort() : ["project.vedia.json"];
-  for (const file of files) {
-    if (!/^[\w.]+\.(?:json|mp4|jpg|png|wav)$/.test(file)) throw Error("未知示例文件 " + file);
-    const name = folder ? folder + "/" + file : file;
-    const bytes = await readFile(join(sample, name));
-    tags.push(
-      '<script type="application/octet-stream" id="vedia-example/' +
-        name +
-        '">' +
-        bytes.toString("base64") +
-        "</script>",
-    );
+html = html.replace("<html ", '<html data-example="' + start + '" ');
+for (const id of examples) {
+  const sample = join(root, "public", "samples", id);
+  for (const folder of id === "last-train" ? ["", "media", "strips"] : ["", "media"]) {
+    const files = folder ? (await readdir(join(sample, folder))).sort() : ["project.vedia.json"];
+    for (const file of files) {
+      if (!/^[\w.]+\.(?:json|mp4|jpg|png|wav)$/.test(file)) throw Error("未知示例文件 " + file);
+      const name = folder ? folder + "/" + file : file;
+      const bytes = await readFile(join(sample, name));
+      tags.push(
+        '<script type="application/octet-stream" id="vedia-example/' +
+          id +
+          "/" +
+          name +
+          '">' +
+          bytes.toString("base64") +
+          "</script>",
+      );
+    }
   }
 }
 html = html.replace(/<\/body>\s*<\/html>\s*$/, () => tags.join("\n") + "\n  </body>\n</html>\n");
