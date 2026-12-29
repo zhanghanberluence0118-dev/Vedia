@@ -1,0 +1,444 @@
+//! Build every render from the same absolute cut and sample clocks. Batches
+//! only change the origin of a local delay, never which frames get selected.
+use super::{require_audio, RenderRange};
+use crate::{
+    error::VediaError,
+    model::{AssembledShot, Asset, AssetKind, BgmClip, Project, ProjectSettings, Take},
+    timeutil::{ffmpeg_rate, parse_fps, us_to_ffmpeg},
+};
+use std::{ops::Range, path::Path};
+
+pub(super) const INPUT_LIMIT: usize = 16;
+const SHOT_LIMIT: usize = 32;
+const PIXEL_LIMIT: u64 = 8 * 1920 * 1080;
+
+struct Clip {
+    offset: i64,
+    skip: i128,
+    frames: i128,
+    original_audio: bool,
+    voice_audio: bool,
+}
+
+pub(super) struct Plan<'a> {
+    pub settings: &'a ProjectSettings,
+    pub shots: Vec<AssembledShot>,
+    clips: Vec<Clip>,
+    pub music: Vec<(&'a BgmClip, &'a Asset, i64)>,
+    pub rate: String,
+    pub frames: i128,
+    pub range: RenderRange,
+}
+
+impl<'a> Plan<'a> {
+    pub fn new(project: &'a Project, range: Option<RenderRange>) -> Result<Self, VediaError> {
+        let mut shots = project.assemble_active_episode();
+        if shots.is_empty() {
+            return Err(VediaError::new(
+                "empty_episode",
+                "当前集没有任何镜头，无法导出。",
+            ));
+        }
+        let settings = &project.settings;
+        let (num, den) = parse_fps(&settings.fps);
+        let frame_at = |us: i64| {
+            let denominator = i128::from(den) * 1_000_000;
+            (i128::from(us) * i128::from(num) + denominator / 2) / denominator
+        };
+        let episode_us = shots.iter().map(|s| s.duration_us).sum();
+        let range = range.unwrap_or(RenderRange {
+            start_us: 0,
+            end_us: episode_us,
+        });
+        let RenderRange { start_us, end_us } = range;
+        let frames = frame_at(end_us) - frame_at(start_us);
+        if start_us < 0 || end_us > episode_us || start_us >= end_us || frames < 1 {
+            return Err(VediaError::new(
+                "bad_range",
+                "导出范围无效，请在本集内至少选择一帧。",
+            ));
+        }
+        shots.retain(|s| {
+            s.timeline_start_us < end_us && s.timeline_start_us + s.duration_us > start_us
+        });
+        let mut clips = Vec::with_capacity(shots.len());
+        for shot in &mut shots {
+            let source_start = shot.timeline_start_us;
+            let source_end = source_start + shot.duration_us;
+            let clip_start = source_start.max(start_us);
+            let clip_end = source_end.min(end_us);
+            let offset = clip_start - source_start;
+            let skip = frame_at(clip_start) - frame_at(source_start);
+            let frames = frame_at(clip_end) - frame_at(clip_start);
+            if frames < 1 && source_start >= start_us && source_end <= end_us {
+                return Err(VediaError::new(
+                    "short_shot",
+                    format!("「{}」在当前帧率下不足一帧。", shot.title),
+                ));
+            }
+            // A marked boundary can include audio but no picture from the
+            // first or last shot. Keep the samples and omit the empty cue.
+            shot.timeline_start_us = clip_start - start_us;
+            shot.duration_us = clip_end - clip_start;
+            shot.subtitle_enabled &= frames > 0;
+
+            let audible = |take: &Take| {
+                !take.muted && take.volume > 0.0 && take.trim_in_us + offset < take.trim_out_us
+            };
+            let original_audio = if let Some(take) = &shot.picture_take {
+                let asset = shot.picture_asset.as_ref().ok_or_else(|| {
+                    VediaError::new("missing_file", format!("「{}」画面引用无效", shot.title))
+                })?;
+                if !Path::new(&asset.source_path).is_file() {
+                    return Err(VediaError::new(
+                        "missing_file",
+                        format!(
+                            "镜头「{}」的素材文件不存在：{}",
+                            shot.title, asset.source_path
+                        ),
+                    ));
+                }
+                asset.kind != AssetKind::Image && asset.has_audio && audible(take)
+            } else {
+                false
+            };
+            let voice = shot.voice_take.as_ref().filter(|take| audible(take));
+            if let Some(take) = voice {
+                require_audio(project, &take.asset_id, &shot.title)?;
+            }
+            clips.push(Clip {
+                offset,
+                skip,
+                frames,
+                original_audio,
+                voice_audio: voice.is_some(),
+            });
+        }
+        let mut music = Vec::new();
+        if let Some(ep) = project.active_episode() {
+            for bgm in &ep.bgm_clips {
+                let duration = bgm.duration_us(episode_us);
+                if !bgm.muted
+                    && bgm.volume > 0.0
+                    && duration > 0
+                    && bgm.timeline_start_us < end_us
+                    && bgm.timeline_start_us + duration > start_us
+                {
+                    let asset = require_audio(project, &bgm.asset_id, &bgm.label)?;
+                    music.push((bgm, asset, duration));
+                }
+            }
+        }
+        Ok(Self {
+            settings,
+            shots,
+            clips,
+            music,
+            rate: ffmpeg_rate(&settings.fps),
+            frames,
+            range,
+        })
+    }
+
+    pub fn duration(&self) -> i64 {
+        self.range.end_us - self.range.start_us
+    }
+
+    fn sample_at(&self, us: i64) -> i128 {
+        (i128::from(us.max(0)) * i128::from(self.settings.audio_sample_rate) + 500_000) / 1_000_000
+    }
+
+    pub fn samples(&self) -> i128 {
+        self.sample_at(self.duration())
+    }
+
+    pub fn batch_samples(&self, batch: &Range<usize>) -> i128 {
+        let last = &self.shots[batch.end - 1];
+        self.sample_at(last.timeline_start_us + last.duration_us)
+            - self.sample_at(self.shots[batch.start].timeline_start_us)
+    }
+
+    pub fn has_clip_audio(&self) -> bool {
+        self.clips
+            .iter()
+            .any(|clip| clip.original_audio || clip.voice_audio)
+    }
+
+    // Bound independently opened demuxers, simultaneous decoder buffers and
+    // filter graph size. An isolated 4K+ clip still gets a batch of its own.
+    pub fn batches(&self) -> Vec<Range<usize>> {
+        let mut batches = Vec::new();
+        let (mut first, mut inputs, mut pixels) = (0, 0, 0u64);
+        let canvas = u64::from(self.settings.width) * u64::from(self.settings.height);
+        let mut end = 0;
+        while end < self.clips.len() {
+            // A partial first or last clip may carry just a few samples.
+            // Budget it with its nearest picture so even a full batch has
+            // room for that extra audio and no producer has an empty graph.
+            let start = end;
+            while self.clips[end].frames == 0 {
+                end += 1;
+            }
+            end += 1;
+            if end + 1 == self.clips.len() && self.clips[end].frames == 0 {
+                end += 1;
+            }
+            let mut slots = 0;
+            let mut area = 0u64;
+            for i in start..end {
+                let picture = self.shots[i].picture_asset.as_ref();
+                let clip = &self.clips[i];
+                slots += usize::from(clip.voice_audio)
+                    + usize::from(clip.original_audio || (picture.is_some() && clip.frames > 0));
+                if clip.frames > 0 {
+                    let source = picture
+                        .and_then(|p| Some(u64::from(p.width?) * u64::from(p.height?)))
+                        .unwrap_or(0);
+                    area = area.saturating_add(canvas.max(source));
+                }
+            }
+            if start > first
+                && (inputs + slots > INPUT_LIMIT
+                    || pixels.saturating_add(area) > PIXEL_LIMIT
+                    || end - first > SHOT_LIMIT)
+            {
+                batches.push(first..start);
+                first = start;
+                inputs = 0;
+                pixels = 0;
+            }
+            pixels = pixels.saturating_add(area);
+            inputs += slots;
+        }
+        batches.push(first..self.shots.len());
+        batches
+    }
+
+    pub fn pictures(&self, batch: Range<usize>) -> Graph {
+        let mut graph = Graph::default();
+        let mut pictures = Vec::new();
+        let first_sample = self.sample_at(self.shots[batch.start].timeline_start_us);
+        let ProjectSettings {
+            width,
+            height,
+            audio_sample_rate,
+            ..
+        } = self.settings;
+        let rate = &self.rate;
+        let scale = format!(
+            "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate},format=yuv420p"
+        );
+        for i in batch {
+            let shot = &self.shots[i];
+            let clip = &self.clips[i];
+            let (frames, skip) = (clip.frames, clip.skip);
+            let start = self.sample_at(shot.timeline_start_us);
+            let samples = self.sample_at(shot.timeline_start_us + shot.duration_us) - start;
+            let delay = start - first_sample;
+            let take_audio = |input: usize, take: &Take| {
+                let from = take.trim_in_us + clip.offset;
+                let to = take.trim_out_us.min(from + shot.duration_us);
+                format!(
+                    "[{input}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.6},aresample={audio_sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=end_sample={samples},adelay={delay}S:all=1",
+                    us_to_ffmpeg(from), us_to_ffmpeg(to), take.volume
+                )
+            };
+            let video = format!("[v{i}]");
+            if let (Some(take), Some(asset)) = (&shot.picture_take, &shot.picture_asset) {
+                if asset.kind == AssetKind::Image && frames > 0 {
+                    let input = graph.input(vec![
+                        "-loop".into(),
+                        "1".into(),
+                        "-framerate".into(),
+                        rate.clone(),
+                        "-i".into(),
+                        asset.source_path.clone(),
+                    ]);
+                    graph.filters.push(format!(
+                        "[{input}:v:0]{scale},trim=end_frame={frames},setpts=PTS-STARTPTS{video}"
+                    ));
+                } else if asset.kind != AssetKind::Image && (frames > 0 || clip.original_audio) {
+                    let input = graph.file(&asset.source_path);
+                    if frames > 0 {
+                        graph.filters.push(format!(
+                            "[{input}:v:0]trim=start={}:end={},setpts=PTS-STARTPTS,{scale},tpad=stop_mode=clone:stop=-1,trim=start_frame={skip}:end_frame={},setpts=PTS-STARTPTS{video}",
+                            us_to_ffmpeg(take.trim_in_us), us_to_ffmpeg(take.trim_out_us), skip+frames
+                        ));
+                    }
+                    if clip.original_audio {
+                        graph.audio(take_audio(input, take));
+                    }
+                }
+            } else if frames > 0 {
+                graph.filters.push(format!(
+                    "color=c=black:s={width}x{height}:r={rate},trim=end_frame={frames},setsar=1,format=yuv420p{video}"
+                ));
+            }
+            if frames > 0 {
+                pictures.push(video);
+            }
+            if clip.voice_audio {
+                if let (Some(take), Some(asset)) = (&shot.voice_take, &shot.voice_asset) {
+                    let input = graph.file(&asset.source_path);
+                    graph.audio(take_audio(input, take));
+                }
+            }
+        }
+        // Single-frame concat inputs have no PTS interval. Use their known
+        // output order, otherwise the CFR muxer drops consecutive short cuts.
+        let (num, den) = parse_fps(&self.settings.fps);
+        graph.filters.push(format!(
+            "{}concat=n={}:v=1:a=0,settb=expr={den}/{num},setpts=N[vout]",
+            pictures.join(""),
+            pictures.len()
+        ));
+        graph
+    }
+
+    pub fn add_music(&self, graph: &mut Graph, tracks: Range<usize>) {
+        let RenderRange { start_us, end_us } = self.range;
+        let sample_rate = self.settings.audio_sample_rate;
+        for &(bgm, asset, duration) in &self.music[tracks] {
+            let input = graph.file(&asset.source_path);
+            let delay = self.sample_at(bgm.timeline_start_us - start_us);
+            let (head, tail) = bgm.fades(duration);
+            let mut ramps = String::new();
+            if head > 0 {
+                ramps.push_str(&format!(",afade=t=in:st=0:d={}", us_to_ffmpeg(head)));
+            }
+            if tail > 0 {
+                ramps.push_str(&format!(
+                    ",afade=t=out:st={}:d={}",
+                    us_to_ffmpeg(duration - tail),
+                    us_to_ffmpeg(tail)
+                ));
+            }
+            // Apply ramps before clipping so a marked section never restarts
+            // its original fade or moves the music cue to a batch boundary.
+            let from = self.sample_at(start_us - bgm.timeline_start_us);
+            let to = self.sample_at((end_us - bgm.timeline_start_us).min(duration));
+            if from > 0 || to < self.sample_at(duration) {
+                ramps.push_str(&format!(
+                    ",atrim=start_sample={from}:end_sample={to},asetpts=PTS-STARTPTS"
+                ));
+            }
+            graph.audio(format!(
+                "[{input}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.6},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo{ramps},adelay={delay}S:all=1",
+                us_to_ffmpeg(bgm.trim_in_us), us_to_ffmpeg(bgm.trim_in_us + duration), bgm.volume
+            ));
+        }
+    }
+
+    pub fn finish_audio(&self, graph: &mut Graph, samples: i128, base_input: Option<usize>) {
+        let sample_rate = self.settings.audio_sample_rate;
+        let base = match base_input {
+            Some(input) => format!("[{input}:a:0]aformat=sample_fmts=fltp:channel_layouts=stereo"),
+            None => format!("anullsrc=channel_layout=stereo:sample_rate={sample_rate}"),
+        };
+        graph.filters.push(format!(
+            "{base},atrim=end_sample={samples},asetpts=N/SR/TB[abase]"
+        ));
+        if graph.audio_labels.is_empty() {
+            graph.filters.push("[abase]anull[aout]".into());
+        } else {
+            graph.filters.push(format!(
+                "[abase]{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[aout]",
+                graph.audio_labels.join(""),
+                graph.audio_labels.len() + 1
+            ));
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Graph {
+    inputs: Vec<Vec<String>>,
+    filters: Vec<String>,
+    audio_labels: Vec<String>,
+}
+
+impl Graph {
+    pub fn input(&mut self, args: Vec<String>) -> usize {
+        let id = self.inputs.len();
+        self.inputs.push(args);
+        id
+    }
+
+    pub fn file(&mut self, path: &str) -> usize {
+        self.input(vec!["-i".into(), path.to_owned()])
+    }
+
+    fn audio(&mut self, filter: String) {
+        let label = format!("[a{}]", self.audio_labels.len());
+        self.filters.push(format!("{filter}{label}"));
+        self.audio_labels.push(label);
+    }
+
+    pub fn input_count(&self) -> usize {
+        self.inputs.len()
+    }
+
+    pub fn append_to(self, args: &mut Vec<String>, bounded: bool) -> Option<String> {
+        let limit_threads = bounded || self.inputs.len() >= 4;
+        if limit_threads {
+            args.extend(["-filter_complex_threads".into(), "1".into()]);
+        }
+        for input in self.inputs {
+            if limit_threads {
+                args.extend(["-threads".into(), "1".into()]);
+            }
+            args.extend(input);
+        }
+        let graph = self.filters.join(";");
+        if graph.len() >= 48 * 1024 {
+            args.extend(["-filter_complex_script".into(), "pipe:0".into()]);
+            Some(graph)
+        } else {
+            args.extend(["-filter_complex".into(), graph]);
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Shot;
+
+    #[test]
+    fn batches_keep_partial_edges_with_a_picture_and_share_the_sample_grid() {
+        let mut project = Project::new("边界", "16:9", "30000/1001");
+        project.settings.width = 320;
+        project.settings.height = 180;
+        project.settings.audio_sample_rate = 44_100;
+        project.episodes[0].scenes[0].shots = (0..65)
+            .map(|i| {
+                let mut shot = Shot::new(i + 1, "黑场");
+                shot.fallback_duration_us = 500_513;
+                shot
+            })
+            .collect();
+        // The first and last shots have audio time but no whole video frame.
+        let range = RenderRange {
+            start_us: 500_512,
+            end_us: 500_513 * 64 + 1,
+        };
+        let plan = Plan::new(&project, Some(range)).unwrap();
+        assert_eq!(plan.clips[0].frames, 0);
+        assert_eq!(plan.clips[64].frames, 0);
+        let batches = plan.batches();
+        assert_eq!(batches, [0..32, 32..63, 63..65]);
+        assert_eq!(
+            batches.iter().map(|b| plan.batch_samples(b)).sum::<i128>(),
+            plan.samples()
+        );
+        // A 4K canvas fits only two picture buffers in this batch budget.
+        project.settings.width = 3840;
+        project.settings.height = 2160;
+        let large = Plan::new(&project, Some(range)).unwrap();
+        let batches = large.batches();
+        assert_eq!(batches[0], 0..3);
+        assert_eq!(batches.last(), Some(&(63..65)));
+        assert_eq!(batches.len(), 32);
+    }
+}

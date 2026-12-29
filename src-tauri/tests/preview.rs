@@ -460,3 +460,170 @@ fn cancellation_and_cache_clear_invalidate_running_and_pending_tasks() {
     });
     assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
 }
+
+// A dense edit using identical gain in two representations. The short one
+// uses the single FFmpeg graph. The other needs multiple picture batches,
+// independent voice inputs and two background music passes.
+fn dense_edit(dir: &Path) -> (Project, Project) {
+    use vedia_lib::model::BgmClip;
+    let mut simple = episode(dir);
+    let bed = dir.join("配乐.wav");
+    assert!(ffmpeg()
+        .args(["-f", "lavfi", "-i", "sine=f=880:d=2.75:r=44100"])
+        .arg(&bed)
+        .status()
+        .unwrap()
+        .success());
+    let audio = probe_asset(&bed, dir).unwrap();
+    let ep = &mut simple.episodes[0];
+    let shots = &mut ep.scenes[0].shots;
+    *shots = (0..12)
+        .map(|i| {
+            let mut shot = Shot::new(i + 1, format!("短镜 {i}"));
+            shot.dialogue_text = shot.title.clone();
+            let mut take = shots[(i % 2) as usize].picture_takes[0].clone();
+            take.id = new_id();
+            take.trim_out_us = take.trim_in_us + 202_377;
+            shot.active_picture_id = Some(take.id.clone());
+            shot.picture_takes.push(take);
+            shot
+        })
+        .collect();
+    ep.bgm_clips.push(BgmClip {
+        id: new_id(),
+        asset_id: audio.id.clone(),
+        label: "底乐".into(),
+        timeline_start_us: 75_031,
+        trim_in_us: 25_123,
+        trim_out_us: 2_725_000,
+        volume: 0.5,
+        muted: false,
+        fade_in_us: 730_761,
+        fade_out_us: 570_432,
+    });
+    simple.assets.push(audio);
+    let mut layered = simple.clone();
+    let ep = &mut layered.episodes[0];
+    for shot in &mut ep.scenes[0].shots {
+        let picture = &mut shot.picture_takes[0];
+        picture.volume = 0.5;
+        let mut voice = picture.clone();
+        voice.id = new_id();
+        shot.active_voice_id = Some(voice.id.clone());
+        shot.voice_takes.push(voice);
+    }
+    ep.bgm_clips = (0..16)
+        .map(|_| {
+            let mut bed = ep.bgm_clips[0].clone();
+            bed.id = new_id();
+            bed.volume /= 16.0;
+            bed
+        })
+        .collect();
+    (simple, layered)
+}
+
+fn samples(path: &Path) -> Vec<f32> {
+    let decoded = ffmpeg()
+        .arg("-i")
+        .arg(path)
+        .args(["-map", "0:a:0", "-f", "f32le", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        decoded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&decoded.stderr)
+    );
+    decoded
+        .stdout
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| f32::from_le_bytes(*chunk))
+        .collect()
+}
+
+#[test]
+fn many_inputs_match_one_graph_through_a_fractional_range_and_music_fades() {
+    use std::sync::Mutex;
+    let temp = Temp::new();
+    let (simple, layered) = dense_edit(&temp.0);
+    let render = |project, name| {
+        let out = temp.0.join(name);
+        let seen = Mutex::new(Vec::new());
+        let result = render_mp4_range(
+            project,
+            &out,
+            Some(RenderRange {
+                start_us: 146_495,
+                end_us: 2_232_323,
+            }),
+            &AtomicBool::new(false),
+            |pct| seen.lock().unwrap().push(pct),
+        )
+        .unwrap();
+        let progress = seen.into_inner().unwrap();
+        assert_eq!(progress.last(), Some(&100));
+        assert!(progress.windows(2).all(|p| p[0] < p[1]), "{progress:?}");
+        let srt = fs::read_to_string(result.srt_path.unwrap()).unwrap();
+        assert!(srt.contains("00:00:00,000 --> 00:00:00,055\n短镜 0"));
+        assert!(srt.contains("00:00:02,079\n短镜 10"));
+        // The six-millisecond tail carries audio but no picture or cue.
+        assert!(!srt.contains("短镜 11"));
+        (decode_luma(&out), samples(&out), srt)
+    };
+    let (expected_frames, expected_audio, expected_text) = render(&simple, "基准.mp4");
+    let (frames, audio, text) = render(&layered, "多轨.mp4");
+    assert_eq!(frames.len(), 63);
+    assert_eq!(frames.len(), expected_frames.len());
+    for (a, b) in frames.iter().zip(expected_frames) {
+        assert!(a.abs_diff(b) <= 5, "{a} vs {b}");
+    }
+    assert_eq!(text, expected_text);
+    assert_eq!(audio.len(), expected_audio.len());
+    // Check the waveform on both stereo channels, including across each cut.
+    // Allow minor AAC quantisation differences when summing many float inputs.
+    let power = expected_audio
+        .iter()
+        .map(|x| f64::from(*x).powi(2))
+        .sum::<f64>();
+    let error = audio
+        .iter()
+        .zip(expected_audio)
+        .map(|(a, b)| f64::from(a - b).powi(2))
+        .sum::<f64>();
+    assert!(
+        power > 100.0 && error < power * 0.001,
+        "error {error} / {power}"
+    );
+    assert!(!fs::read_dir(&temp.0).unwrap().any(|d| d
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".vedia-")));
+}
+
+#[test]
+fn cancelling_both_picture_and_music_passes_keeps_delivery_and_cleans_scratch() {
+    use std::sync::atomic::Ordering;
+    let temp = Temp::new();
+    let (_, project) = dense_edit(&temp.0);
+    let output = temp.0.join("成片.mp4");
+    let subtitle = output.with_extension("srt");
+    fs::write(&output, b"approved video").unwrap();
+    fs::write(&subtitle, b"edited captions").unwrap();
+    let before = fs::read_dir(&temp.0).unwrap().count();
+    for at in [1, 76] {
+        let cancelled = AtomicBool::new(false);
+        let result = render_mp4_range(&project, &output, None, &cancelled, |pct| {
+            if pct >= at && pct < 100 {
+                cancelled.store(true, Ordering::Release);
+            }
+        });
+        assert_eq!(result.unwrap_err().code, "cancelled");
+        assert_eq!(fs::read(&output).unwrap(), b"approved video");
+        assert_eq!(fs::read(&subtitle).unwrap(), b"edited captions");
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), before);
+    }
+}

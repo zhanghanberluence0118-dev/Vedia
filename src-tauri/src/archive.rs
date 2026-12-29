@@ -115,8 +115,9 @@ fn destination(parent: &Path, project_name: &str) -> Result<PathBuf, VediaError>
     Err(invalid("目标目录中有过多同名工程，请更换目录。"))
 }
 
+// Archive preflight and staged MP4 renders share the same volume check.
 #[cfg(unix)]
-fn available_bytes(parent: &Path) -> Option<u64> {
+pub(crate) fn available_bytes(parent: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(parent.as_os_str().as_bytes()).ok()?;
     let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -130,7 +131,7 @@ fn available_bytes(parent: &Path) -> Option<u64> {
 }
 
 #[cfg(windows)]
-fn available_bytes(parent: &Path) -> Option<u64> {
+pub(crate) fn available_bytes(parent: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" {
@@ -157,7 +158,7 @@ fn available_bytes(parent: &Path) -> Option<u64> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn available_bytes(_: &Path) -> Option<u64> {
+pub(crate) fn available_bytes(_: &Path) -> Option<u64> {
     None
 }
 
