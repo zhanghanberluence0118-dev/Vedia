@@ -1,4 +1,5 @@
 import { uid } from "./time";
+import { pickBrowserMedia } from "./browserMedia";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
@@ -71,6 +72,7 @@ export async function saveProjectDialog(
 }
 
 export async function pickAndProbeMedia(mode: "video" | "audio", multiple = true): Promise<Asset[]> {
+  if (!isTauriEnv()) return pickBrowserMedia(mode, multiple);
   const filters =
     mode === "video"
       ? [
