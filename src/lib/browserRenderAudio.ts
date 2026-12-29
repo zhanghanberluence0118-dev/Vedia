@@ -1,6 +1,7 @@
 import type { Asset } from "../types/vedia";
-import type { RenderJob } from "./browserRenderJob";
+import { maxEncodedBytes, type RenderJob } from "./browserRenderJob";
 import { withMedia } from "./browserRenderMedia";
+import { pcmReader, type SoundReader } from "./browserRenderPcm";
 import { maxAudioUs, sampleRate, type RenderSound, type RenderTimeline } from "./browserRenderPlan";
 import type { OpusTrack } from "./browserRenderWebm";
 
@@ -12,12 +13,23 @@ export const opusConfig: AudioEncoderConfig = {
   bitrate: 160_000,
 };
 
-async function decode(asset: Asset, job: RenderJob, context: OfflineAudioContext) {
+async function decode(
+  asset: Asset,
+  job: RenderJob,
+  context: OfflineAudioContext,
+): Promise<SoundReader> {
   const label = "「" + asset.file_name + "」";
+  const file = job.source(asset);
+  if (file.type === "audio/wav") {
+    const reader = await pcmReader(file, label, job, context);
+    if (reader) return reader;
+  }
+  if (file.size > maxEncodedBytes || asset.duration_us > maxAudioUs)
+    throw new Error(label + "无法分段解码且超过 3 分钟或 96 MiB，请缩短原件或使用桌面版。");
   const duration = await withMedia(asset, job, false, async (el) => el.duration);
   if (duration * 1e6 > maxAudioUs + 1000)
     throw new Error(label + "音频超过 3 分钟，请缩短原件或使用桌面版。");
-  const bytes = await job.wait(job.source(asset).arrayBuffer(), "无法完整读取" + label + "。");
+  const bytes = await job.wait(file.arrayBuffer(), "无法完整读取" + label + "。");
   const buffer = await job.wait(
     context.decodeAudioData(bytes),
     label + "的声音无法在本机解码，请检查文件或使用桌面版。",
@@ -25,11 +37,11 @@ async function decode(asset: Asset, job: RenderJob, context: OfflineAudioContext
   );
   if (buffer.sampleRate !== sampleRate || !buffer.length || buffer.numberOfChannels > 2)
     throw new Error(label + "无法转换为单声道或立体声，请使用桌面版。");
-  return buffer;
+  return async (at) => (at < buffer.length ? { buffer, start: 0, end: buffer.length } : null);
 }
 
-// Decode each source once, add all its uses to the bounded stereo timeline,
-// then let the decoded buffer go before moving to the next source.
+// Add one source at a time to the bounded stereo timeline, releasing its
+// decoded buffer before moving to the next source.
 async function mix(timeline: RenderTimeline, job: RenderJob) {
   const groups = new Map<string, RenderSound[]>();
   let work = 0;
@@ -46,29 +58,33 @@ async function mix(timeline: RenderTimeline, job: RenderJob) {
   let done = 0;
   for (const cues of groups.values()) {
     const asset = cues[0].asset;
-    const buffer = await decode(asset, job, context);
-    const mono = buffer.numberOfChannels === 1;
-    const l = buffer.getChannelData(0);
-    const r = mono ? l : buffer.getChannelData(1);
+    const read = await decode(asset, job, context);
     for (const cue of cues) {
-      const count = Math.min(cue.samples, buffer.length - cue.from);
-      // Browser resamplers and container padding can differ by a few samples.
-      if (count <= 0 || cue.samples - count > packet)
-        throw new Error("「" + asset.file_name + "」的音频短于所选范围，请检查入点和出点。");
-      // The desktop stereo downmix treats a mono channel as center.
-      const level = cue.volume * (mono ? Math.SQRT1_2 : 1);
-      for (let block = 0; block < count; block += 32_768) {
-        const end = Math.min(block + 32_768, count);
+      for (let block = 0; block < cue.samples;) {
+        const window = await read(cue.from + block);
+        if (!window) {
+          // Browser resamplers and container padding can differ by a few samples.
+          if (block > 0 && cue.samples - block <= packet) break;
+          throw new Error("「" + asset.file_name + "」的音频短于所选范围，请检查入点和出点。");
+        }
+        const mono = window.buffer.numberOfChannels === 1;
+        const l = window.buffer.getChannelData(0);
+        const r = mono ? l : window.buffer.getChannelData(1);
+        // The desktop stereo downmix treats a mono channel as center.
+        const level = cue.volume * (mono ? Math.SQRT1_2 : 1);
+        const end = Math.min(block + 32_768, cue.samples, window.end - cue.from);
         for (let i = block; i < end; i++) {
           const t = cue.elapsed + i;
           let gain = level;
           if (t < cue.head) gain *= t / cue.head;
           else if (cue.tail && t > cue.total - cue.tail)
             gain *= Math.max(0, (cue.total - t) / cue.tail);
-          left[cue.start + i] += l[cue.from + i] * gain;
-          right[cue.start + i] += r[cue.from + i] * gain;
+          const index = cue.from + i - window.start;
+          left[cue.start + i] += l[index] * gain;
+          right[cue.start + i] += r[index] * gain;
         }
         done += end - block;
+        block = end;
         await job.step(5 + (15 * done) / work);
       }
     }
@@ -123,6 +139,8 @@ export async function renderSound(timeline: RenderTimeline, job: RenderJob): Pro
       const from = b * packet;
       const data = new Float32Array(packet * 2);
       for (let i = 0; i < packet && from + i < left.length; i++) {
+        if (!Number.isFinite(left[from + i]) || !Number.isFinite(right[from + i]))
+          throw new Error(message);
         data[i] = Math.min(1, Math.max(-1, left[from + i]));
         data[packet + i] = Math.min(1, Math.max(-1, right[from + i]));
       }

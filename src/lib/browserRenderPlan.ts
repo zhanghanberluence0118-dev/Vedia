@@ -105,7 +105,9 @@ export function buildRenderTimeline(project: Project, range?: BrowserRenderRange
     const end = Math.min(origin + samples, sampleAt(at + duration));
     const count = Math.min(end - start, sampleAt(take.trim_out_us) - from);
     if (count <= 0) return;
-    if (asset.duration_us > maxAudioUs)
+    // WAV can be decoded in short windows. Other audio-only sources are
+    // checked after sniffing their container, not by trusting an extension.
+    if (asset.kind === "video" && asset.duration_us > maxAudioUs)
       throw new Error("「" + asset.file_name + "」含有超过 3 分钟的音频，请先缩短原文件或使用桌面版。");
     const { head, tail } = "timeline_start_us" in take ? ramps(take, duration) : { head: 0, tail: 0 };
     sounds.push({

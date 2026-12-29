@@ -15,10 +15,11 @@ function tag(data: DataView, offset: number) {
   );
 }
 
-async function wavInfo(file: Blob) {
+export async function wavInfo(file: Blob) {
   const header = new DataView(await file.slice(0, 65536).arrayBuffer());
   if (header.byteLength < 44 || tag(header, 8) !== "WAVE") return;
   let channels = 0,
+    sampleRate = 0,
     align = 0,
     bytes = 0,
     format = 0;
@@ -30,6 +31,7 @@ async function wavInfo(file: Blob) {
       format = header.getUint16(start, true);
       if (format === 65534 && length >= 40) format = header.getUint16(start + 24, true);
       channels = header.getUint16(start + 2, true);
+      sampleRate = header.getUint32(start + 4, true);
       align = header.getUint16(start + 12, true);
       bytes = header.getUint16(start + 14, true) / 8;
     }
@@ -37,7 +39,7 @@ async function wavInfo(file: Blob) {
       if (!channels || channels > 8 || !bytes || align !== channels * bytes) return;
       if (!(format === 1 && [1, 2, 3, 4].includes(bytes)) && !(format === 3 && bytes === 4)) return;
       const frames = Math.floor(Math.min(length, file.size - start) / align);
-      if (frames > 0) return { start, frames, channels, align, bytes, format };
+      if (frames > 0) return { start, frames, channels, align, bytes, format, sampleRate };
       return;
     }
     i = start + length + (length & 1);

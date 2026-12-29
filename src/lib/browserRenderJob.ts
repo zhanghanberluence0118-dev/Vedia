@@ -11,7 +11,7 @@ export interface BrowserRenderOptions {
 export type BrowserRenderResolver = (path: string) => Blob | undefined | Promise<Blob | undefined>;
 
 const MiB = 1024 * 1024;
-const limit = 96 * MiB;
+export const maxEncodedBytes = 96 * MiB;
 
 /** No global encoders, object URLs or progress. A cancelled operation may
  * still receive a late decoder callback, which belongs only to that job. */
@@ -109,7 +109,7 @@ export class RenderJob {
   packet(chunk: EncodedVideoChunk | EncodedAudioChunk) {
     if (this.failure || this.options.signal?.aborted) return;
     this.bytes += chunk.byteLength;
-    if (!chunk.byteLength || this.bytes > limit) {
+    if (!chunk.byteLength || this.bytes > maxEncodedBytes) {
       this.fail("编码内容为空或超过 96 MiB，请缩短选段后重试。");
       return;
     }
@@ -137,14 +137,14 @@ export class RenderJob {
       );
       if (!(file instanceof Blob) || !file.size)
         throw new Error("缺少素材" + label + "，请重新连接原文件。");
-      if (audio.has(path) && file.size > limit)
-        throw new Error(label + "含声音且超过 96 MiB，浏览器无法整段解码，请缩短原件或使用桌面版。");
       if (asset.kind === "image" && file.size > 32 * MiB)
         throw new Error(label + "超过 32 MiB，请使用较小的图片或桌面版。");
       const media = await this.wait(
         mediaSource(new File([file], asset.file_name, { type: file.type }), asset.kind),
         label + "的文件内容与素材类型不符，无法导出。",
       );
+      if (audio.has(path) && media.size > maxEncodedBytes && media.type !== "audio/wav")
+        throw new Error(label + "含声音且超过 96 MiB，浏览器无法整段解码，请缩短原件或使用桌面版。");
       this.files.set(path, media);
       await this.step((5 * this.files.size) / required.size);
     }
