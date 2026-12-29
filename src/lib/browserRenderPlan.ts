@@ -91,6 +91,7 @@ export function buildRenderTimeline(
   project: Project,
   range?: BrowserRenderRange,
   maxEdge: BrowserRenderMaxEdge = 1280,
+  mode: "movie" | "audio" = "movie",
 ): RenderTimeline {
   validateProject(project);
   const shots = assembleEpisode(project);
@@ -162,7 +163,8 @@ export function buildRenderTimeline(
       throw new Error("「" + shot.title + "」在当前帧率下不足一帧。");
     const picture = shot.picture_asset;
     const take = shot.picture_take;
-    if (count > 0) {
+    // A sound check uses the exact export cues without loading visual-only files.
+    if (mode === "movie" && count > 0) {
       if (picture && (picture.width ?? 0) * (picture.height ?? 0) > maxSourcePixels)
         throw new Error("「" + picture.file_name + "」分辨率过高，请使用较小的原件或桌面版。");
       if (!picture) placeholderCount++;

@@ -46,12 +46,14 @@ export async function wavInfo(file: Blob) {
   }
 }
 
-function amplitude(data: DataView, pos: number, width: number, float: boolean) {
-  if (float) return Math.abs(data.getFloat32(pos, true));
-  if (width === 1) return Math.abs(data.getUint8(pos) - 128) / 128;
-  if (width === 2) return Math.abs(data.getInt16(pos, true)) / 32768;
-  if (width === 3) return Math.abs(data.getInt16(pos + 1, true) * 256 + data.getUint8(pos)) / 8388608;
-  return Math.abs(data.getInt32(pos, true)) / 2147483648;
+// Signed linear PCM. Use the same full-scale divisor for positive and
+// negative values, including the most negative representable sample.
+export function pcmSample(data: DataView, pos: number, width: number, float: boolean) {
+  if (float) return data.getFloat32(pos, true);
+  if (width === 1) return (data.getUint8(pos) - 128) / 128;
+  if (width === 2) return data.getInt16(pos, true) / 32768;
+  if (width === 3) return (data.getInt16(pos + 1, true) * 256 + data.getUint8(pos)) / 8388608;
+  return data.getInt32(pos, true) / 2147483648;
 }
 
 async function wavPeaks(file: Blob, signal: AbortSignal) {
@@ -73,7 +75,7 @@ async function wavPeaks(file: Blob, signal: AbortSignal) {
     for (let f = 0; f < size; f++) {
       const slot = chunks === 1 ? Math.floor((f * BARS) / frames) : i;
       for (let channel = 0; channel < align; channel += bytes) {
-        const value = amplitude(data, f * align + channel, bytes, format === 3);
+        const value = Math.abs(pcmSample(data, f * align + channel, bytes, format === 3));
         if (value > peaks[slot]) peaks[slot] = Math.min(1, value);
       }
     }

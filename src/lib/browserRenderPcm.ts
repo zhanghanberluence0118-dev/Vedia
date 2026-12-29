@@ -1,4 +1,4 @@
-import { wavInfo } from "./browserMediaWaveform";
+import { pcmSample, wavInfo } from "./browserMediaWaveform";
 import type { RenderJob } from "./browserRenderJob";
 import { sampleRate } from "./browserRenderPlan";
 
@@ -31,6 +31,36 @@ function header(info: PcmInfo, bytes: number) {
   return out;
 }
 
+// Browser decoders may divide positive 16-bit PCM by 32767 and negative
+// PCM by 32768. That changes summation and can turn two exact half-scale
+// signals into a false overload. Read matching-rate data without resampling.
+async function decodeWindow(
+  info: PcmInfo,
+  content: Blob,
+  job: RenderJob,
+  context: OfflineAudioContext,
+  message: string,
+) {
+  if (info.sampleRate !== sampleRate) {
+    const part = new Blob([header(info, content.size), content, new Uint8Array(content.size & 1)]);
+    const bytes = await job.wait(part.arrayBuffer(), message);
+    return job.wait(context.decodeAudioData(bytes), message);
+  }
+  const view = new DataView(await job.wait(content.arrayBuffer(), message));
+  if (view.byteLength !== content.size || view.byteLength % info.align) throw Error(message);
+  const buffer = context.createBuffer(info.channels, view.byteLength / info.align, sampleRate);
+  for (let c = 0; c < info.channels; c++) {
+    const channel = buffer.getChannelData(c);
+    let pos = c * info.bytes;
+    for (let i = 0; i < channel.length; i++, pos += info.align) {
+      const value = pcmSample(view, pos, info.bytes, info.format === 3);
+      if (!Number.isFinite(value)) throw Error(message);
+      channel[i] = value;
+    }
+  }
+  return buffer;
+}
+
 /** A 4-second working window with one second of guard on each side.
  * Whole-second origins line up both clocks, even when converting 44.1 kHz.
  * At 192 kHz, stereo float uses at most 9,216,000 source bytes per read. */
@@ -53,9 +83,7 @@ export async function pcmReader(
     const to = Math.min(info.frames, (base + 5) * info.sampleRate);
     if (from >= to) return null;
     const content = file.slice(info.start + from * info.align, info.start + to * info.align);
-    const part = new Blob([header(info, content.size), content, new Uint8Array(content.size & 1)]);
-    const bytes = await job.wait(part.arrayBuffer(), message);
-    const buffer = await job.wait(context.decodeAudioData(bytes), message);
+    const buffer = await decodeWindow(info, content, job, context, message);
     if (buffer.sampleRate !== sampleRate || !buffer.length || buffer.numberOfChannels !== info.channels)
       throw new Error(message);
     const start = origin * sampleRate;
