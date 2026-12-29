@@ -9,6 +9,8 @@ mod graph;
 pub(crate) mod interchange;
 mod mix;
 mod sources;
+#[cfg(any(feature = "desktop", test))]
+pub(crate) mod still;
 pub(crate) mod thumbnail;
 mod waveform;
 

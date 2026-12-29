@@ -57,6 +57,7 @@ pub fn run() {
             board_frames::board_frames_directory,
             commands::save_project,
             commands::export_document_cmd,
+            media::still::export_still,
             commands::probe_local_files,
             filmstrip::preview_sheet,
             preview::prepare_preview_proxy_cmd,
