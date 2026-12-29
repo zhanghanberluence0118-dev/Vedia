@@ -104,7 +104,8 @@ export async function probePaths(paths: string[]): Promise<Asset[]> {
 
 export async function parseStoryboardScript(text: string): Promise<Scene[]> {
   if (!isTauriEnv()) {
-    return [];
+    const { parseBrowserStoryboard } = await import("./browserDocuments");
+    return parseBrowserStoryboard(text);
   }
   return invoke<Scene[]>("parse_storyboard_script", { text });
 }
@@ -165,6 +166,15 @@ export async function exportDocumentDialog(project: Project, kind: "csv" | "srt"
   const name = `${project.name} - ${episode?.title ?? "本集"}`.replace(/[\\/:*?"<>|]/g, "_");
   const title = kind === "csv" ? "分镜清单" : kind === "retakes" ? "补镜清单" : "字幕";
   const ext = kind === "retakes" ? "csv" : kind;
+  if (!isTauriEnv()) {
+    const [{ renderBrowserDocument }, { downloadBlob, safeStem }] = await Promise.all([
+      import("./browserDocuments"),
+      import("./browserFiles"),
+    ]);
+    const fileName = safeStem(name) + " - " + title + "." + ext;
+    downloadBlob(renderBrowserDocument(project, kind), fileName);
+    return fileName;
+  }
   const outputPath = await save({
     title: "导出" + title,
     defaultPath: `${name} - ${title}.${ext}`,

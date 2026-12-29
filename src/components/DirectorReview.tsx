@@ -172,14 +172,11 @@ export function ReviewPanel({ review }: { review: ReviewControls }) {
   }, [focused, filter]);
 
   async function download() {
-    if (!isTauriEnv()) {
-      showToast("info", "请在桌面版导出补镜清单。");
-      return;
-    }
     setBusy("正在导出补镜清单…");
     try {
       const path = await exportDocumentDialog(useWorkbenchStore.getState().project, "retakes");
-      if (path) showToast("success", "已导出补镜清单到 " + path);
+      if (path)
+        showToast("success", (isTauriEnv() ? "已导出补镜清单到 " : "已请求下载补镜清单 ") + path);
     } catch (e) {
       showToast("error", errorMessage(e));
     } finally {
