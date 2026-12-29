@@ -68,3 +68,50 @@ test("小窗通知跟随抽屉，不遮挡导入按钮，关闭通知后输入�
   await page.keyboard.press("Escape");
   await expect(drawer).toHaveCount(0);
 });
+
+test("大屏静看时普通通知随控件收起，指针唤回后仍可撤销，错误和交付确认始终可见", async ({ page }) => {
+  await page.goto("/?example=late-tide");
+  await expect(page.getByLabel("工程名称")).toHaveValue("晚潮");
+  await page.mouse.move(320, 360);
+  await page.keyboard.press("f");
+  const stage = page.getByRole("region", { name: "节目监视器" });
+  await expect(stage).toHaveAttribute("data-cinema", "true");
+  await page.keyboard.press("Space");
+  await page.evaluate(async () => {
+    const { useWorkbenchStore: s } = await import("/src/store/useWorkbenchStore.ts");
+    s.setState({
+      toast: { type: "success", text: "已加入 4 个镜头", undoProject: s.getState().project },
+    });
+  });
+  const note = page.locator(".vd-notice");
+  await expect(note).toBeVisible();
+  await expect(stage).toHaveAttribute("data-idle", "true");
+  await expect(note).toBeHidden();
+  await expect(note).toHaveCount(1);
+  await page.mouse.move(360, 375);
+  const undo = note.getByRole("button", { name: "撤销" });
+  await expect(undo).toBeVisible();
+  await undo.focus();
+  await expect(stage).toHaveAttribute("data-idle", "true");
+  await expect(undo).toBeVisible();
+  await undo.evaluate((el) => (el as HTMLElement).blur());
+  await expect(note).toBeHidden();
+  await page.evaluate(async () => {
+    const { useWorkbenchStore: s } = await import("/src/store/useWorkbenchStore.ts");
+    s.getState().showToast("error", "原片缺失");
+  });
+  await expect(note).toBeVisible();
+  await expect(note).toContainText("原片缺失");
+  await page.evaluate(async () => {
+    const { useWorkbenchStore: s } = await import("/src/store/useWorkbenchStore.ts");
+    s.getState().showToast("info", "请确认下载", {
+      label: "已收到文件",
+      project: s.getState().project,
+      run() {},
+    });
+  });
+  await expect(note.getByRole("button", { name: "已收到文件" })).toBeVisible();
+  await expect(stage).toHaveAttribute("data-idle", "true");
+  await page.keyboard.press("Escape");
+  await expect(note).toBeVisible();
+});

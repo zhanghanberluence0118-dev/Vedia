@@ -72,6 +72,7 @@ export function Notices() {
         <div
           role={toast.type === "error" ? "alert" : "status"}
           className={"vd-notice vd-glass is-" + toast.type}
+          data-action={toast.action ? true : undefined}
           onPointerEnter={() => setHover(true)}
           onPointerLeave={() => setHover(false)}
           onFocus={() => setFocused(true)}
