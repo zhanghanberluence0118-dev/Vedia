@@ -189,12 +189,12 @@ function decoded(path: string, stream: string, ...args: string[]) {
     { maxBuffer: 4 * 1024 * 1024 },
   );
 }
-function frames(path: string) {
+function frames(path: string, filters = "") {
   const bytes = decoded(
     path,
     "0:v",
     "-vf",
-    "scale=8:8",
+    filters + "scale=8:8",
     "-fps_mode",
     "passthrough",
     "-f",
@@ -328,6 +328,67 @@ test("静音和范围外素材不触发解析，确实没有声音时只生成 V
   expect(await save(page, p, path, { startUs: 800_000, endUs: 2_000_000 })).toEqual(["still.png"]);
   expect(probe(path).streams.map((s: { codec_name: string }) => s.codec_name)).toEqual(["vp8"]);
   expect(frames(path).colors).toBe("K".repeat(15) + "C".repeat(15));
+  expect(requests).toEqual([]);
+});
+
+test("可变帧率的跨切点保帧与桌面滤镜逐帧相同，解码暂时空白会重试", async ({ page }, info) => {
+  const source = info.outputPath("bars.mp4"),
+    path = info.outputPath("held.webm");
+  const color = (name: string, duration: number) => [
+    "-f",
+    "lavfi",
+    "-i",
+    "color=c=" + name + ":s=160x90:r=100:d=" + duration,
+  ];
+  execFileSync("ffmpeg", [
+    "-v",
+    "error",
+    "-y",
+    ...color("red", 0.35),
+    ...color("lime", 0.42),
+    ...color("blue", 0.43),
+    "-filter_complex",
+    "[0:v][1:v][2:v]concat=n=3:v=1:a=0,select='eq(n,0)+eq(n,35)+eq(n,77)+eq(n,119)'[v]",
+    "-map",
+    "[v]",
+    "-fps_mode",
+    "vfr",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "ultrafast",
+    "-threads",
+    "1",
+    source,
+  ]);
+  const requests = await offline(page, [source]);
+  const p = example();
+  p.assets[0].has_audio = false;
+  p.episodes[0].bgm_clips[0].muted = true;
+  p.episodes[0].scenes[0].shots[0].voice_takes[0].muted = true;
+  await page.evaluate(() => {
+    const draw = CanvasRenderingContext2D.prototype.drawImage;
+    const seeks: number[] = [];
+    Object.assign(window, { seeks });
+    CanvasRenderingContext2D.prototype.drawImage = function (...args: Parameters<typeof draw>) {
+      const source = args[0];
+      if (source instanceof HTMLVideoElement) {
+        seeks.push(Math.round(source.currentTime * 1000));
+        if (seeks.length === 2) return; // Simulate one seeked event ahead of the decoder.
+      }
+      draw.apply(this, args);
+    } as typeof draw;
+  });
+  await save(page, p, path, { startUs: 0, endUs: 800_000 });
+  const native = frames(
+    source,
+    "setpts=PTS-STARTPTS,trim=end=1.0,fps=25:eof_action=pass,tpad=stop_mode=clone:stop=-1,trim=start_frame=5:end_frame=25,setpts=PTS-STARTPTS,",
+  );
+  expect(native.colors).toBe("R".repeat(4) + "G".repeat(10) + "B".repeat(6));
+  expect(frames(path).colors).toBe(native.colors);
+  const seeks = await page.evaluate(() => (window as any).seeks as number[]);
+  expect([...new Set(seeks)]).toEqual([1, 351, 771]);
+  expect(seeks.length).toBeGreaterThan(3);
   expect(requests).toEqual([]);
 });
 
@@ -504,5 +565,50 @@ test("丢失原件、容器伪装、声音过短或编码器不支持时拒绝�
   expect(errors[3]).toContain("Opus");
   expect(errors[4]).toContain("VP8");
   await expect(page.locator("[data-frame-decoder]")).toHaveCount(0);
+  expect(requests).toEqual([]);
+});
+
+test("长原片尾段只读取索引和目标帧，不将整段视频拷进 JavaScript", async ({ page }, info) => {
+  const [raw] = sources(info);
+  const source = info.outputPath("loop.mp4");
+  execFileSync("ffmpeg", [
+    "-v",
+    "error",
+    "-y",
+    "-stream_loop",
+    "299",
+    "-i",
+    raw,
+    "-map",
+    "0:v",
+    "-c:v",
+    "copy",
+    "-an",
+    "-movflags",
+    "+faststart",
+    source,
+  ]);
+  const requests = await offline(page, [source]);
+  const p = example();
+  Object.assign(p.assets[0], {
+    file_name: "loop.mp4",
+    source_path: "loop.mp4",
+    duration_us: 360_000_000,
+    has_audio: false,
+  });
+  const shot = p.episodes[0].scenes[0].shots[0];
+  Object.assign(shot.picture_takes[0], { trim_in_us: 0, trim_out_us: 360_000_000 });
+  await page.evaluate(() => {
+    const { files } = window as unknown as Host;
+    const movie = files.get("loop.mp4")!;
+    const read = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = function () {
+      if (this.size >= movie.size) throw new Error("unexpected full-file read");
+      return read.call(this);
+    };
+  });
+  const path = info.outputPath("late.webm");
+  expect(await save(page, p, path, { startUs: 352_200_000, endUs: 353_000_000 })).toEqual(["loop.mp4"]);
+  expect(frames(path).colors).toBe("G".repeat(5) + "B".repeat(10) + "R".repeat(5));
   expect(requests).toEqual([]);
 });

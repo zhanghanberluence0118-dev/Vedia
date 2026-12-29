@@ -26,7 +26,7 @@ async function decode(
   }
   if (file.size > maxEncodedBytes || asset.duration_us > maxAudioUs)
     throw new Error(label + "无法分段解码且超过 3 分钟或 96 MiB，请缩短原件或使用桌面版。");
-  const duration = await withMedia(asset, job, false, async (el) => el.duration);
+  const duration = await withMedia(asset, job, async (el) => el.duration);
   if (duration * 1e6 > maxAudioUs + 1000)
     throw new Error(label + "音频超过 3 分钟，请缩短原件或使用桌面版。");
   const bytes = await job.wait(file.arrayBuffer(), "无法完整读取" + label + "。");

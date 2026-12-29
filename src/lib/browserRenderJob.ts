@@ -139,13 +139,16 @@ export class RenderJob {
         throw new Error("缺少素材" + label + "，请重新连接原文件。");
       if (asset.kind === "image" && file.size > 32 * MiB)
         throw new Error(label + "超过 32 MiB，请使用较小的图片或桌面版。");
+      const input =
+        file instanceof File ? file : new File([file], asset.file_name, { type: file.type });
       const media = await this.wait(
-        mediaSource(new File([file], asset.file_name, { type: file.type }), asset.kind),
+        mediaSource(input, asset.kind),
         label + "的文件内容与素材类型不符，无法导出。",
       );
       if (audio.has(path) && media.size > maxEncodedBytes && media.type !== "audio/wav")
         throw new Error(label + "含声音且超过 96 MiB，浏览器无法整段解码，请缩短原件或使用桌面版。");
-      this.files.set(path, media);
+      // Keep the native File or original Blob for random access where possible.
+      this.files.set(path, media.type === file.type ? file : media);
       await this.step((5 * this.files.size) / required.size);
     }
   }
@@ -153,5 +156,11 @@ export class RenderJob {
   source(asset: Asset) {
     this.check();
     return this.files.get(asset.source_path)!;
+  }
+
+  release() {
+    // Native decodeAudioData may settle after cancellation. That completion
+    // must not retain references to the whole project's source media.
+    this.files.clear();
   }
 }

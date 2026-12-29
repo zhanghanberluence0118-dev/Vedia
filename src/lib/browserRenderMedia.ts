@@ -4,7 +4,7 @@ import type { RenderJob } from "./browserRenderJob";
 
 async function event(
   el: HTMLVideoElement,
-  name: "loadedmetadata" | "loadeddata" | "seeked",
+  name: "loadedmetadata" | "seeked",
   start: () => void,
   job: RenderJob,
   message: string,
@@ -49,14 +49,15 @@ export function seekFrame(video: HTMLVideoElement, seconds: number, job: RenderJ
 export async function withMedia<T>(
   asset: Asset,
   job: RenderJob,
-  picture: boolean,
   read: (video: HTMLVideoElement) => Promise<T>,
 ) {
   const file = job.source(asset);
   const video = document.createElement("video");
   video.muted = true;
   video.playsInline = true;
-  video.preload = picture ? "auto" : "metadata";
+  // Seek as soon as the container clock is available. Eagerly decoding
+  // the beginning of a large Blob can make a later marked range unseekable.
+  video.preload = "metadata";
   const unmount = mountFrameDecoder(video);
   const error = "无法读取「" + asset.file_name + "」的画面或时长，请检查文件或改用桌面版。";
   let url = "";
@@ -64,7 +65,7 @@ export async function withMedia<T>(
     url = URL.createObjectURL(file);
     await event(
       video,
-      picture ? "loadeddata" : "loadedmetadata",
+      "loadedmetadata",
       () => {
         video.src = url;
       },

@@ -2,6 +2,7 @@ import type { Asset } from "../types/vedia";
 import type { RenderJob } from "./browserRenderJob";
 import { seekFrame, withMedia } from "./browserRenderMedia";
 import { maxSourcePixels, type BrowserRenderPlan, type RenderTimeline } from "./browserRenderPlan";
+import { frameAnchor } from "./browserRenderTiming";
 import type { PicturePacket } from "./browserRenderWebm";
 
 export function pictureConfig({ width, height, fps }: BrowserRenderPlan): VideoEncoderConfig {
@@ -43,19 +44,46 @@ function paint(
   return true;
 }
 
+function capture(video: HTMLVideoElement) {
+  if (video.readyState < 2) return;
+  try {
+    return new VideoFrame(video);
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === "InvalidStateError")) throw error;
+  }
+}
+
 async function paintFrame(
   ctx: CanvasRenderingContext2D,
   video: HTMLVideoElement,
   job: RenderJob,
   message: string,
+  target: number,
+  previous?: number,
 ) {
-  // A decoder under load can briefly return an empty frame after seeked.
-  // Yield only for these misses, and never emit a blank substitute.
+  // A decoder under load can briefly return an empty or previous picture
+  // after seeked. On WebKit, a frame may have no duration. Give a repeated
+  // timestamp time to settle before accepting a legitimately held frame.
   for (const delay of [0, 4, 8, 16, 32, 64, 128]) {
     if (delay) await job.wait(new Promise<void>((done) => setTimeout(done, delay)), message);
     job.check();
     if (video.error) break;
-    if (video.readyState >= 2 && paint(ctx, video, video.videoWidth, video.videoHeight, true)) return;
+    const frame = capture(video);
+    if (!frame) continue;
+    try {
+      if (frame.duration) {
+        if (frame.timestamp + frame.duration < target * 1e6 - 200) continue;
+      } else if (
+        delay < 16 &&
+        (frame.timestamp === previous ||
+          (previous === undefined && frame.timestamp < target * 1e6 - 1000))
+      ) {
+        continue;
+      }
+      if (paint(ctx, video, video.videoWidth, video.videoHeight, true)) return frame.timestamp;
+    } finally {
+      frame.close();
+    }
   }
   throw new Error(message);
 }
@@ -125,17 +153,26 @@ export async function renderPictures(timeline: RenderTimeline, job: RenderJob) {
       const { asset } = clip;
       if (asset?.kind === "video") {
         const message = "无法读取「" + asset.file_name + "」的选定画面，请检查文件或使用桌面版。";
-        await withMedia(asset, job, true, async (video) => {
+        const anchor = await job.wait(frameAnchor(job.source(asset)), message);
+        await withMedia(asset, job, async (video) => {
           if (video.duration * 1e6 + 1000 < clip.requiredEndUs) throw new Error(message);
           const stop = Math.min(video.duration, clip.sourceEndUs / 1e6);
+          let last = -1;
+          const initial = capture(video);
+          let previous = initial?.timestamp;
+          initial?.close();
           for (let i = 0; i < clip.frames; i++) {
             // Sample the CFR cell center from the source origin, matching
             // the desktop fps filter even when a VFR frame spans the cut.
             const center = (clip.sourceFrame + i + 0.5) / fps;
-            const target = Math.max(0, Math.min(stop, center) - 0.000001);
-            await seekFrame(video, target, job, message);
-            if (Math.abs(video.currentTime - target) > 1 / fps) throw new Error(message);
-            await paintFrame(ctx, video, job, message);
+            const sample = Math.max(0, Math.min(stop, center) - 0.000001);
+            const target = anchor ? anchor(sample) : sample;
+            if (target !== last) {
+              await seekFrame(video, target, job, message);
+              if (Math.abs(video.currentTime - target) > 1 / fps) throw new Error(message);
+              previous = await paintFrame(ctx, video, job, message, target, previous);
+              last = target;
+            }
             await encode(i === 0);
           }
         });
