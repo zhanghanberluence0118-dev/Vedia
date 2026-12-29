@@ -13,6 +13,8 @@ pub mod filmstrip;
 mod finder;
 pub mod import_folders;
 pub mod media;
+#[cfg(any(test, all(feature = "desktop", target_os = "macos")))]
+mod menu;
 pub mod model;
 pub mod preview;
 pub mod project_io;
@@ -29,7 +31,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init());
     #[cfg(target_os = "macos")]
-    let builder = builder.manage(finder::Requests::default());
+    let builder = menu::macos::configure(builder.manage(finder::Requests::default()));
     let app = builder
         .invoke_handler(tauri::generate_handler![
             commands::get_toolchain_status,
@@ -44,6 +46,8 @@ pub fn run() {
             finder::macos::pending_document,
             #[cfg(target_os = "macos")]
             finder::macos::acknowledge_document,
+            #[cfg(target_os = "macos")]
+            menu::macos::edit_context,
             commands::open_project,
             example::open_example_project,
             board_frames::persist_board_frames,
