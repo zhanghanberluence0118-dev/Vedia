@@ -126,3 +126,49 @@ test("读入、另存与恢复只发布一致的保存状态，已过期的保�
     stop();
   }
 });
+
+test("同一批次添加 2000 个候选只记一次历史，复用原件编号，保留自定义标题", () => {
+  const p = blankProject();
+  get().loadProject(p, null);
+  const shot = sceneOf(p).shots[0];
+  const make = (i: number): Asset => ({
+    id: "roll-" + i,
+    kind: "image",
+    file_name: i + ".png",
+    source_path: "/camera/" + i + ".png",
+    thumbnail_path: null,
+    has_audio: false,
+    width: 720,
+    height: 1280,
+    duration_us: 3_000_000,
+  });
+  get().attachAssetsToShot(shot.id, "picture", [make(-1), make(-2)]);
+  const list = sceneOf(get().project).shots[0].picture_takes;
+  get().updateTake(shot.id, "picture", list[0].id, { label: "V8" });
+  get().updateTake(shot.id, "picture", list[1].id, { label: "B240" });
+  const before = get().project,
+    size = get().undoStack.length;
+  const assets = Array.from({ length: 2000 }, (_, i) => make(i));
+  get().attachAssetsToShot(shot.id, "picture", [
+    ...assets,
+    { ...make(1), duration_us: 8_000_000 },
+    make(-2),
+  ]);
+  const after = get().project;
+  const current = sceneOf(after).shots[0];
+  expect(get().undoStack.length).toBe(size + 1);
+  expect(after.assets).toHaveLength(2002);
+  expect(current.picture_takes).toHaveLength(2004);
+  expect(current.picture_takes.slice(0, 3).map((t) => t.label)).toEqual(["V8", "B240", "v9"]);
+  expect(current.picture_takes.at(-2)).toMatchObject({
+    asset_id: "roll-1",
+    label: "v2009",
+    trim_out_us: 3_000_000,
+  });
+  expect(current.active_picture_id).toBe(current.picture_takes.at(-1)!.id);
+  expect(current.picture_takes.at(-1)!.asset_id).toBe("roll--2");
+  get().undo();
+  expect(get().project).toBe(before);
+  get().redo();
+  expect(get().project).toBe(after);
+});

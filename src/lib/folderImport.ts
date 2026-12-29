@@ -157,6 +157,18 @@ export function prepareImports(
   });
 }
 
+// Only numbered labels participate. A custom title such as “A93” must
+// not jump the next v-number forward or turn it into NaN/Infinity.
+export function lastTakeNumber(takes: readonly Take[]) {
+  let last = 0;
+  for (const take of takes) {
+    const value = Number(/^v(\d+)$/i.exec(take.label)?.[1]);
+    if (Number.isSafeInteger(value) && value > last && value < Number.MAX_SAFE_INTEGER - 1_000_000)
+      last = value;
+  }
+  return last;
+}
+
 // One store mutation for all selections. A newly filled empty slot starts
 // on the first naturally sorted take, and existing choices remain intact.
 export function addImports(project: Project, batch: ShotAsset[]) {
@@ -173,9 +185,7 @@ export function addImports(project: Project, batch: ShotAsset[]) {
       ids.add(asset.id);
     }
     const list = slot === "picture" ? shot.picture_takes : shot.voice_takes;
-    const version =
-      next.get(list) ??
-      list.reduce((max, t) => Math.max(max, Number(/^v(\d+)$/i.exec(t.label)?.[1]) || 0), 0) + 1;
+    const version = next.get(list) ?? lastTakeNumber(list) + 1;
     next.set(list, version + 1);
     const take: Take = {
       id: uid(),

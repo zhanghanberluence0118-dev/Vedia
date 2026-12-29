@@ -9,7 +9,7 @@ import {
 } from "../lib/shotSelection";
 import { freeze, produce } from "immer";
 import { placeBoard, type BoardSettings } from "../lib/boardPlacement";
-import { addImports, type ShotAsset } from "../lib/folderImport";
+import { addImports, lastTakeNumber, type ShotAsset } from "../lib/folderImport";
 import { validTrim, type SourceTrim } from "../lib/source";
 import type { DialogueChange } from "../lib/subtitles";
 import { trimPlan, type TrimRequest } from "../lib/trim";
@@ -1022,29 +1022,41 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set((state) =>
       mutateProject(state, slot === "picture" ? "导入画面" : "导入配音", (p) => {
         const shot = findShot(p, shotId);
-        if (!shot) return;
-        for (const asset of assets) {
-          if (!p.assets.some((a) => a.id === asset.id)) {
-            p.assets.push(asset);
+        if (!shot || !assets.length) return;
+        const list = slot === "picture" ? shot.picture_takes : shot.voice_takes;
+        let version = lastTakeNumber(list);
+        // The previous revision has a cached media index. Only track new
+        // IDs for this gesture, even with thousands of existing originals.
+        const existing = indexAssets(state.project.assets);
+        const incoming = new Map<string, Asset>();
+        const created_at = new Date().toISOString();
+        const batch: Take[] = [];
+        for (const candidate of assets) {
+          let asset = existing.get(candidate.id) ?? incoming.get(candidate.id);
+          if (!asset) {
+            asset = candidate;
+            incoming.set(asset.id, asset);
           }
-          const list = slot === "picture" ? shot.picture_takes : shot.voice_takes;
-          const take: Take = {
+          batch.push({
             id: uid(),
             asset_id: asset.id,
-            label: `v${1 + list.reduce((max, t) => Math.max(max, Number(t.label.slice(1)) || 0), 0)}`,
+            label: "v" + ++version,
             trim_in_us: 0,
             trim_out_us: asset.duration_us,
             volume: 1.0,
             rating: "normal",
             note: "",
-            created_at: new Date().toISOString(),
-          };
-          list.push(take);
-          if (slot === "picture") {
-            shot.active_picture_id = take.id;
-          } else {
-            shot.active_voice_id = take.id;
-          }
+            created_at,
+          });
+        }
+        for (const asset of incoming.values()) p.assets.push(asset);
+        const last = batch[batch.length - 1].id;
+        if (slot === "picture") {
+          shot.picture_takes = list.concat(batch);
+          shot.active_picture_id = last;
+        } else {
+          shot.voice_takes = list.concat(batch);
+          shot.active_voice_id = last;
         }
       }),
     ),
