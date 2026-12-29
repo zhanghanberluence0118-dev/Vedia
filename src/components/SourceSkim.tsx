@@ -1,8 +1,9 @@
 import { useEffect, useRef, type PointerEvent } from "react";
 import { hasBlockingModal } from "./Modal";
+import { mountFrameDecoder } from "../lib/browserMediaFrame";
 import { formatTimecode } from "../lib/time";
 
-// At most one silent, detached decoder in the entire version pool. Defer its
+// At most one silent, hidden decoder in the entire version pool. Defer its
 // creation so crossing a grid of thumbnails doesn't open every source.
 type Preview = { host: HTMLSpanElement; move: (fraction: number) => void; stop: () => void };
 let current: Preview | null = null;
@@ -10,6 +11,7 @@ let current: Preview | null = null;
 function open(host: HTMLSpanElement, url: string, start: number, end: number, immediate: boolean) {
   current?.stop();
   let video: HTMLVideoElement | null = null;
+  let unmount: (() => void) | undefined;
   let canvas: HTMLCanvasElement | null = null;
   let raf = 0;
   let target = start;
@@ -38,6 +40,7 @@ function open(host: HTMLSpanElement, url: string, start: number, end: number, im
       video.pause();
       video.removeAttribute("src");
       video.load();
+      unmount?.();
       video = null;
     }
     if (canvas) {
@@ -124,6 +127,7 @@ function open(host: HTMLSpanElement, url: string, start: number, end: number, im
     video.onloadeddata = schedule;
     video.onseeked = schedule;
     video.onerror = stop;
+    unmount = mountFrameDecoder(video);
     video.src = url;
   }
   document.addEventListener("visibilitychange", stop);
