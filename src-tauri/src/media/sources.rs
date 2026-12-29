@@ -173,6 +173,12 @@ impl Sources {
         Ok(())
     }
 
+    pub(super) fn details(&self, asset: &Asset) -> Option<&details::Details> {
+        self.0
+            .get(Path::new(&asset.source_path))
+            .and_then(|source| source.details.as_ref())
+    }
+
     pub(super) fn verify_inputs<'a>(
         &self,
         inputs: impl Iterator<Item = &'a Asset>,

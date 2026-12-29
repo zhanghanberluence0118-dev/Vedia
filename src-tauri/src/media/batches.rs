@@ -125,6 +125,11 @@ impl Renderer<'_> {
                 "yuv420p",
             ],
         );
+        // The scaler groups both BT.601 variants internally. Keep the
+        // source's original matrix identifier in the encoded stream.
+        if let Some(first) = self.plan.first_video() {
+            args.extend_from_slice(&first.color_options);
+        }
         if self.encoder != H264Encoder::X264 {
             // Avoid reordered timestamps clipping the last frame on macOS.
             add(args, self.encoder.acceleration());
@@ -211,11 +216,14 @@ impl Renderer<'_> {
                 &format!("{}x{}", s.width, s.height),
                 "-framerate",
                 &plan.rate,
-                "-i",
-                "pipe:0",
-                "-an",
             ],
         );
+        // Raw pixels do not carry color tags. Match the first visible
+        // picture used by the single-graph concat filter.
+        if let Some(first) = plan.first_video() {
+            args.extend_from_slice(&first.color_options);
+        }
+        add(&mut args, &["-i", "pipe:0", "-an"]);
         self.video_codec(&mut args);
         args.push(video.to_string_lossy().into_owned());
 

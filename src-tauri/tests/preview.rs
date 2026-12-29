@@ -39,7 +39,7 @@ fn probe(path: &Path) -> serde_json::Value {
     let result = Command::new(resolve_binary("ffprobe").unwrap())
         .args([
             "-v", "error", "-show_entries",
-            "stream=codec_name,pix_fmt,width,height,has_b_frames,channels:frame=media_type,best_effort_timestamp_time",
+            "stream=codec_name,pix_fmt,width,height,has_b_frames,channels,color_space,color_range,color_transfer,color_primaries:frame=media_type,best_effort_timestamp_time",
             "-of", "json",
         ])
         .arg(path)
@@ -799,4 +799,73 @@ fn cancelling_a_cold_preflight_does_not_start_a_render() {
     assert_eq!(result.unwrap_err().code, "cancelled");
     assert_eq!(fs::read_dir(&temp.0).unwrap().count(), before);
     assert_eq!(fs::read(&output).unwrap(), b"approved");
+}
+
+#[test]
+fn a_color_matrix_change_at_a_batch_boundary_matches_a_two_shot_edit() {
+    let temp = Temp::new();
+    let mut project = Project::new("色彩矩阵", "16:9", "10/1");
+    project.settings.width = 320;
+    project.settings.height = 180;
+    // Identical YUV codes with different input matrices must be interpreted
+    // consistently even if the second source starts a separate FFmpeg job.
+    for matrix in ["bt709", "smpte170m"] {
+        let path = temp.0.join(format!("{matrix}.mkv"));
+        assert!(ffmpeg().args([
+            "-f", "lavfi", "-i",
+            &format!("color=c=red:s=320x180:r=24:d=2,setparams=colorspace={matrix}:range=tv:color_primaries={matrix}:color_trc={matrix}"),
+            "-c:v", "ffv1", "-threads:v", "1"
+        ]).arg(&path).status().unwrap().success());
+        project.assets.push(probe_asset(&path, &temp.0).unwrap());
+    }
+    let mut render = |dense| {
+        let spans = if dense {
+            vec![100_000; 20]
+        } else {
+            vec![1_600_000, 400_000]
+        };
+        project.episodes[0].scenes[0].shots = spans
+            .into_iter()
+            .enumerate()
+            .map(|(i, span)| {
+                let index = usize::from(i >= if dense { 16 } else { 1 });
+                let mut shot = Shot::new(i as u32 + 1, "红色");
+                let take = Take {
+                    id: new_id(),
+                    asset_id: project.assets[index].id.clone(),
+                    label: "原片".into(),
+                    trim_in_us: 0,
+                    trim_out_us: span,
+                    volume: 1.0,
+                    muted: false,
+                    rating: TakeRating::Normal,
+                    note: String::new(),
+                    created_at: String::new(),
+                };
+                shot.active_picture_id = Some(take.id.clone());
+                shot.picture_takes.push(take);
+                shot
+            })
+            .collect();
+        let out = temp.0.join(if dense { "分批.mp4" } else { "两镜.mp4" });
+        export_mp4(&project, &out).unwrap();
+        let info = probe(&out);
+        (decode_luma(&out), info["streams"][0].clone())
+    };
+    let (reference, expected) = render(false);
+    let (actual, stream) = render(true);
+    assert_eq!(reference.len(), 20);
+    assert_eq!(actual.len(), 20);
+    assert!(reference[0].abs_diff(reference[16]) > 8, "{reference:?}");
+    for (x, y) in reference.iter().zip(&actual) {
+        assert!(x.abs_diff(*y) <= 5, "{reference:?} vs {actual:?}");
+    }
+    for tag in [
+        "color_space",
+        "color_range",
+        "color_transfer",
+        "color_primaries",
+    ] {
+        assert_eq!(expected[tag], stream[tag], "{tag}: {expected} vs {stream}");
+    }
 }

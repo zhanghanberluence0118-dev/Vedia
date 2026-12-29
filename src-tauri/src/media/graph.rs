@@ -182,6 +182,15 @@ impl<'a> Plan<'a> {
             - self.sample_at(self.shots[batch.start].timeline_start_us)
     }
 
+    pub fn first_video(&self) -> Option<&super::details::Details> {
+        self.clips
+            .iter()
+            .position(|clip| clip.frames > 0)
+            .and_then(|index| self.shots[index].picture_asset.as_ref())
+            .filter(|asset| asset.kind == AssetKind::Video)
+            .and_then(|asset| self.sources.details(asset))
+    }
+
     pub fn has_clip_audio(&self) -> bool {
         self.clips
             .iter()
@@ -249,8 +258,13 @@ impl<'a> Plan<'a> {
             ..
         } = self.settings;
         let rate = &self.rate;
+        // Every producer shares the first visible picture's YUV matrix
+        // and range. Otherwise a later batch can choose its own defaults.
+        let conversion = self
+            .first_video()
+            .map_or("", |video| video.scale_options.as_str());
         let scale = format!(
-            "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
+            "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2{conversion},pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
         );
         for i in batch {
             let shot = &self.shots[i];
