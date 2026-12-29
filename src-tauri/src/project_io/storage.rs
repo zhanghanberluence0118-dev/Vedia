@@ -1,4 +1,4 @@
-use super::paths;
+use super::{paths, write};
 use crate::{
     error::VediaError,
     model::{Project, SCHEMA_VERSION},
@@ -6,9 +6,11 @@ use crate::{
     timeutil::now_iso,
 };
 use std::{
+    collections::VecDeque,
     fs,
     io::{self, BufRead, BufReader, Read},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 fn unreadable(error: io::Error) -> VediaError {
@@ -28,7 +30,7 @@ fn wrong_type() -> VediaError {
     )
 }
 
-fn bytes(path: &Path) -> Result<Vec<u8>, VediaError> {
+pub(super) fn bytes(path: &Path) -> Result<Vec<u8>, VediaError> {
     if !path.metadata().map_err(unreadable)?.is_file() {
         return Err(wrong_type());
     }
@@ -72,7 +74,7 @@ fn unsupported(version: u32) -> VediaError {
     VediaError::new("unsupported_schema",format!("工程版本为 {version}，当前支持版本 {SCHEMA_VERSION}。请保留原文件并使用匹配的 Vedia 打开。"))
 }
 
-fn decode(data: &[u8]) -> Result<Project, VediaError> {
+pub(super) fn decode(data: &[u8]) -> Result<Project, VediaError> {
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     let project: Project = serde_json::from_slice(data).map_err(|error| {
         if error.is_data() {
@@ -116,6 +118,27 @@ fn decode(data: &[u8]) -> Result<Project, VediaError> {
     Ok(project)
 }
 
+// Save commands may deliver successive snapshots with the same editor
+// timestamp. Track the exact bytes we last opened or wrote instead, and
+// serialize local opens/saves so an older read can't replace a newer entry.
+type Versions = VecDeque<(PathBuf, u64)>;
+static RECENT: Mutex<Versions> = Mutex::new(VecDeque::new());
+
+fn identity(path: &Path) -> PathBuf {
+    path.canonicalize()
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_owned())
+}
+
+fn remember(versions: &mut Versions, path: &Path, data: &[u8]) {
+    let key = identity(path);
+    versions.retain(|(known, _)| *known != key);
+    if versions.len() == 64 {
+        versions.pop_front();
+    }
+    versions.push_back((key, write::version(data)));
+}
+
 pub fn load_project_file(path: &Path) -> Result<Project, VediaError> {
     // If a project was opened through a shortcut, media belongs to the
     // actual document's folder, never a same-named folder beside the link.
@@ -126,19 +149,31 @@ pub fn load_project_file(path: &Path) -> Result<Project, VediaError> {
     } else {
         path
     };
-    let mut project = decode(&bytes(path)?)?;
+    let mut versions = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+    let data = bytes(path)?;
+    let mut project = decode(&data)?;
     paths::open(&paths::parent(path)?, &mut project)?;
+    remember(&mut versions, path, &data);
     Ok(project)
 }
 
 pub fn save_project_file(path: &Path, project: &mut Project) -> Result<(), VediaError> {
-    crate::documents::protect_sources(project, path)?;
+    let mut versions = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+    let key = identity(path);
+    let expected = versions
+        .iter()
+        .find(|(known, _)| *known == key)
+        .map(|(_, v)| *v);
+    let base = paths::parent(path)?;
     let mut disk = project.clone();
     disk.updated_at = now_iso();
-    paths::for_disk(&paths::parent(path)?, &mut disk)?;
+    paths::open(&base, &mut disk)?;
+    let target = write::Target::prepare(path, &disk, expected)?;
+    paths::for_disk(&base, &mut disk);
     let data = serde_json::to_vec_pretty(&disk)
         .map_err(|_| VediaError::new("serialize_error", "工程数据无法保存。请检查最近的修改。"))?;
-    crate::documents::write_document(path, &data)?;
+    target.publish(&data)?;
+    remember(&mut versions, path, &data);
     project.updated_at = disk.updated_at;
     Ok(())
 }

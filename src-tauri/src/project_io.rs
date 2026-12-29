@@ -1,5 +1,6 @@
 mod paths;
 mod storage;
+mod write;
 
 use crate::model::{Scene, Shot};
 use crate::timeutil::new_id;

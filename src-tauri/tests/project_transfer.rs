@@ -192,3 +192,109 @@ fn document_diagnostics_are_localised_and_never_rewrite_an_input() {
         assert_eq!(fs::read(&path).unwrap(), data);
     }
 }
+
+#[test]
+fn successful_rapid_saves_remember_disk_bytes_and_detect_a_same_size_external_edit() {
+    let root = Folder::new();
+    let (file, _) = transfer(&root.0);
+    let mut project = load_project_file(&file).unwrap();
+    let snapshot_time = project.updated_at.clone();
+    for i in 0..12 {
+        // An IPC call can carry the previous editor timestamp after the
+        // last disk write or undo. It is not a reliable conflict detector.
+        project.updated_at = snapshot_time.clone();
+        project.name = format!("甲组 {i}");
+        save_project_file(&file, &mut project).unwrap();
+    }
+    let timestamp = file.metadata().unwrap().modified().unwrap();
+    let previous = fs::read_to_string(&file).unwrap();
+    let external = previous.replace("甲组", "乙组");
+    assert_eq!(previous.len(), external.len());
+    fs::write(&file, &external).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(timestamp)
+        .unwrap();
+    project.updated_at = "2024-04-15T14:20:00Z".into();
+    assert_eq!(
+        save_project_file(&file, &mut project).unwrap_err().code,
+        "project_changed"
+    );
+    assert_eq!(project.updated_at, "2024-04-15T14:20:00Z");
+    assert_eq!(fs::read_to_string(&file).unwrap(), external);
+    let copy = file.with_file_name("并行剪辑.vedia.json");
+    save_project_file(&copy, &mut project).unwrap();
+    assert_eq!(load_project_file(&copy).unwrap().name, "甲组 11");
+    let mut reopened = load_project_file(&file).unwrap();
+    assert_eq!(reopened.name, "乙组 11");
+    reopened.name = "已核对".into();
+    save_project_file(&file, &mut reopened).unwrap();
+    assert_eq!(load_project_file(&file).unwrap().name, "已核对");
+}
+
+#[test]
+fn media_thumbnails_and_existing_non_projects_are_never_save_targets() {
+    let root = Folder::new();
+    let (file, _) = transfer(&root.0);
+    let mut project = load_project_file(&file).unwrap();
+    let asset = project.assets[0].clone();
+    for destination in [&asset.source_path, asset.thumbnail_path.as_ref().unwrap()] {
+        let path = Path::new(destination);
+        let original = fs::read(path).unwrap();
+        let err = save_project_file(path, &mut project).unwrap_err();
+        assert_eq!(err.code, "source_conflict");
+        assert_eq!(fs::read(path).unwrap(), original);
+        let offline = path.with_extension("offline");
+        fs::rename(path, &offline).unwrap();
+        assert_eq!(
+            save_project_file(path, &mut project).unwrap_err().code,
+            "source_conflict"
+        );
+        assert!(!path.exists());
+        fs::rename(offline, path).unwrap();
+    }
+    let other = file.with_file_name("笔记.json");
+    let bytes = br#"{"notes":"another document"}"#;
+    fs::write(&other, bytes).unwrap();
+    assert_eq!(
+        save_project_file(&other, &mut project).unwrap_err().code,
+        "existing_file"
+    );
+    assert_eq!(fs::read(other).unwrap(), bytes);
+    originals(&project);
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_links_project_shortcuts_and_read_only_projects_stay_intact() {
+    use std::os::unix::fs::symlink;
+    let root = Folder::new();
+    let (file, _) = transfer(&root.0);
+    let mut project = load_project_file(&file).unwrap();
+    project.name = "只改内存".into();
+    let link = root.0.join("剪辑.json");
+    symlink(&file, &link).unwrap();
+    assert_eq!(
+        save_project_file(&link, &mut project).unwrap_err().code,
+        "project_path"
+    );
+    assert!(link.is_symlink());
+    let alias = root.0.join("同一文件.json");
+    fs::hard_link(&project.assets[0].source_path, &alias).unwrap();
+    assert_eq!(
+        save_project_file(&alias, &mut project).unwrap_err().code,
+        "source_conflict"
+    );
+    let before = fs::read(&file).unwrap();
+    let original = file.metadata().unwrap().permissions();
+    let mut locked = original.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(&file, locked).unwrap();
+    let error = save_project_file(&file, &mut project).unwrap_err();
+    fs::set_permissions(&file, original).unwrap();
+    assert_eq!(error.code, "read_only_project");
+    assert_eq!(fs::read(&file).unwrap(), before);
+    originals(&project);
+}

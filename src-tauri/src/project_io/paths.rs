@@ -82,8 +82,11 @@ fn resolve(base: &Path, value: &str) -> Result<String, VediaError> {
 }
 
 pub(super) fn open(base: &Path, project: &mut Project) -> Result<(), VediaError> {
-    for asset in &mut project.assets {
-        asset.source_path = resolve(base, &asset.source_path)?;
+    for (i, asset) in project.assets.iter_mut().enumerate() {
+        asset.source_path = resolve(base, &asset.source_path).map_err(|mut error| {
+            error.message = format!("第 {} 项素材，{}", i + 1, error.message);
+            error
+        })?;
         // A damaged thumbnail must never prevent opening the original.
         asset.thumbnail_path = asset
             .thumbnail_path
@@ -111,17 +114,12 @@ fn relative(base: &Path, value: &str) -> Option<String> {
     (portable.starts_with("media/") && resolve(base, &portable).is_ok()).then_some(portable)
 }
 
-pub(super) fn for_disk(base: &Path, project: &mut Project) -> Result<(), VediaError> {
+pub(super) fn for_disk(base: &Path, project: &mut Project) {
     for asset in &mut project.assets {
-        // Also validate relative paths arriving directly from a recovery
-        // draft. Normal IPC saves already have absolute editor paths.
-        let source = resolve(base, &asset.source_path)?;
-        asset.source_path = relative(base, &source).unwrap_or(source);
-        asset.thumbnail_path = asset
-            .thumbnail_path
-            .as_deref()
-            .and_then(|s| resolve(base, s).ok())
-            .map(|s| relative(base, &s).unwrap_or(s));
+        for path in std::iter::once(&mut asset.source_path).chain(asset.thumbnail_path.iter_mut()) {
+            if let Some(portable) = relative(base, path) {
+                *path = portable;
+            }
+        }
     }
-    Ok(())
 }
