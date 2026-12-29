@@ -75,31 +75,37 @@ export function MediaPanel({
 // Filesystem calls can outlive the view. Invalidate the operation token on
 // cancel, replacement, unmount, or a late response to an earlier scan.
 export function useMediaTask() {
-  const token = useRef(0);
+  const pending = useRef<AbortController>();
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   useEffect(
     () => () => {
-      token.current++;
+      pending.current?.abort();
     },
     [],
   );
   const cancel = () => {
-    token.current++;
+    pending.current?.abort();
     setBusy("");
   };
   const run = async (
     label: string,
-    fn: (active: () => boolean, report: (s: string) => void) => Promise<void>,
+    fn: (active: () => boolean, report: (s: string) => void, signal: AbortSignal) => Promise<void>,
   ) => {
-    const id = ++token.current;
-    const active = () => token.current === id;
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    const active = () => !controller.signal.aborted;
     setBusy(label);
     setError("");
     try {
-      await fn(active, (s) => {
-        if (active()) setBusy(s);
-      });
+      await fn(
+        active,
+        (s) => {
+          if (active()) setBusy(s);
+        },
+        controller.signal,
+      );
     } catch (err) {
       if (active()) setError(errorMessage(err));
     } finally {

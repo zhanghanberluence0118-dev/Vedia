@@ -102,6 +102,10 @@ export function cancelBrowserMediaImport() {
   return true;
 }
 
+export function browserMediaAccept(kind?: AssetKind) {
+  return (kind ? formats[kind] : Object.values(formats).flat()).map((s) => "." + s).join(",");
+}
+
 function choose(mode: Mode, multiple: boolean, signal: AbortSignal) {
   const accept = (mode === "video" ? [...formats.video, ...formats.image] : formats.audio)
     .map((s) => "." + s)

@@ -3,12 +3,15 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { Film, ImageIcon, Link2, Music, RefreshCw, Search } from "lucide-react";
 import { errorMessage, isTauriEnv, probePaths } from "../lib/api";
+import { offlineIds } from "../lib/projectMedia";
+import { reviewLocalFiles, verifyLocalFiles, type StagedLinks } from "../lib/browserRelink";
 import { formatTimecode } from "../lib/time";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 import {
   kinds,
   matchLinks,
   mediaIndex,
+  replacementFor,
   replacementIssue,
   sameMedia,
   type LinkRow,
@@ -38,6 +41,14 @@ export function MediaManager(props: MediaPanelProps) {
   const [selected, setSelected] = useState("");
   const [page, setPage] = useState(0);
   const [preview, setPreview] = useState<LinkRow[] | null>(null);
+  const staged = useRef<StagedLinks>();
+  const reviewProject = useRef<Project>();
+  const discard = () => {
+    staged.current?.release();
+    staged.current = undefined;
+    reviewProject.current = undefined;
+  };
+  useEffect(() => discard, []);
   const { busy, run, status, setError } = useMediaTask();
   const list = useRef<HTMLDivElement>(null);
   const index = useMemo(() => mediaIndex(project), [project]);
@@ -64,11 +75,12 @@ export function MediaManager(props: MediaPanelProps) {
   const refresh = () =>
     run("检查本地文件…", async (active) => {
       setMissing(null);
-      const ids = await missingIds(project);
+      const ids = desktop ? await missingIds(project) : offlineIds(project);
       if (active()) setMissing(new Set(ids));
     });
   useEffect(() => {
     if (desktop) void refresh();
+    else setMissing(new Set(offlineIds(project)));
   }, [project, desktop]);
   const jump = (use: Usage) => {
     if (use.cut) return;
@@ -89,7 +101,28 @@ export function MediaManager(props: MediaPanelProps) {
     props.close();
   };
   const stage = (only?: Asset) =>
-    run(only ? "选择重连文件…" : "查找离线素材…", async (active, report) => {
+    run(only ? "选择重连文件…" : "查找离线素材…", async (active, report, signal) => {
+      discard();
+      reviewProject.current = project;
+      if (!desktop) {
+        const draft = await reviewLocalFiles(
+          project,
+          missing ?? new Set(),
+          index,
+          only,
+          signal,
+          report,
+        );
+        if (!draft) return;
+        if (!active() || useWorkbenchStore.getState().project !== project) {
+          draft.release();
+          if (active()) throw Error("工程已变化，请重新打开素材管理。");
+          return;
+        }
+        staged.current = draft;
+        setPreview(draft.rows);
+        return;
+      }
       let rows: LinkRow[];
       if (only) {
         const path = await open({ multiple: false, title: "重新指定 " + only.file_name });
@@ -120,8 +153,8 @@ export function MediaManager(props: MediaPanelProps) {
           const a = probed.get(row.path) ?? (await probePaths([row.path]))[0];
           if (!a || a.source_path !== row.path) throw Error("无法确认候选路径");
           probed.set(row.path, a);
-          row.issue = replacementIssue(row.original, a, index.get(row.original.id) ?? []);
-          row.candidate = { ...a, id: row.original.id };
+          row.candidate = replacementFor(row.original, a);
+          row.issue = replacementIssue(row.original, row.candidate, index.get(row.original.id) ?? []);
           row.selected = !row.issue;
         } catch (e) {
           row.issue = errorMessage(e);
@@ -131,26 +164,32 @@ export function MediaManager(props: MediaPanelProps) {
     });
   const selectedRows = preview?.filter((row) => row.candidate && !row.issue && row.selected) ?? [];
   const apply = () =>
-    run("正在重新核对候选文件…", async (active, report) => {
+    run("正在重新核对候选文件…", async (active, report, signal) => {
       if (!selectedRows.length) return;
+      if (reviewProject.current !== project) throw Error("工程已变化，请重新打开素材管理。");
       const replacements = selectedRows.map((row) => row.candidate!);
-      const ids = await missingIds({ ...project, assets: replacements });
-      if (!active()) return;
-      if (ids.length) throw Error("候选文件已丢失，整批未修改。请返回后重新扫描。");
-      const fresh = new Map<string, Asset>();
-      for (const [i, asset] of replacements.entries()) {
+      if (!desktop) await verifyLocalFiles(replacements, signal);
+      else {
+        const ids = await missingIds({ ...project, assets: replacements });
         if (!active()) return;
-        report("最终检查 " + (i + 1) + " / " + replacements.length + " · " + asset.file_name);
-        const path = asset.source_path;
-        const candidate = fresh.get(path) ?? (await probePaths([path]))[0];
-        if (!candidate || !sameMedia(asset, candidate))
-          throw Error("候选素材已发生变化，整批未修改。请重新扫描。");
-        fresh.set(path, candidate);
+        if (ids.length) throw Error("候选文件已丢失，整批未修改。请返回后重新扫描。");
+        const fresh = new Map<string, Asset>();
+        for (const [i, asset] of replacements.entries()) {
+          if (!active()) return;
+          report("最终检查 " + (i + 1) + " / " + replacements.length + " · " + asset.file_name);
+          const path = asset.source_path;
+          const candidate = fresh.get(path) ?? (await probePaths([path]))[0];
+          if (!candidate || !sameMedia(asset, replacementFor(asset, candidate)))
+            throw Error("候选素材已发生变化，整批未修改。请重新扫描。");
+          fresh.set(path, candidate);
+        }
       }
       if (!active()) return;
       const state = useWorkbenchStore.getState();
       if (state.project !== project) throw Error("工程已变化，请重新打开素材管理。");
       state.relinkAssets(replacements);
+      staged.current?.release(replacements);
+      staged.current = undefined;
       state.showToast("success", "已重连 " + replacements.length + " 项素材，可一次撤销");
       props.close();
     });
@@ -206,7 +245,9 @@ export function MediaManager(props: MediaPanelProps) {
                     {row.original.file_name}{" "}
                     <span className="text-slate-400 ml-1">{dimensions(row.original)}</span>
                   </div>
-                  <div className="mt-1 text-slate-400 break-all">原片 · {row.original.source_path}</div>
+                  <div className="mt-1 text-slate-400 break-all">
+                    原片 · {desktop ? row.original.source_path : row.original.file_name}
+                  </div>
                   {row.path && (
                     <div className="mt-1 text-indigo-200 break-all">
                       候选 · {row.path} {row.candidate && " · " + dimensions(row.candidate)}
@@ -222,6 +263,7 @@ export function MediaManager(props: MediaPanelProps) {
               disabled={!!busy}
               onClick={() => {
                 setError("");
+                discard();
                 setPreview(null);
               }}
               className={action}
@@ -270,15 +312,11 @@ export function MediaManager(props: MediaPanelProps) {
                 </option>
               ))}
             </select>
-            <button onClick={refresh} disabled={!desktop || !!busy} className={action}>
+            <button onClick={refresh} disabled={!!busy} className={action}>
               <RefreshCw size={13} />
               检查离线
             </button>
-            <button
-              onClick={() => stage()}
-              disabled={!desktop || !!busy || !missing?.size}
-              className={primary}
-            >
+            <button onClick={() => stage()} disabled={!!busy || !missing?.size} className={primary}>
               <Link2 size={14} />
               批量重连
             </button>
@@ -344,7 +382,7 @@ export function MediaManager(props: MediaPanelProps) {
               <div className="overflow-auto p-4">
                 <div className="flex gap-2 items-start">
                   <h3 className="flex-1 text-sm font-medium break-all">{asset.file_name}</h3>
-                  <button disabled={!desktop || !!busy} className={action} onClick={() => stage(asset)}>
+                  <button disabled={!!busy} className={action} onClick={() => stage(asset)}>
                     重新指定
                   </button>
                 </div>
@@ -353,7 +391,11 @@ export function MediaManager(props: MediaPanelProps) {
                   {missing ? (missing.has(asset.id) ? "离线" : "在线") : "尚未检查"}
                 </p>
                 <p className="bg-surface-950 p-2 rounded text-slate-300 select-text break-all mb-4 leading-relaxed">
-                  {asset.source_path}
+                  {desktop
+                    ? asset.source_path
+                    : missing?.has(asset.id)
+                      ? "未连接原件，所有剪点已保留。"
+                      : "已连接到本地文件。保存工程包可保留原件。"}
                 </p>
                 <h4 className="font-medium text-slate-200 mb-2">引用位置 · {usage.length}</h4>
                 {!usage.length && <p className="text-slate-400">所有分集和方案均未引用。</p>}
@@ -383,7 +425,7 @@ export function MediaManager(props: MediaPanelProps) {
             <span className="flex-1">
               {desktop
                 ? "按完整文件名匹配，包括扩展名和大小写。同名冲突请逐项指定。"
-                : "浏览器可查看引用，检查文件和重连请使用桌面版。"}
+                : "可同时选择多份本地文件，按完整文件名匹配。同名冲突请逐项指定。"}
             </span>
             {matches.length > PAGE && (
               <>

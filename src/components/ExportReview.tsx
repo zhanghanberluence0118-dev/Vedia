@@ -6,6 +6,8 @@ import type { ReviewItem } from "../lib/director";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { errorMessage, isTauriEnv, pickAndProbeMedia } from "../lib/api";
+import { offlineIds } from "../lib/projectMedia";
+import { replacementFor } from "../lib/mediaManager";
 import { requiredSourceLength, reviewEpisode } from "../lib/review";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
 
@@ -38,7 +40,7 @@ export function ExportReview({
     setMissing(null);
     const check = isTauriEnv()
       ? invoke<string[]>("missing_assets", { project })
-      : Promise.resolve<string[]>([]);
+      : Promise.resolve(offlineIds(project));
     check
       .then((ids) => {
         if (active) setMissing(new Set(ids));
@@ -59,8 +61,10 @@ export function ExportReview({
     try {
       const files = await pickAndProbeMedia(asset.kind === "audio" ? "audio" : "video", false);
       if (!files.length) return;
-      const replacement = files[0];
+      if (!dialog.current?.open || useWorkbenchStore.getState().project !== project) return;
+      const replacement = replacementFor(asset, files[0]);
       if (replacement.kind !== asset.kind) throw new Error("请选择与原素材相同类型的文件。");
+      if (asset.has_audio && !replacement.has_audio) throw new Error("候选文件缺少必需的音轨。");
       const end = requiredSourceLength(project, id);
       if (replacement.duration_us < end)
         throw new Error(`新素材太短，至少需要 ${(end / 1e6).toFixed(3)} 秒才能保留裁剪。`);

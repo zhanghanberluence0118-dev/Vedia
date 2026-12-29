@@ -78,6 +78,17 @@ export function validMedia(asset: Asset) {
   );
 }
 
+/** A still has no physical end. Keep the edit's source span when replacing
+ * an image imported with a different default hold time. */
+export function replacementFor(original: Asset, source: Asset): Asset {
+  return {
+    ...source,
+    id: original.id,
+    duration_us:
+      original.kind === "image" && source.kind === "image" ? original.duration_us : source.duration_us,
+  };
+}
+
 export function replacementIssue(original: Asset, candidate: Asset, usage: Usage[]) {
   if (!validMedia(candidate)) return "无法确认媒体参数或时长不足 0.1 秒";
   if (original.kind !== candidate.kind) return "媒体类型不符，需要" + kinds[original.kind];

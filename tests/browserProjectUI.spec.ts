@@ -206,3 +206,93 @@ test("取消等待中的打包会立即交还编辑器，迟到的结果不触�
   await expect(page.getByRole("button", { name: "已收到文件" })).toHaveCount(0);
   await expect(page.getByTitle("尚未保存")).toBeVisible();
 });
+
+async function mediaPanel(page: Page) {
+  await page.getByRole("button", { name: "工程管理", exact: true }).click();
+  await page.getByRole("button", { name: "素材管理", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "素材管理" });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+test("混合批量重连图片与声音保留原有定格长度，整批撤销后再做仍可完整打包", async ({ page }, info) => {
+  const original = await tide();
+  await page.goto("/");
+  await expect(name(page)).toHaveValue("未命名 AI 短剧");
+  await choose(page, join(root, "project.vedia.json"));
+  await expect(name(page)).toHaveValue("晚潮");
+  const offline = await inspect(page);
+  const panel = await mediaPanel(page);
+  const [picker] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    panel.getByRole("button", { name: "批量重连" }).click(),
+  ]);
+  expect(picker.isMultiple()).toBe(true);
+  await picker.setFiles(original.assets.map((a) => join(root, a.source_path)));
+  await expect(panel.getByRole("checkbox", { checked: true })).toHaveCount(original.assets.length);
+  expect(await inspect(page)).toEqual(offline);
+  await panel.getByRole("button", { name: "确认重连 10 项" }).click();
+  await expect(panel).toBeHidden();
+  const online = await inspect(page);
+  expect(online.edits).toBe(1);
+  expect(online.files.every(([f]: string[]) => f.startsWith("blob:"))).toBe(true);
+  await page.keyboard.press("Control+z");
+  expect(await inspect(page)).toEqual(offline);
+  await page.keyboard.press("Control+Shift+z");
+  expect(await inspect(page)).toEqual(online);
+  const path = info.outputPath("素材重连.vedia.zip");
+  await save(page, path);
+  const { project } = await unpackPortable(new Blob([await readFile(path)]));
+  expect(project.assets.map((a) => a.duration_us)).toEqual(original.assets.map((a) => a.duration_us));
+  expect(project.episodes).toEqual(original.episodes);
+});
+
+test("重连不猜测同名文件，预检返回或放弃会回收暂存的本地预览", async ({ page }) => {
+  await page.goto("/");
+  await expect(name(page)).toHaveValue("未命名 AI 短剧");
+  await choose(page, join(root, "project.vedia.json"));
+  await expect(name(page)).toHaveValue("晚潮");
+  const offline = await inspect(page);
+  const panel = await mediaPanel(page);
+  await page.evaluate(() => {
+    const during = new Set<string>();
+    const create = URL.createObjectURL;
+    const release = URL.revokeObjectURL;
+    URL.createObjectURL = (blob) => {
+      const url = create.call(URL, blob);
+      during.add(url);
+      return url;
+    };
+    URL.revokeObjectURL = (url) => {
+      during.delete(url);
+      release.call(URL, url);
+    };
+    Object.assign(window, { relayed: during });
+  });
+  const live = () => page.evaluate(() => (window as any).relayed.size);
+  const file = {
+    name: "still1.png",
+    mimeType: "image/png",
+    buffer: await readFile(join(root, "media/still1.png")),
+  };
+  const [many] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    panel.getByRole("button", { name: "批量重连" }).click(),
+  ]);
+  await many.setFiles([file, file, { ...file, name: "still2.png" }]);
+  await expect(panel.getByText(/多个同名文件/)).toBeVisible();
+  await expect(panel.getByRole("checkbox", { checked: true })).toHaveCount(1);
+  expect(await live()).toBeGreaterThan(0);
+  await panel.getByRole("button", { name: "返回素材列表" }).click();
+  await expect.poll(live).toBe(0);
+  const [one] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    panel.getByRole("button", { name: "重新指定" }).click(),
+  ]);
+  await one.setFiles(file);
+  await expect(panel.getByRole("button", { name: "确认重连 1 项" })).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  await expect.poll(live).toBe(0);
+  expect(await inspect(page)).toEqual(offline);
+});
