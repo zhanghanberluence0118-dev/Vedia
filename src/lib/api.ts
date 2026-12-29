@@ -114,8 +114,11 @@ export function errorMessage(err: unknown): string {
   return err && typeof err === "object" && "message" in err ? String(err.message) : String(err);
 }
 
-export async function probePaths(paths: string[]): Promise<Asset[]> {
-  return invoke<Asset[]>("probe_local_files", { paths });
+export async function probePaths(
+  paths: string[],
+  options?: { metadataOnly?: boolean },
+): Promise<Asset[]> {
+  return invoke<Asset[]>("probe_local_files", { ...options, paths });
 }
 
 export async function parseStoryboardScript(text: string): Promise<Scene[]> {
