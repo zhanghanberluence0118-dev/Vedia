@@ -229,21 +229,27 @@ export function TakeShelf({
   );
   const firstAsset = takes.length > 0 && assets.get(takes[0].asset_id);
   const portrait = firstAsset && (firstAsset.height || 0) > (firstAsset.width || 0);
-  const rows = voice || list || feature;
+  // When the entire shortlist fits, compare images at equal size. Retain
+  // the current take first without making the alternatives harder to read.
+  const ratio = portrait ? 1.3 : 9 / 16;
+  const previewHeight = (w: number) =>
+    Math.round(Math.max(62, Math.min(height - 56, w * ratio, portrait ? 236 : 226)));
+  const required = PAD * 2 + takes.length * (previewHeight(width - 32) + 32) + (takes.length - 1) * 13;
+  const compact = feature && (takes.length > 3 || height < required);
+  const rows = voice || list || compact;
   const cols =
-    rows || takes.length < 2 || (!portrait && takes.length <= 3 && width < 375)
+    rows || feature || takes.length < 2 || (!portrait && takes.length <= 3 && width < 375)
       ? 1
       : width >= 448 && takes.length >= 3
         ? 3
         : 2;
   const gap = rows ? 6 : cols === 1 ? 13 : 9;
   const cell = (width - 32 - (cols - 1) * gap) / cols;
-  const ratio = portrait ? 1.3 : 9 / 16;
-  const preview = Math.round(Math.max(62, Math.min(height - 56, cell * ratio, portrait ? 236 : 226)));
+  const preview = previewHeight(cell);
   const mediaHeight = rows ? 54 : preview;
   const cardHeight = rows ? 68 : mediaHeight + 32;
   const pitch = cardHeight + gap;
-  const extra = feature ? preview + 32 - cardHeight : 0;
+  const extra = compact ? preview + 32 - cardHeight : 0;
   const count = Math.ceil(takes.length / cols);
   const total = count * pitch - gap + extra;
   const activeIndex = useMemo(() => takes.findIndex((t) => t.id === active?.id), [takes, active?.id]);

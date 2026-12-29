@@ -148,6 +148,19 @@ test("选片把当前画面放在首位，数字键、列表和撤销仍按原�
   const takes = shelf.getByRole("button", { name: /^(选用|当前) / });
   await expect(takes).toHaveCount(2);
   await expect(shelf).toHaveAttribute("data-feature", "true");
+  const images = shelf.locator(".take-frame");
+  await expect
+    .poll(() =>
+      images.evaluateAll((elements) => {
+        const [a, b] = elements.map((el) => el.getBoundingClientRect());
+        return a.width === b.width && a.height === b.height && a.width > 160;
+      }),
+    )
+    .toBe(true);
+  await page.setViewportSize({ width: 1100, height: 690 });
+  await expect(shelf).toHaveAttribute("data-layout", "list");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(shelf).toHaveAttribute("data-layout", "grid");
   await expect(takes.first()).toHaveAccessibleName(/^当前 远景/);
   await page.keyboard.press("2");
   await expect(takes.first()).toHaveAccessibleName(/^当前 全景/);

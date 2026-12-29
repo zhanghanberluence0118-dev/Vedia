@@ -122,7 +122,7 @@
 .take-shelf[data-layout="list"] .take-item[data-active] {
   background: var(--tint);
 }
-.take-shelf[data-feature] .take-item:first-child {
+.take-shelf[data-feature][data-layout="list"] .take-item:first-child {
   --media-width: 100%;
   --media-inset: 0px;
   --caption-x: 1px;
@@ -403,13 +403,16 @@
 .take-shelf[data-layout="list"] .take-note span.truncate {
   display: block;
 }
-.take-shelf[data-feature] .take-item[data-active] .take-note span {
+.take-shelf[data-feature][data-layout="list"] .take-item[data-active] .take-note span {
   display: none;
 }
-.take-shelf[data-feature] .take-item:not([data-active]) .take-note :is(.truncate, svg) {
+.take-shelf[data-feature][data-layout="list"]
+  .take-item:not([data-active])
+  .take-note
+  :is(.truncate, svg) {
   display: none;
 }
-.take-shelf[data-feature] .take-item:not([data-active]) .take-note .take-length {
+.take-shelf[data-feature][data-layout="list"] .take-item:not([data-active]) .take-note .take-length {
   display: block;
 }
 .take-shelf[data-layout="list"] .take-skim[data-time]:not([data-dragging])::after {
