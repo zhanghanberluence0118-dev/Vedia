@@ -1,15 +1,17 @@
 //! A long export can reopen the same source in several batches. Capture
 //! only the files the selected range actually uses and verify them before
 //! replacing a delivery, even when a new take has the same name and length.
+use super::{cancelled, details, resolve_binary};
 use crate::{
     error::VediaError,
-    model::{Asset, Project},
+    model::{Asset, AssetKind, Project},
 };
 use std::{
     collections::HashMap,
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 pub(crate) fn source_stamp(path: &Path, meta: &fs::Metadata) -> std::io::Result<u64> {
@@ -25,7 +27,7 @@ pub(crate) fn source_stamp(path: &Path, meta: &fs::Metadata) -> std::io::Result<
     Ok(key.finish())
 }
 
-fn read_stamp(path: &Path) -> Option<u64> {
+pub(super) fn read_stamp(path: &Path) -> Option<u64> {
     let meta = path.metadata().ok()?;
     if !meta.is_file() {
         return None;
@@ -33,20 +35,113 @@ fn read_stamp(path: &Path) -> Option<u64> {
     source_stamp(path, &meta).ok()
 }
 
+struct Source {
+    stamp: u64,
+    through_us: i64,
+    details: Option<details::Details>,
+}
+
 #[derive(Default)]
-pub(super) struct Sources(HashMap<PathBuf, u64>);
+pub(super) struct Sources(HashMap<PathBuf, Source>);
 
 impl Sources {
-    pub(super) fn include(&mut self, asset: &Asset) -> bool {
+    pub(super) fn include(&mut self, asset: &Asset, through_us: i64) -> bool {
         let path = Path::new(&asset.source_path);
-        if self.0.contains_key(path) {
+        // Looping stills have no media end. For timed clips, check only
+        // the part of the original needed by this export.
+        let through_us = if asset.kind == AssetKind::Image {
+            0
+        } else {
+            through_us
+        };
+        if let Some(used) = self.0.get_mut(path) {
+            used.through_us = used.through_us.max(through_us);
             return true;
         }
         let Some(stamp) = read_stamp(path) else {
             return false;
         };
-        self.0.insert(path.to_owned(), stamp);
+        self.0.insert(
+            path.to_owned(),
+            Source {
+                stamp,
+                through_us,
+                details: details::cached(stamp),
+            },
+        );
         true
+    }
+
+    // A frame-count check alone cannot detect a shortened source whose
+    // last frame gets held under the remainder of the soundtrack.
+    pub(super) fn prepare(
+        &mut self,
+        cancel: &AtomicBool,
+        progress: &dyn Fn(u8),
+    ) -> Result<u8, VediaError> {
+        let ffprobe = resolve_binary("ffprobe").ok_or_else(|| {
+            VediaError::new("ffprobe_missing", "找不到媒体检查工具，无法验证视频。")
+        })?;
+        let mut pending = Vec::new();
+        for (path, source) in &mut self.0 {
+            if source.through_us <= 0 {
+                continue;
+            }
+            if let Some(info) = &source.details {
+                Self::check_duration(path, source, info)?;
+            } else {
+                pending.push((path.as_path(), source));
+            }
+        }
+        let total = pending.len();
+        let budget = if total >= 8 { 10 } else { 0 };
+        let inspect = |(path, source): &mut (&Path, &mut Source)| {
+            let info = details::read(&ffprobe, path, source.stamp, cancel)?;
+            Self::check_duration(path, source, &info)?;
+            source.details = Some(info);
+            Ok::<_, VediaError>(())
+        };
+        // At most two cold probes. Keep progress on this thread so
+        // cancellation and percentages are ordered even on a fast SSD.
+        let mut done = 0;
+        for pair in pending.chunks_mut(2) {
+            if cancel.load(Ordering::Acquire) {
+                return Err(cancelled());
+            }
+            if let [first, second] = pair {
+                std::thread::scope(|scope| {
+                    let worker = scope.spawn(|| inspect(first));
+                    let other = inspect(second);
+                    worker
+                        .join()
+                        .map_err(|_| VediaError::new("probe_failed", "无法检查素材。"))?
+                        .and(other)
+                })?;
+            } else {
+                inspect(&mut pair[0])?;
+            }
+            done += pair.len();
+            if budget > 0 {
+                progress((done * budget / total) as u8);
+            }
+        }
+        Ok(budget as u8)
+    }
+
+    fn check_duration(
+        path: &Path,
+        source: &Source,
+        info: &details::Details,
+    ) -> Result<(), VediaError> {
+        // Allow container timestamps rounded to milliseconds.
+        if info.duration_us.saturating_add(1_000) < source.through_us {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            return Err(VediaError::new(
+                "incomplete_video",
+                format!("「{name}」的实际时长短于选段，原成片已保留。请检查素材版本或缩短选段。"),
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn audio<'a>(
@@ -54,10 +149,11 @@ impl Sources {
         project: &'a Project,
         id: &str,
         label: &str,
+        through_us: i64,
     ) -> Result<&'a Asset, VediaError> {
         project
             .asset(id)
-            .filter(|a| a.has_audio && self.include(a))
+            .filter(|a| a.has_audio && self.include(a, through_us))
             .ok_or_else(|| {
                 VediaError::new(
                     "missing_audio",
@@ -84,16 +180,16 @@ impl Sources {
         for asset in inputs {
             let path = Path::new(&asset.source_path);
             // A muted voice can still be attached to the assembled shot.
-            if let Some(&stamp) = self.0.get(path) {
-                Self::check(path, stamp)?;
+            if let Some(usage) = self.0.get(path) {
+                Self::check(path, usage.stamp)?;
             }
         }
         Ok(())
     }
 
     pub(super) fn verify(&self) -> Result<(), VediaError> {
-        for (path, &stamp) in &self.0 {
-            Self::check(path, stamp)?;
+        for (path, usage) in &self.0 {
+            Self::check(path, usage.stamp)?;
         }
         Ok(())
     }

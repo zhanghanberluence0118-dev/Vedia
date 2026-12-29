@@ -1,4 +1,5 @@
 mod batches;
+mod details;
 mod encoder;
 mod graph;
 mod sources;
@@ -212,6 +213,7 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
     let mut has_audio = false;
 
     if let Some(ffprobe) = resolve_binary("ffprobe") {
+        let stamp = sources::read_stamp(source_path);
         let output = Command::new(&ffprobe)
             .args([
                 "-v",
@@ -227,15 +229,9 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
         if let Ok(out) = output {
             if out.status.success() {
                 if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
-                    if let Some(dur_str) = json
-                        .get("format")
-                        .and_then(|f| f.get("duration"))
-                        .and_then(|d| d.as_str())
-                    {
-                        if let Ok(secs) = dur_str.parse::<f64>() {
-                            if secs.is_finite() && secs > 0.05 {
-                                duration_us = (secs * 1_000_000.0).round() as i64;
-                            }
+                    if let Some(details) = details::remember(stamp, &json) {
+                        if details.duration_us > 50_000 {
+                            duration_us = details.duration_us;
                         }
                     }
                     if let Some(streams) = json.get("streams").and_then(|s| s.as_array()) {
@@ -384,7 +380,7 @@ pub fn render_mp4_range(
     let ffmpeg = resolve_binary("ffmpeg").ok_or_else(|| {
         VediaError::new("ffmpeg_missing", "找不到内置或系统 FFmpeg，无法导出 MP4。")
     })?;
-    let plan = graph::Plan::new(project, range)?;
+    let mut plan = graph::Plan::new(project, range)?;
     crate::documents::protect_sources(project, output_path)?;
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent).map_err(|e| VediaError::io("创建导出目录", e))?;
@@ -396,6 +392,9 @@ pub fn render_mp4_range(
             progress(pct);
         }
     };
+    let reserved = plan.sources.prepare(cancel, &report)?;
+    let encoding =
+        |pct: u8| report(reserved + (u16::from(pct) * u16::from(100 - reserved) / 100) as u8);
     let encoder = with_encoder(&ffmpeg, &stage, |encoder| {
         let render = batches::Renderer {
             plan: &plan,
@@ -403,7 +402,7 @@ pub fn render_mp4_range(
             stage: &stage,
             encoder,
             cancel,
-            progress: &report,
+            progress: &encoding,
         };
         render.check()?;
         render.run()?;

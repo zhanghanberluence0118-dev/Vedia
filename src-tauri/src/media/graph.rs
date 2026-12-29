@@ -87,11 +87,23 @@ impl<'a> Plan<'a> {
             let audible = |take: &Take| {
                 !take.muted && take.volume > 0.0 && take.trim_in_us + offset < take.trim_out_us
             };
+            let required_end = |take: &Take| {
+                take.trim_in_us
+                    .saturating_add(offset + shot.duration_us)
+                    .min(take.trim_out_us)
+            };
+            let mut source_frame = skip;
             let original_audio = if let Some(take) = &shot.picture_take {
+                source_frame += frame_at(take.trim_in_us.max(0));
                 let asset = shot.picture_asset.as_ref().ok_or_else(|| {
                     VediaError::new("missing_file", format!("「{}」画面引用无效", shot.title))
                 })?;
-                if !sources.include(asset) {
+                if asset.kind != AssetKind::Image
+                    && (take.trim_in_us < 0 || take.trim_out_us <= take.trim_in_us)
+                {
+                    return Err(super::incomplete_video());
+                }
+                if !sources.include(asset, required_end(take)) {
                     return Err(VediaError::new(
                         "missing_file",
                         format!(
@@ -106,11 +118,11 @@ impl<'a> Plan<'a> {
             };
             let voice = shot.voice_take.as_ref().filter(|take| audible(take));
             if let Some(take) = voice {
-                sources.audio(project, &take.asset_id, &shot.title)?;
+                sources.audio(project, &take.asset_id, &shot.title, required_end(take))?;
             }
             clips.push(Clip {
                 offset,
-                skip,
+                skip: source_frame,
                 frames,
                 original_audio,
                 voice_audio: voice.is_some(),
@@ -126,7 +138,10 @@ impl<'a> Plan<'a> {
                     && bgm.timeline_start_us < end_us
                     && bgm.timeline_start_us + duration > start_us
                 {
-                    let asset = sources.audio(project, &bgm.asset_id, &bgm.label)?;
+                    let through = bgm
+                        .trim_in_us
+                        .saturating_add(duration.min(end_us - bgm.timeline_start_us));
+                    let asset = sources.audio(project, &bgm.asset_id, &bgm.label, through)?;
                     music.push((bgm, asset, duration));
                 }
             }
@@ -235,7 +250,7 @@ impl<'a> Plan<'a> {
         } = self.settings;
         let rate = &self.rate;
         let scale = format!(
-            "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate},format=yuv420p"
+            "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
         );
         for i in batch {
             let shot = &self.shots[i];
@@ -271,9 +286,12 @@ impl<'a> Plan<'a> {
                 } else if asset.kind != AssetKind::Image && (frames > 0 || clip.original_audio) {
                     let input = graph.file(&asset.source_path);
                     if frames > 0 {
+                        // Convert from the source origin before cutting. A VFR
+                        // frame can start before the mark and remain visible
+                        // throughout the entire selected interval.
                         graph.filters.push(format!(
-                            "[{input}:v:0]trim=start={}:end={},setpts=PTS-STARTPTS,{scale},tpad=stop_mode=clone:stop=-1,trim=start_frame={skip}:end_frame={},setpts=PTS-STARTPTS{video}",
-                            us_to_ffmpeg(take.trim_in_us), us_to_ffmpeg(take.trim_out_us), skip+frames
+                            "[{input}:v:0]setpts=PTS-STARTPTS,trim=end={},fps={rate}:eof_action=pass,tpad=stop_mode=clone:stop=-1,trim=start_frame={skip}:end_frame={},setpts=PTS-STARTPTS,{scale}{video}",
+                            us_to_ffmpeg(take.trim_out_us),skip+frames
                         ));
                     }
                     if clip.original_audio {

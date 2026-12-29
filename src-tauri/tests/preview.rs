@@ -693,3 +693,110 @@ fn replacing_a_source_during_export_never_publishes_a_mixed_revision() {
         .to_string_lossy()
         .starts_with(".vedia-")));
 }
+
+#[test]
+fn a_held_vfr_frame_survives_a_cut_with_no_new_source_packets() {
+    let temp = Temp::new();
+    let mut project = episode(&temp.0);
+    let source = Path::new(&project.assets[0].source_path);
+    // Only two video packets at 0 and 1 second. Both 100 ms cuts begin
+    // inside a held frame and end before any new picture arrives.
+    assert!(ffmpeg()
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "nullsrc=s=320x180:r=24:d=2,geq=lum=16+8*N:cb=128:cr=128",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=440:r=48000:d=2",
+            "-vf",
+            "select='not(mod(n,24))'",
+            "-fps_mode:v",
+            "vfr",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "1",
+            "-c:a",
+            "pcm_s16le"
+        ])
+        .arg(source)
+        .status()
+        .unwrap()
+        .success());
+    project.settings.fps = "10/1".into();
+    for shot in &mut project.episodes[0].scenes[0].shots {
+        let take = &mut shot.picture_takes[0];
+        take.trim_out_us = take.trim_in_us + 100_000;
+    }
+    let output = temp.0.join("静止段.mp4");
+    export_mp4(&project, &output).unwrap();
+    let luma = decode_luma(&output);
+    assert_eq!(luma.len(), 2);
+    assert!(luma[0] < 25 && luma[1] > 190, "{luma:?}");
+}
+
+#[test]
+fn a_shortened_tail_cannot_be_hidden_by_repeating_the_last_good_frame() {
+    let temp = Temp::new();
+    let mut project = episode(&temp.0);
+    let second = &mut project.episodes[0].scenes[0].shots[1].picture_takes[0];
+    second.trim_in_us = 750_000;
+    second.trim_out_us = 1_400_000;
+    ramp(Path::new(&project.assets[0].source_path), 1);
+    // The marked area remains usable. The full second shot now lacks
+    // its final 400 ms even though it can still decode its first frame.
+    let output = temp.0.join("旧成片.mp4");
+    render_mp4_range(
+        &project,
+        &output,
+        Some(RenderRange {
+            start_us: 0,
+            end_us: 800_000,
+        }),
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(decode_luma(&output).len(), 24);
+    let previous = fs::read(&output).unwrap();
+    let error = export_mp4(&project, &output).unwrap_err();
+    assert_eq!(error.code, "incomplete_video");
+    assert_eq!(fs::read(&output).unwrap(), previous);
+}
+
+#[test]
+fn cancelling_a_cold_preflight_does_not_start_a_render() {
+    use std::sync::atomic::Ordering;
+    let temp = Temp::new();
+    let mut project = episode(&temp.0);
+    let source = project.assets[0].clone();
+    let first = project.episodes[0].scenes[0].shots[0].clone();
+    let mut shots = Vec::new();
+    for i in 0..12 {
+        let path = temp.0.join(format!("未探测 {i}.mkv"));
+        fs::copy(&source.source_path, &path).unwrap();
+        let mut asset = source.clone();
+        asset.id = new_id();
+        asset.source_path = path.to_string_lossy().into_owned();
+        let mut shot = first.clone();
+        shot.id = new_id();
+        shot.picture_takes[0].asset_id = asset.id.clone();
+        project.assets.push(asset);
+        shots.push(shot);
+    }
+    project.episodes[0].scenes[0].shots = shots;
+    let output = temp.0.join("原成片.mp4");
+    fs::write(&output, b"approved").unwrap();
+    let flag = AtomicBool::new(false);
+    let before = fs::read_dir(&temp.0).unwrap().count();
+    let result = render_mp4_range(&project, &output, None, &flag, |pct| {
+        assert!((1..=10).contains(&pct));
+        flag.store(true, Ordering::Release);
+    });
+    assert_eq!(result.unwrap_err().code, "cancelled");
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), before);
+    assert_eq!(fs::read(&output).unwrap(), b"approved");
+}
