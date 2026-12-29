@@ -45,6 +45,57 @@ export function seekFrame(video: HTMLVideoElement, seconds: number, job: RenderJ
   );
 }
 
+/** WebKit may leave currentTime at zero after a successful seek. Only
+ * trust a durationless frame if the initial PTS and the requested time
+ * independently locate the same picture. A B-frame origin can be nonzero. */
+export function matchesRelativePts(
+  frame: Pick<VideoFrame, "duration" | "timestamp">,
+  originUs: number | undefined,
+  targetSeconds: number,
+) {
+  return (
+    !frame.duration &&
+    originUs != null &&
+    Math.abs(frame.timestamp - originUs - targetSeconds * 1e6) <= 200
+  );
+}
+
+export function captureFrame(video: HTMLVideoElement, message: string) {
+  if (video.error) throw new Error(message);
+  if (video.seeking || video.readyState < 2) return;
+  try {
+    return new VideoFrame(video);
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === "InvalidStateError"))
+      throw new Error(message);
+  }
+}
+
+/** Establish the decoder clock before seeking. Stills need an origin to
+ * verify a single frame. A movie can also compare consecutive timestamps. */
+export async function initialFramePts(
+  video: HTMLVideoElement,
+  job: RenderJob,
+  message: string,
+  waitForFrame = false,
+) {
+  const pause = (ms: number) => job.wait(new Promise<void>((done) => setTimeout(done, ms)), message);
+  for (const delay of [0, 8, 16, 32, 64, 128, 256, 512]) {
+    if (delay) await pause(delay);
+    const first = captureFrame(video, message);
+    if (!first) {
+      if (!waitForFrame) return;
+      continue;
+    }
+    const { timestamp, duration } = first;
+    first.close();
+    // On WebKit an immediate seek in the loadedmetadata callback can
+    // interrupt WebM demuxing even if the first frame is already visible.
+    if (!delay && !duration) await pause(8);
+    return timestamp;
+  }
+}
+
 // Keep only one native decoder open and release its URL even if cancellation
 // interrupts a pending metadata read, frame seek or encoder wait.
 export async function withMedia<T>(
