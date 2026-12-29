@@ -350,6 +350,8 @@ test("胶片采样遵循素材入出点，关闭后清除画格", async ({ page 
 
 test("窄屏和常用桌面窗口均能直接使用主工具，轨道无垂直溢出", async ({ page }) => {
   await page.goto("/");
+  // Navigation may finish before React has mounted the keyboard shortcuts.
+  await expect(page.getByRole("textbox", { name: "工程名称" })).toHaveValue("未命名工程");
   await page.keyboard.press("i");
   await page.keyboard.press("o");
   const area = timeline(page);

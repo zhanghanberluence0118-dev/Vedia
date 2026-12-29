@@ -82,6 +82,8 @@ test("千条批注不全量挂载，翻页不跳时间；上下键跨页、循�
 
 test("批注快捷保存尊重中文输入；取消删除不写历史，重载同编号文档丢弃旧草稿", async ({ page }) => {
   await page.goto("/");
+  // Navigation may finish before React has mounted the keyboard shortcuts.
+  await expect(page.getByRole("textbox", { name: "工程名称" })).toHaveValue("未命名工程");
   const dialog = page.getByRole("dialog", { name: "审片批注" });
   await page.keyboard.press("n");
   const text = dialog.getByLabel("问题描述");
