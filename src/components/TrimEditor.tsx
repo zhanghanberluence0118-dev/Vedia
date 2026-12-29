@@ -1,5 +1,6 @@
 import { Columns2, X } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { usePreviewVideoRef } from "../lib/browserMediaVideo";
 import { useWorkbenchCommand } from "../lib/commands";
 import { usePreviewMedia } from "../lib/preview";
 import { formatTimecode } from "../lib/time";
@@ -20,8 +21,8 @@ function Boundary({
   label: string;
   title: string;
 }) {
-  const ref = useRef<HTMLVideoElement>(null);
   const preview = usePreviewMedia(asset);
+  const ref = usePreviewVideoRef(preview.url);
   useLayoutEffect(() => {
     const video = ref.current!;
     const update = () => {
