@@ -21,7 +21,7 @@ import {
   saveProjectDialog,
 } from "../lib/api";
 import { ProjectMenu } from "./ProjectMenu";
-import { useRecovery, type Draft } from "../lib/recovery";
+import { restoreDraft, useRecovery, type Draft } from "../lib/recovery";
 import type { Project } from "../types/vedia";
 import { blankProject, useWorkbenchStore } from "../store/useWorkbenchStore";
 
@@ -122,17 +122,33 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
       : window.confirm(message);
   };
   const replace = async (draft?: Draft) => {
-    if (useWorkbenchStore.getState().busyLabel) return;
+    const before = useWorkbenchStore.getState();
+    if (before.busyLabel) return;
+    let pending: Awaited<ReturnType<typeof restoreDraft>> | null = null;
+    let restoring = false;
     try {
       if (!(await confirmReplace())) return;
-      const next = draft?.project ?? blankProject();
+      if (draft) {
+        restoring = true;
+        setBusy("正在恢复本机草稿…");
+        pending = await restoreDraft(draft);
+      }
+      if (useWorkbenchStore.getState().project !== before.project) {
+        showToast("info", "工程有新修改，已停止切换。");
+        return;
+      }
+      const next = pending?.project ?? blankProject();
       recovery.switchDocument(draft);
       loadProject(next, null);
+      pending = null;
       setSaved(draft ? null : next);
       setMenu(false);
       showToast("success", draft ? "已恢复副本，请保存到文件。" : "已新建空白工程");
     } catch (err) {
       showToast("error", errorMessage(err));
+    } finally {
+      pending?.release();
+      if (restoring) setBusy(null);
     }
   };
   const openExample = async (id: ExampleId = "last-train") => {
