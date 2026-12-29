@@ -799,3 +799,23 @@ fn replaced_private_folder_is_not_published_as_a_symlink() {
     assert_eq!(fs::read(moved.join(STILL)).unwrap(), png);
     assert!(!moved.join(MANIFEST).exists());
 }
+
+#[test]
+fn cancelling_on_the_completion_event_never_unpublishes_a_transferred_project() {
+    let root = Temp::new();
+    let project = Project::new("交接", "16:9", "25");
+    let review = plan(&project, &[], &root.output()).unwrap();
+    let cancel = AtomicBool::new(false);
+    let stop = |event: Progress| {
+        if event.bytes == event.total {
+            cancel.store(true, Ordering::Release);
+        }
+    };
+    let package = write(&project, &[], &root.output(), &review, &cancel, stop).unwrap();
+    assert!(cancel.swap(false, Ordering::AcqRel));
+    let opened = open(&package.path, &root.output(), &cancel, stop).unwrap();
+    assert!(cancel.load(Ordering::Acquire));
+    assert_eq!(load_project_file(&opened.path).unwrap().id, project.id);
+    assert!(package.path.is_file());
+    assert_eq!(root.remains().len(), 2);
+}

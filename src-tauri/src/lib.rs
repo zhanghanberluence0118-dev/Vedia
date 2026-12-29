@@ -12,6 +12,7 @@ pub mod filmstrip;
 #[cfg(any(test, all(feature = "desktop", target_os = "macos")))]
 mod finder;
 pub mod import_folders;
+mod jobs;
 pub mod media;
 #[cfg(any(test, all(feature = "desktop", target_os = "macos")))]
 mod menu;

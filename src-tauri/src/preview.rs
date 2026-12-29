@@ -2,6 +2,7 @@
 //! to refer to the original; no cache paths are written into a project.
 use crate::{
     error::VediaError,
+    jobs::History,
     media::{
         geometry, infer_kind, inspect_mp4, proxy_audio_filter, resolve_binary, run_encoder,
         source_stamp, with_encoder, H264Encoder,
@@ -345,6 +346,7 @@ struct Pool {
 
 #[derive(Default)]
 struct Active {
+    history: History,
     writing: bool,
     clearing: bool,
     flags: HashMap<String, Arc<AtomicBool>>,
@@ -385,6 +387,9 @@ pub struct PreviewTask {
 impl PreviewJobs {
     pub fn begin(&self, id: String) -> Result<PreviewTask, VediaError> {
         let mut active = self.0.active.lock().map_err(|_| busy())?;
+        if active.history.cancelled_early(&id) {
+            return Err(VediaError::new("cancelled", "已取消生成轻量预览。"));
+        }
         if active.clearing || active.flags.contains_key(&id) || active.flags.len() >= 16 {
             return Err(busy());
         }
@@ -398,10 +403,12 @@ impl PreviewJobs {
     }
 
     pub fn cancel(&self, id: &str) -> Result<(), VediaError> {
-        let active = self.0.active.lock().map_err(|_| busy())?;
+        let mut active = self.0.active.lock().map_err(|_| busy())?;
         if let Some(flag) = active.flags.get(id) {
             flag.store(true, Ordering::Release);
             self.0.ready.notify_all();
+        } else {
+            active.history.cancel_idle(id);
         }
         Ok(())
     }
@@ -434,6 +441,7 @@ impl Drop for PreviewTask {
     fn drop(&mut self) {
         if let Ok(mut active) = self.jobs.0.active.lock() {
             active.flags.remove(&self.id);
+            active.history.finished(&self.id);
         }
     }
 }
@@ -575,6 +583,17 @@ pub async fn clear_preview_cache_cmd(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_early_preview_cancel_never_reaches_the_encoder() {
+        let jobs = PreviewJobs::default();
+        jobs.cancel("pending").unwrap();
+        assert_eq!(
+            jobs.begin("pending".into()).err().unwrap().code,
+            "cancelled"
+        );
+        assert!(jobs.begin("next".into()).is_ok());
+    }
 
     #[test]
     fn cancelling_a_queued_preview_does_not_wait_for_another_encode() {

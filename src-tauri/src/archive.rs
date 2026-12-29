@@ -498,11 +498,20 @@ pub fn write(
 }
 
 #[cfg(feature = "desktop")]
-use std::sync::{Arc, Mutex};
+use crate::jobs::single::{Error as JobError, Slot};
 
 #[cfg(feature = "desktop")]
 #[derive(Default)]
-pub struct ArchiveJobs(Mutex<Option<(String, Arc<AtomicBool>)>>);
+pub struct ArchiveJobs(Slot);
+
+#[cfg(feature = "desktop")]
+fn archive_job_error(error: JobError) -> VediaError {
+    match error {
+        JobError::Busy => invalid("已有整理任务正在运行。"),
+        JobError::Cancelled => VediaError::new("cancelled", "已取消整理，原工程保持不变。"),
+        JobError::Unavailable => invalid("无法读取整理任务。"),
+    }
+}
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
@@ -513,7 +522,7 @@ pub async fn plan_archive(
 ) -> Result<ArchivePlan, VediaError> {
     tauri::async_runtime::spawn_blocking(move || plan(&project, &folders, &parent))
         .await
-        .map_err(|e| invalid(e.to_string()))?
+        .map_err(|_| invalid("未能完成工程预检，请稍后重试。"))?
 }
 
 #[cfg(feature = "desktop")]
@@ -522,13 +531,7 @@ pub fn cancel_archive(
     jobs: tauri::State<'_, ArchiveJobs>,
     job_id: String,
 ) -> Result<(), VediaError> {
-    let active = jobs.0.lock().map_err(|_| invalid("无法读取整理任务。"))?;
-    if let Some((id, flag)) = active.as_ref() {
-        if *id == job_id {
-            flag.store(true, Ordering::Release);
-        }
-    }
-    Ok(())
+    jobs.0.cancel(&job_id).map_err(archive_job_error)
 }
 
 #[cfg(feature = "desktop")]
@@ -567,18 +570,9 @@ impl ArchiveJobs {
         job_id: String,
         task: impl FnOnce(&AtomicBool) -> Result<T, VediaError> + Send + 'static,
     ) -> Result<T, VediaError> {
-        let flag = Arc::new(AtomicBool::new(false));
-        {
-            let mut active = self.0.lock().map_err(|_| invalid("无法读取整理任务。"))?;
-            if active.is_some() {
-                return Err(invalid("已有整理任务正在运行。"));
-            }
-            *active = Some((job_id, flag.clone()));
-        }
-        let result = tauri::async_runtime::spawn_blocking(move || task(&flag)).await;
-        if let Ok(mut active) = self.0.lock() {
-            *active = None;
-        }
-        result.map_err(|e| invalid(e.to_string()))?
+        let job = self.0.begin(job_id).map_err(archive_job_error)?;
+        tauri::async_runtime::spawn_blocking(move || task(&job.cancel))
+            .await
+            .map_err(|_| invalid("未能完成工程整理，请核对目标位置后重试。"))?
     }
 }

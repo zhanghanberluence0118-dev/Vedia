@@ -1,79 +1,33 @@
 //! One independent sound check at a time. Cancellation never touches MP4
 //! rendering. Registration lasts through the worker's cleanup, including a
 //! window disappearing before its IPC response can be delivered.
-use crate::{error::VediaError, timeutil::new_id};
-use std::{
-    collections::VecDeque,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
-    time::{Duration, Instant},
+use crate::{
+    error::VediaError,
+    jobs::single::{Error as JobError, Slot, Task},
+    timeutil::new_id,
 };
 
-#[derive(Default)]
-struct Jobs {
-    active: Option<(String, Arc<AtomicBool>)>,
-    // A quick cancel may arrive while Tauri is still decoding the project.
-    early: VecDeque<(String, Instant)>,
-}
-
 #[derive(Default, Clone)]
-pub(crate) struct MixJobs(Arc<Mutex<Jobs>>);
+pub(crate) struct MixJobs(Slot);
 
-struct Task {
-    jobs: MixJobs,
-    cancel: Arc<AtomicBool>,
-}
-
-fn busy() -> VediaError {
-    VediaError::new("mix_busy", "已有峰值检查正在进行，请稍后重试。")
+fn mix_job_error(error: JobError) -> VediaError {
+    match error {
+        JobError::Busy | JobError::Unavailable => {
+            VediaError::new("mix_busy", "已有峰值检查正在进行，请稍后重试。")
+        }
+        JobError::Cancelled => VediaError::new("cancelled", "已停止检查混音峰值。"),
+    }
 }
 
 impl MixJobs {
     fn begin(&self, id: Option<String>) -> Result<Task, VediaError> {
-        let id = id.unwrap_or_else(new_id);
-        let mut jobs = self.0.lock().map_err(|_| busy())?;
-        jobs.early
-            .retain(|(_, at)| at.elapsed() < Duration::from_secs(30));
-        if let Some(index) = jobs.early.iter().position(|(key, _)| *key == id) {
-            jobs.early.remove(index);
-            return Err(VediaError::new("cancelled", "已停止检查混音峰值。"));
-        }
-        if jobs.active.is_some() {
-            return Err(busy());
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
-        jobs.active = Some((id, cancel.clone()));
-        Ok(Task {
-            jobs: self.clone(),
-            cancel,
-        })
+        self.0
+            .begin(id.unwrap_or_else(new_id))
+            .map_err(mix_job_error)
     }
 
     fn cancel(&self, id: String) -> Result<(), VediaError> {
-        let mut jobs = self.0.lock().map_err(|_| busy())?;
-        if let Some((key, flag)) = &jobs.active {
-            if *key == id {
-                flag.store(true, Ordering::Release);
-                return Ok(());
-            }
-        }
-        if id.len() <= 128 {
-            if jobs.early.len() >= 16 {
-                jobs.early.pop_front();
-            }
-            jobs.early.push_back((id, Instant::now()));
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Task {
-    fn drop(&mut self) {
-        if let Ok(mut jobs) = self.jobs.0.lock() {
-            jobs.active = None;
-        }
+        self.0.cancel(&id).map_err(mix_job_error)
     }
 }
 
@@ -105,6 +59,7 @@ pub(crate) fn cancel_mix(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn cancellations_are_scoped_to_their_job_even_when_the_request_arrives_first() {

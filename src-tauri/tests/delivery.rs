@@ -156,3 +156,31 @@ fn links_and_read_only_files_are_not_export_destinations() {
     assert!(alias.is_symlink());
     assert_eq!(root.0.read_dir().unwrap().count(), 2);
 }
+
+#[test]
+fn cancellation_before_and_after_movie_publication_has_one_consistent_result() {
+    for after in [false, true] {
+        let root = Temp::new();
+        let out = root.0.join("交付.mp4");
+        fs::write(&out, b"reviewed").unwrap();
+        let cancel = AtomicBool::new(false);
+        let result = render_mp4(&captions(), &out, &cancel, |percent| {
+            if (percent == 100) == after {
+                cancel.store(true, Ordering::Release);
+            }
+        });
+        assert!(cancel.load(Ordering::Acquire));
+        if after {
+            let sidecar = result.unwrap().srt_path.unwrap();
+            assert_eq!(&fs::read(out).unwrap()[4..8], b"ftyp");
+            assert!(fs::read_to_string(sidecar)
+                .unwrap()
+                .contains("下一站，下车。"));
+            assert_eq!(root.0.read_dir().unwrap().count(), 2);
+        } else {
+            assert_eq!(result.unwrap_err().code, "cancelled");
+            assert_eq!(fs::read(out).unwrap(), b"reviewed");
+            assert_eq!(root.0.read_dir().unwrap().count(), 1);
+        }
+    }
+}

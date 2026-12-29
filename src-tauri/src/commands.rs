@@ -1,6 +1,7 @@
 use crate::error::VediaError;
 use crate::export_fcpxml::{export_fcpxml, FcpxmlExportResult};
 use crate::export_jianying::{export_jianying_draft, JianyingExportResult};
+use crate::jobs::single::{Error as JobError, Slot};
 use crate::media::{
     detect_toolchain, probe_asset, probe_asset_metadata, render_mp4_range, Mp4ExportResult,
     RenderRange, ToolchainStatus,
@@ -8,10 +9,6 @@ use crate::media::{
 use crate::model::{Asset, Project, Scene};
 use crate::project_io::{load_project_file, parse_script_into_scenes, save_project_file};
 use std::path::PathBuf;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
-};
 use tauri::{AppHandle, Manager};
 
 #[tauri::command]
@@ -60,7 +57,7 @@ pub async fn probe_local_files(
         Ok(assets)
     })
     .await
-    .map_err(|e| VediaError::new("probe_failed", e.to_string()))?
+    .map_err(|_| VediaError::new("probe_failed", "未能读取素材，请检查原件后重试。"))?
 }
 
 #[tauri::command]
@@ -69,20 +66,19 @@ pub fn parse_storyboard_script(text: String) -> Vec<Scene> {
 }
 
 #[derive(Default)]
-pub struct ExportJob(Mutex<Option<(String, Arc<AtomicBool>)>>);
+pub struct ExportJob(Slot);
+
+fn export_job_error(error: JobError) -> VediaError {
+    match error {
+        JobError::Busy => VediaError::new("busy", "已有导出任务正在运行。"),
+        JobError::Cancelled => VediaError::new("cancelled", "已取消导出，原文件未更改。"),
+        JobError::Unavailable => VediaError::new("job_error", "无法读取导出状态。"),
+    }
+}
 
 #[tauri::command]
 pub fn cancel_export(job: tauri::State<'_, ExportJob>, job_id: String) -> Result<(), VediaError> {
-    let active = job
-        .0
-        .lock()
-        .map_err(|_| VediaError::new("job_error", "无法读取导出状态。"))?;
-    if let Some((id, flag)) = active.as_ref() {
-        if id == &job_id {
-            flag.store(true, Ordering::Release);
-        }
-    }
-    Ok(())
+    job.0.cancel(&job_id).map_err(export_job_error)
 }
 
 #[tauri::command]
@@ -94,33 +90,20 @@ pub async fn export_mp4_cmd(
     progress: tauri::ipc::Channel<u8>,
     job: tauri::State<'_, ExportJob>,
 ) -> Result<Mp4ExportResult, VediaError> {
-    let flag = Arc::new(AtomicBool::new(false));
-    {
-        let mut active = job
-            .0
-            .lock()
-            .map_err(|_| VediaError::new("job_error", "无法读取导出状态。"))?;
-        if active.is_some() {
-            return Err(VediaError::new("busy", "已有导出任务正在运行。"));
-        }
-        *active = Some((job_id, flag.clone()));
-    }
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let task = job.0.begin(job_id).map_err(export_job_error)?;
+    tauri::async_runtime::spawn_blocking(move || {
         render_mp4_range(
             &project,
             &PathBuf::from(output_path),
             range,
-            &flag,
+            &task.cancel,
             |percent| {
                 let _ = progress.send(percent);
             },
         )
     })
-    .await;
-    if let Ok(mut active) = job.0.lock() {
-        *active = None;
-    }
-    result.map_err(|e| VediaError::new("export_failed", e.to_string()))?
+    .await
+    .map_err(|_| VediaError::new("export_failed", "未能完成导出，请核对目标文件后重试。"))?
 }
 
 #[tauri::command]
@@ -158,7 +141,7 @@ pub async fn missing_assets(project: Project) -> Result<Vec<String>, VediaError>
             .collect()
     })
     .await
-    .map_err(|e| VediaError::new("review_failed", e.to_string()))
+    .map_err(|_| VediaError::new("review_failed", "未能检查素材，请稍后重试。"))
 }
 
 #[tauri::command]
