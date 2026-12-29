@@ -17,8 +17,17 @@ function open(host: HTMLSpanElement, url: string, start: number, end: number, im
   let target = start;
   let seeking = -1;
   let closed = false;
+  const origin = host.getBoundingClientRect();
   const timer = window.setTimeout(load, immediate ? 0 : 90);
   let expiry = 0;
+
+  function onScroll() {
+    // Focus and scrollIntoView update the layout synchronously, but dispatch
+    // scroll after pointerenter. Do not cancel the new preview for an older
+    // scroll, or when another pane (e.g. the playback timeline) moves.
+    const rect = host.getBoundingClientRect();
+    if (rect.left !== origin.left || rect.top !== origin.top || !host.isConnected) stop();
+  }
 
   function stop() {
     if (closed) return;
@@ -32,7 +41,7 @@ function open(host: HTMLSpanElement, url: string, start: number, end: number, im
     window.removeEventListener("pointerdown", leave, true);
     delete host.dataset.time;
     host.style.removeProperty("--skim-progress");
-    window.removeEventListener("scroll", stop, true);
+    window.removeEventListener("scroll", onScroll, true);
     if (video) {
       video.onloadeddata = null;
       video.onseeked = null;
@@ -134,7 +143,7 @@ function open(host: HTMLSpanElement, url: string, start: number, end: number, im
   window.addEventListener("blur", stop);
   window.addEventListener("keydown", stop, true);
   window.addEventListener("pointerdown", leave, true);
-  window.addEventListener("scroll", stop, true);
+  window.addEventListener("scroll", onScroll, true);
   current = {
     host,
     stop,

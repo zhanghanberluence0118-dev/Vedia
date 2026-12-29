@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { ChevronDown, ChevronRight, LocateFixed, Volume2, VolumeX } from "lucide-react";
+import { ChevronDown, SlidersHorizontal, LocateFixed, Volume2, VolumeX } from "lucide-react";
 import { sourceGrid, trimFrameLimits } from "../lib/source";
 import { formatSec, formatTimecode } from "../lib/time";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
@@ -153,8 +153,9 @@ export function TakeControls({
           onClick={toggle}
           title={expanded ? "收起裁剪与音量" : "展开裁剪与音量"}
         >
-          {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-          裁剪与音量
+          <SlidersHorizontal size={15} />
+          片段调整
+          <ChevronDown size={14} />
         </button>
         <button
           className="take-locate"
@@ -171,32 +172,34 @@ export function TakeControls({
         <>
           {endpoint("start")}
           {endpoint("end")}
-          <div className="take-scale">
-            <button
-              aria-label="单段静音"
-              aria-pressed={!!take.muted}
-              title={take.muted ? "取消单段静音" : "单段静音"}
-              className="lib-action"
-              onClick={() => updateTake(shotId, slot, take.id, { muted: !take.muted })}
-            >
-              {take.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-            </button>
-            <input
-              aria-label="单段音量"
-              aria-valuetext={gain + "%"}
-              type="range"
-              min={0}
-              max={2}
-              step={0.05}
-              style={progress(take.volume, 0, 2)}
-              value={take.volume}
-              onChange={(e) => updateTake(shotId, slot, take.id, { volume: Number(e.target.value) })}
-            />
-            <span>
-              {take.muted ? "静音 · " : ""}
-              {gain}%
-            </span>
-          </div>
+          {asset.has_audio && (
+            <div className="take-scale">
+              <button
+                aria-label="单段静音"
+                aria-pressed={!!take.muted}
+                title={take.muted ? "取消单段静音" : "单段静音"}
+                className="lib-action"
+                onClick={() => updateTake(shotId, slot, take.id, { muted: !take.muted })}
+              >
+                {take.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+              </button>
+              <input
+                aria-label="单段音量"
+                aria-valuetext={gain + "%"}
+                type="range"
+                min={0}
+                max={2}
+                step={0.05}
+                style={progress(take.volume, 0, 2)}
+                value={take.volume}
+                onChange={(e) => updateTake(shotId, slot, take.id, { volume: Number(e.target.value) })}
+              />
+              <span>
+                {take.muted ? "静音 · " : ""}
+                {gain}%
+              </span>
+            </div>
+          )}
         </>
       )}
     </div>

@@ -1,21 +1,25 @@
 import { expect, type Page } from "@playwright/test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 
 // Exercise the React workbench with real media and an in-memory project.
 // Native file dialogs, filesystem checks and encoders live in the desktop build.
 export async function openEpisode(page: Page) {
-  const generate = (input: string, format: string) =>
-    execFileSync("ffmpeg", [
-      "-v",
-      "error",
-      "-f",
-      "lavfi",
-      "-i",
-      input,
-      "-f",
-      format,
-      "pipe:1",
-    ]).toString("base64");
+  // A pipe has no seek table or finalized duration. WebKit can interpret the
+  // first 400 ms of an unfinished WebM as the complete clip. Use actual files
+  // here. browserMedia.spec separately exercises truncated/streamed imports.
+  const generate = (input: string, format: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "vedia-episode-"));
+    try {
+      const output = join(dir, "clip." + format);
+      execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", input, output]);
+      return readFileSync(output).toString("base64");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
   const video = generate("testsrc2=s=320x180:d=3:r=25", "webm");
   const audio = generate("sine=f=500:d=10:r=16000", "wav");
   await page.goto("/");

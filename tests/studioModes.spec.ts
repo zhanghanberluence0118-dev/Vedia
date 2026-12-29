@@ -138,3 +138,25 @@ test("无法访问本地存储时也能在本窗口保留布局", async ({ page 
   await expect(reel(page)).toBeHidden();
   await expect(mode(page, "选片")).toBeChecked();
 });
+
+test("选片把当前画面放在首位，数字键、列表和撤销仍按原始版本顺序工作", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?example=late-tide");
+  await expect(page.getByLabel("工程名称")).toHaveValue("晚潮");
+  await mode(page, "选片").click();
+  const shelf = page.getByRole("region", { name: "画面版本" });
+  const takes = shelf.getByRole("button", { name: /^(选用|当前) / });
+  await expect(takes).toHaveCount(2);
+  await expect(shelf).toHaveAttribute("data-feature", "true");
+  await expect(takes.first()).toHaveAccessibleName(/^当前 远景/);
+  await page.keyboard.press("2");
+  await expect(takes.first()).toHaveAccessibleName(/^当前 全景/);
+  await page.keyboard.press("2");
+  expect((await state(page)).edits).toBe(1);
+  await page.getByTitle("切换为列表", { exact: true }).click();
+  await expect(takes.first()).toHaveAccessibleName(/^选用 远景/);
+  await expect(takes.last()).toHaveAccessibleName(/^当前 全景/);
+  await page.keyboard.press("Control+z");
+  await expect(takes.first()).toHaveAccessibleName(/^当前 远景/);
+  expect((await state(page)).edits).toBe(0);
+});

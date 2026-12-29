@@ -15,7 +15,6 @@ import { errorMessage, pickAndProbeMedia } from "../lib/api";
 import { useWorkbenchCommand } from "../lib/commands";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Shot, Take } from "../types/vedia";
-import { usePanelSize } from "./LibraryControls";
 import { hasBlockingModal } from "./Modal";
 import { DeferredDialog } from "./DeferredDialog";
 import type { Session } from "./TakeDialog";
@@ -76,7 +75,7 @@ function ShotText({ shot }: { shot: Shot }) {
 const normalize = (v: string) => v.trim().normalize("NFKC").toLocaleLowerCase();
 const noTakes: Take[] = [];
 
-export function VersionPool() {
+export function VersionPool({ selecting = false }: { selecting?: boolean }) {
   const project = useWorkbenchStore((s) => s.project);
   const id = useWorkbenchStore((s) => s.selectedShotId);
   const busy = useWorkbenchStore((s) => !!s.busyLabel);
@@ -94,19 +93,17 @@ export function VersionPool() {
   const [tab, setTab] = useState<Tab>("picture");
   const [session, setSession] = useState<Session | null>(null);
   const [list, setList] = useState(false);
-  const [expanded, setExpanded] = useState<boolean | null>(null);
+  const [opened, setExpanded] = useState(false);
   const [searching, setSearching] = useState(false);
   const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
   const [locate, setLocate] = useState(0);
   const panel = useRef<HTMLElement>(null);
-  const { height } = usePanelSize(panel);
   const slot = tab === "voice" ? "voice" : "picture";
   const takes = (slot === "picture" ? shot?.picture_takes : shot?.voice_takes) ?? noTakes;
   const activeId = slot === "picture" ? shot?.active_picture_id : shot?.active_voice_id;
   const active = takes.find((t) => t.id === activeId);
   const asset = active && assets.get(active.asset_id);
-  const opened = expanded ?? height >= 476;
   const keyword = normalize(query);
   const matches = useMemo(() => {
     if (!keyword && filter === "all") return takes;
@@ -266,6 +263,7 @@ export function VersionPool() {
       ref={panel}
       className="lib-panel take-inspector"
       aria-label="版本池"
+      data-selecting={selecting || undefined}
       data-shot-drop={shot?.id}
     >
       {session && (
@@ -282,7 +280,6 @@ export function VersionPool() {
           <div className="lib-heading">
             <h2 className="truncate" title={shot.title}>
               {shot.title || "未命名镜头"}
-              <span> · 抽卡版本池</span>
             </h2>
             {tab !== "script" && takes.length > 0 && (
               <>
@@ -320,6 +317,13 @@ export function VersionPool() {
               <button
                 key={key}
                 data-tab={key}
+                aria-label={
+                  key === "picture"
+                    ? "画面 (" + shot.picture_takes.length + ")"
+                    : key === "voice"
+                      ? "配音 (" + shot.voice_takes.length + ")"
+                      : "台词"
+                }
                 aria-pressed={key === tab}
                 onClick={() => setTab(key)}
                 onKeyDown={(e) => switchTab(e, i)}
@@ -331,11 +335,11 @@ export function VersionPool() {
                 ) : (
                   <FileText size={15} />
                 )}
-                {key === "picture"
-                  ? `画面 (${shot.picture_takes.length})`
-                  : key === "voice"
-                    ? `配音 (${shot.voice_takes.length})`
-                    : "台词"}
+                {key === "picture" ? "画面" : key === "voice" ? "配音" : "台词"}
+                {key !== "script" &&
+                  (key === "picture" ? shot.picture_takes : shot.voice_takes).length > 0 && (
+                    <span>{(key === "picture" ? shot.picture_takes : shot.voice_takes).length}</span>
+                  )}
               </button>
             ))}
           </div>
@@ -407,6 +411,7 @@ export function VersionPool() {
                 takes={matches}
                 assets={assets}
                 list={list}
+                selecting={selecting && !searching}
                 active={active}
                 locate={locate}
                 clearFilter={clearFilter}
@@ -423,6 +428,12 @@ export function VersionPool() {
                     setLocate((v) => v + 1);
                   }}
                 />
+              )}
+              {selecting && (
+                <button className="vd-button take-new" onClick={() => add(shot, slot)} disabled={busy}>
+                  <Plus size={15} />
+                  添加版本
+                </button>
               )}
             </>
           )}

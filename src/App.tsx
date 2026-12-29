@@ -287,7 +287,7 @@ export default function App() {
           ) : transcriptOpen ? (
             <TranscriptPanel close={() => setTranscriptOpen(false)} />
           ) : (
-            <VersionPool />
+            <VersionPool selecting={layout.mode === "select"} />
           )}
         </WorkspacePanel>
       </div>

@@ -10,6 +10,7 @@ import {
   AudioLines,
   Check,
   CircleX,
+  CircleCheck,
   Columns2,
   Headphones,
   MessageSquareText,
@@ -42,6 +43,7 @@ type Props = {
   assets: Map<string, Asset>;
   active: Take | undefined;
   list: boolean;
+  selecting: boolean;
   onAction: Action;
   locate: number;
   clearFilter: () => void;
@@ -123,11 +125,6 @@ function Candidate({
             fallback={voice ? <AudioLines size={22} /> : <Video size={22} />}
           />
           {skim && <SourceSkim url={skim} start={take.trim_in_us} end={take.trim_out_us} />}
-          {selected && (
-            <span className="take-check">
-              <Check size={13} strokeWidth={3} />
-            </span>
-          )}
           <span className="take-duration">{formatSec(take.trim_out_us - take.trim_in_us)}</span>
         </span>
       </button>
@@ -177,6 +174,7 @@ function Candidate({
           className="lib-action take-more"
           onClick={(e) => menu(menuBelow(e.currentTarget))}
         >
+          {selected && <CircleCheck className="take-current" size={15} />}
           <MoreHorizontal size={16} />
         </button>
         <button
@@ -188,6 +186,7 @@ function Candidate({
         >
           <MessageSquareText size={13} data-noted={!!take.note || undefined} />
           <span className="truncate">{take.note || file}</span>
+          <span className="take-length">{formatSec(take.trim_out_us - take.trim_in_us)}</span>
         </button>
       </div>
     </div>
@@ -196,7 +195,17 @@ function Candidate({
 
 const PAD = 8;
 
-export function TakeShelf({ slot, takes, assets, active, list, onAction, locate, clearFilter }: Props) {
+export function TakeShelf({
+  slot,
+  takes: matched,
+  assets,
+  active,
+  list,
+  selecting,
+  onAction,
+  locate,
+  clearFilter,
+}: Props) {
   const viewport = useRef<HTMLDivElement>(null);
   const { width, height } = usePanelSize(viewport);
   const [menu, setMenu] = useState<(MenuPosition & { id: string }) | null>(null);
@@ -204,20 +213,39 @@ export function TakeShelf({ slot, takes, assets, active, list, onAction, locate,
   const [cursor, setCursor] = useState(active?.id);
   const pendingFocus = useRef<number | null>(null);
   const voice = slot === "voice";
-  const rows = voice || list;
-  const cols = rows || takes.length < 2 ? 1 : width >= 448 && takes.length >= 3 ? 3 : 2;
-  const gap = rows ? 4 : 8;
-  const cell = (width - 2 * PAD - (cols - 1) * gap) / cols;
+  // Shortlists get a full-width hero in selection mode. Long candidate
+  // lists retain uniform virtual rows and the original take order.
+  const feature =
+    selecting &&
+    !voice &&
+    !list &&
+    matched.length > 1 &&
+    matched.length <= 8 &&
+    !!active &&
+    matched.includes(active);
+  const takes = useMemo(
+    () => (feature && active ? [active, ...matched.filter((t) => t !== active)] : matched),
+    [matched, feature, active],
+  );
   const firstAsset = takes.length > 0 && assets.get(takes[0].asset_id);
   const portrait = firstAsset && (firstAsset.height || 0) > (firstAsset.width || 0);
+  const rows = voice || list || feature;
+  const cols =
+    rows || takes.length < 2 || (!portrait && takes.length <= 3 && width < 375)
+      ? 1
+      : width >= 448 && takes.length >= 3
+        ? 3
+        : 2;
+  const gap = rows ? 6 : cols === 1 ? 13 : 9;
+  const cell = (width - 32 - (cols - 1) * gap) / cols;
   const ratio = portrait ? 1.3 : 9 / 16;
-  const mediaHeight = rows
-    ? 56
-    : Math.round(Math.max(72, Math.min(height - 72, cell * ratio, portrait ? 220 : 208)));
-  const cardHeight = rows ? 72 : mediaHeight + 52;
+  const preview = Math.round(Math.max(62, Math.min(height - 56, cell * ratio, portrait ? 236 : 226)));
+  const mediaHeight = rows ? 54 : preview;
+  const cardHeight = rows ? 68 : mediaHeight + 32;
   const pitch = cardHeight + gap;
+  const extra = feature ? preview + 32 - cardHeight : 0;
   const count = Math.ceil(takes.length / cols);
-  const total = count * pitch - gap;
+  const total = count * pitch - gap + extra;
   const activeIndex = useMemo(() => takes.findIndex((t) => t.id === active?.id), [takes, active?.id]);
 
   // Compute geometry from this pane (not the window). Keep only a few
@@ -238,16 +266,17 @@ export function TakeShelf({ slot, takes, assets, active, list, onAction, locate,
   function reveal(index: number) {
     const node = viewport.current;
     if (!node || !node.clientHeight) return;
-    const y = PAD + Math.floor(Math.max(index, 0) / cols) * pitch;
-    if (y - PAD < node.scrollTop || node.clientHeight < cardHeight + PAD * 2) node.scrollTop = y - PAD;
-    else if (y + cardHeight + PAD > node.scrollTop + node.clientHeight)
-      node.scrollTop = y + cardHeight + PAD - node.clientHeight;
+    const y = PAD + Math.floor(Math.max(index, 0) / cols) * pitch + (index > 0 ? extra : 0);
+    const size = cardHeight + (index <= 0 ? extra : 0);
+    if (y - PAD < node.scrollTop || node.clientHeight < size + PAD * 2) node.scrollTop = y - PAD;
+    else if (y + size + PAD > node.scrollTop + node.clientHeight)
+      node.scrollTop = y + size + PAD - node.clientHeight;
     setScrollRow(Math.floor(node.scrollTop / pitch));
   }
   useLayoutEffect(() => {
     setCursor(active?.id);
     reveal(activeIndex);
-  }, [active?.id, activeIndex, locate, cols, pitch, height]);
+  }, [active?.id, activeIndex, locate, cols, pitch, height, extra]);
 
   function focus(index: number) {
     const node = viewport.current?.querySelector<HTMLButtonElement>(
@@ -309,6 +338,8 @@ export function TakeShelf({ slot, takes, assets, active, list, onAction, locate,
       className="take-shelf"
       data-layout={rows ? "list" : "grid"}
       data-voice={voice || undefined}
+      data-feature={feature || undefined}
+      data-cols={cols}
       role="region"
       aria-label={voice ? "配音版本" : "画面版本"}
       onKeyDown={keyboard}
@@ -332,6 +363,8 @@ export function TakeShelf({ slot, takes, assets, active, list, onAction, locate,
                 top: firstRow * pitch,
                 gridTemplateColumns: `repeat(${cols},minmax(0,1fr))`,
                 gridAutoRows: cardHeight,
+                gridTemplateRows: feature ? cardHeight + extra + "px" : undefined,
+                "--take-hero-height": preview + "px",
                 gap,
                 "--take-media-height": mediaHeight + "px",
               } as CSSProperties

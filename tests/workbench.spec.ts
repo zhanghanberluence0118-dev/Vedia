@@ -57,7 +57,11 @@ test("导出检查可定位问题，弹窗内快捷键不改剪辑", async ({ pa
   await page.keyboard.press("ArrowRight");
   await dialog.getByText("定位镜头").last().click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByText("镜头 3 · 抽卡版本池")).toBeVisible();
+  await expect(
+    page
+      .getByRole("complementary", { name: "版本池" })
+      .getByRole("heading", { name: "镜头 3", exact: true }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "导出 MP4" }).click();
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
@@ -70,7 +74,11 @@ test("桌面事件模拟：拖到第二镜，重新指定丢失文件，保存�
   await expect(card).toBeVisible();
   const box = (await card.boundingBox())!;
   await page.evaluate(({ x, y }) => (window as any).emitDrop(x + 10, y + 10), box);
-  await expect(page.getByText("镜头 2 · 抽卡版本池")).toBeVisible();
+  await expect(
+    page
+      .getByRole("complementary", { name: "版本池" })
+      .getByRole("heading", { name: "镜头 2", exact: true }),
+  ).toBeVisible();
   await page.keyboard.press("Shift+Period");
   await page.keyboard.press("q");
   await page.getByRole("button", { name: "导出 MP4" }).click();
@@ -543,7 +551,9 @@ test("整集方案：对比两份剪辑与当前，恢复自动留档且可撤�
   await expect(dialog.getByText("新增 1")).toBeVisible();
   await expect(dialog.getByText("修改 0")).toBeVisible();
   await dialog.getByText("定位镜头").click();
-  await expect(page.getByText(/副本 · 抽卡版本池/)).toBeVisible();
+  await expect(
+    page.getByRole("complementary", { name: "版本池" }).getByRole("heading", { name: /副本$/ }),
+  ).toBeVisible();
   await openCuts(page);
   await dialog.getByRole("button", { name: /^初剪/ }).click();
   await dialog.getByText("恢复左侧方案").click();
@@ -641,7 +651,11 @@ test("桌面胶片按需解码、重复打开复用缓存，裁剪后仅请求�
     },
     (await card.boundingBox())!,
   );
-  await expect(page.getByText("镜头 2 · 抽卡版本池")).toBeVisible();
+  await expect(
+    page
+      .getByRole("complementary", { name: "版本池" })
+      .getByRole("heading", { name: "镜头 2", exact: true }),
+  ).toBeVisible();
   const requests = () => page.evaluate(() => (window as any).sheets);
   const button = page.getByRole("button", { name: "胶片模式" });
   const sheet = page.locator("[data-filmstrip]");

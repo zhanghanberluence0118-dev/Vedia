@@ -1,58 +1,81 @@
+.lib-panel.take-inspector {
+  background: transparent;
+}
+.take-inspector .lib-heading {
+  height: 52px;
+  gap: 3px;
+  padding: 0 14px 0 16px;
+}
+.take-inspector .lib-heading .lib-action {
+  height: 29px;
+  min-width: 29px;
+  color: var(--muted);
+}
+.take-inspector .lib-heading .lib-action:is(:hover, [aria-expanded="true"]) {
+  color: var(--ink);
+  background: var(--raised);
+}
 .take-inspector h2 {
   flex: 1;
   min-width: 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 580;
   line-height: 20px;
-}
-.take-inspector h2 span {
-  font-size: 13px;
-  font-weight: 400;
-  color: var(--secondary);
-}
-.take-inspector .lib-heading [aria-expanded="true"] {
-  color: var(--accent-ink);
-  background: var(--tint);
+  letter-spacing: 0.01em;
 }
 .take-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr 0.75fr;
-  flex: none;
-  margin: 4px 12px 8px;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--canvas);
-}
-.take-tabs button {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 26px;
-  overflow: hidden;
-  font-weight: 500;
-  color: var(--secondary);
-  white-space: nowrap;
+  flex: none;
+  gap: 20px;
+  min-height: 34px;
+  margin: -4px 16px 8px;
 }
+.take-tabs button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+  height: 32px;
+  font-weight: 460;
+  color: var(--muted);
+  white-space: nowrap;
+  font-size: 13px;
+}
+.take-tabs button:hover,
 .take-tabs button[aria-pressed="true"] {
   color: var(--ink);
-  background: var(--control);
-  box-shadow:
-    inset 0 1px 0 var(--hover),
-    0 1px 2px var(--divider);
 }
-.take-tabs button:hover {
-  color: var(--ink);
+.take-tabs button[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  border-radius: 1px;
+  background: var(--ink);
 }
 .take-tabs svg {
   display: none;
 }
-@container (width >= 332px) {
-  .take-tabs svg {
-    display: block;
-  }
+.take-tabs span {
+  font-size: 11px;
+  color: var(--muted);
 }
-
+.take-inspector .lib-search-row {
+  padding-inline: 16px;
+}
+.take-inspector .take-new {
+  margin: 2px 16px 16px;
+  min-height: 36px;
+  border-radius: 9px;
+  background: var(--raised);
+}
+.take-inspector .take-new:hover {
+  background: var(--control);
+}
 .take-empty {
   overflow-y: auto;
   max-height: 100%;
@@ -67,44 +90,50 @@
 .take-shelf {
   flex: 1;
   min-height: 0;
-  padding: 8px;
+  padding: 8px 16px;
   overflow: hidden auto;
   overflow-anchor: none;
   overscroll-behavior: contain;
   scroll-padding-block: 8px;
-  border-top: 1px solid var(--line);
 }
 .take-window {
   display: grid;
   position: absolute;
   left: 0;
   right: 0;
-  --media-width: 100%;
-  --media-inset: 0px;
-  --caption-x: 4px;
-}
-.take-shelf[data-layout="list"] .take-window {
-  --media-width: 76px;
-  --media-inset: 8px;
-  --caption-x: 92px;
 }
 .take-item {
+  --media-width: 100%;
+  --media-inset: 0px;
+  --caption-x: 1px;
   position: relative;
   min-width: 0;
-  border-radius: 7px;
+  border-radius: 10px;
   transition: background-color var(--quick) var(--ease);
 }
-.take-item:hover {
+.take-shelf[data-layout="list"] .take-item {
+  --media-width: min(92px, 33cqw);
+  --media-inset: 7px;
+  --caption-x: calc(var(--media-width) + 18px);
+}
+.take-shelf[data-layout="list"] .take-item:hover {
   background: var(--raised);
 }
-.take-item[data-active] {
+.take-shelf[data-layout="list"] .take-item[data-active] {
   background: var(--tint);
+}
+.take-shelf[data-feature] .take-item:first-child {
+  --media-width: 100%;
+  --media-inset: 0px;
+  --caption-x: 1px;
+  --take-media-height: var(--take-hero-height);
+  background: transparent;
 }
 .take-choice {
   position: absolute;
   inset: 0;
   display: flex;
-  padding: var(--media-inset);
+  padding: var(--media-inset) 0 0 var(--media-inset);
   border-radius: inherit;
   color: var(--muted);
 }
@@ -122,8 +151,8 @@
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  background: var(--canvas);
-  border-radius: 6px;
+  background: var(--layer);
+  border-radius: 9px;
 }
 .take-frame img {
   height: 100%;
@@ -146,8 +175,9 @@
   content: "";
   position: absolute;
   inset: 0;
-  border: 2px solid var(--accent);
+  border: 1.5px solid var(--ink);
   border-radius: inherit;
+  box-shadow: inset 0 0 0 2px rgb(0 0 0 / 35%);
   pointer-events: none;
 }
 
@@ -179,7 +209,6 @@
   white-space: nowrap;
   pointer-events: none;
 }
-.take-check,
 .take-duration {
   position: absolute;
   display: flex;
@@ -188,20 +217,22 @@
   color: var(--media-ink, var(--ink));
   pointer-events: none;
 }
-.take-check {
-  top: 5px;
-  left: 5px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--action);
-}
+
 .take-duration {
-  bottom: 5px;
-  right: 5px;
-  background: var(--media-scrim, var(--glass));
-  padding: 0 4px;
-  border-radius: 4px;
+  top: 6px;
+  left: 6px;
+  background: var(--media-scrim);
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 11px;
+  opacity: 0;
+}
+.take-item:is(:hover, :focus-within) .take-duration {
+  opacity: 1;
+}
+.take-shelf[data-layout="list"] .take-duration,
+.take-skim[data-time] ~ .take-duration {
+  display: none;
 }
 .take-tools {
   position: absolute;
@@ -210,62 +241,67 @@
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  padding: 4px;
+  padding: 6px;
   pointer-events: none;
 }
 .take-tools button {
   display: flex;
-  justify-content: center;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  min-width: 24px;
-  height: 24px;
-  padding-inline: 4px;
-  color: var(--media-ink, var(--ink));
-  background: var(--media-scrim, var(--glass));
-  border-radius: 5px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  background: var(--media-scrim);
+  border-radius: 7px;
+  color: var(--media-ink);
   opacity: 0;
   pointer-events: auto;
+  transition:
+    color var(--quick) var(--ease),
+    background-color var(--quick) var(--ease),
+    opacity var(--quick) var(--ease);
 }
 .take-tools button:hover,
-.take-check {
-  color: var(--on-action, var(--ink));
-}
-.take-tools button:hover {
+.take-star[aria-pressed="true"]:hover {
   background: var(--action);
+  color: var(--on-action);
 }
 .take-tools .take-star {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 6px;
+  right: 6px;
 }
 .take-star[aria-pressed="true"] {
   opacity: 1;
-  color: var(--accent-ink);
-}
-.take-star[aria-pressed="true"]:hover {
-  color: var(--on-action, var(--ink));
 }
 .take-item:is(:hover, :focus-within) .take-tools button {
   opacity: 1;
 }
-.take-item:is(:hover, :focus-within) .take-duration {
-  visibility: hidden;
-}
-.take-shelf[data-layout="list"] .take-tools button span {
+.take-shelf:is([data-layout="list"], :not([data-cols="1"])) .take-tools button span {
   display: none;
 }
-
+.take-shelf[data-layout="list"] .take-tools {
+  padding: 2px;
+}
+.take-shelf[data-layout="list"] .take-star {
+  top: 2px;
+  right: 2px;
+}
+.take-shelf[data-layout="list"] .take-tools button {
+  height: 24px;
+  min-width: 24px;
+  padding-inline: 4px;
+}
 .take-caption {
   position: absolute;
   left: var(--caption-x);
-  right: 4px;
+  right: 0;
   bottom: 0;
-  height: 52px;
-  display: grid;
+  height: 32px;
+  display: flex;
   align-items: center;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: 26px 24px;
+  gap: 4px;
   pointer-events: none;
 }
 .take-caption button {
@@ -274,50 +310,111 @@
 .take-label {
   display: flex;
   align-items: center;
+  min-width: 0;
+  margin-right: auto;
   gap: 4px;
+  color: var(--secondary);
+  font-size: 12px;
+  font-weight: 460;
+}
+.take-item[data-active] .take-label,
+.take-item:hover .take-label {
   color: var(--ink);
-  font-weight: 600;
 }
 .take-label > svg {
   color: var(--danger);
 }
-.take-more.lib-action {
-  min-width: 24px;
-  height: 24px;
-  color: var(--secondary);
-}
+.take-more.lib-action,
 .take-note {
   display: flex;
+  justify-content: center;
   align-items: center;
-  min-width: 0;
-  gap: 4px;
-  grid-column: 1 / -1;
-  height: 24px;
+  min-width: 25px;
+  height: 26px;
+  color: var(--muted);
+}
+.take-more .take-current,
+.take-more .take-current + svg {
+  display: none;
+}
+.take-item:not(:hover, :focus-within) .take-current {
+  display: block;
   color: var(--secondary);
+}
+.take-item:is(:hover, :focus-within) .take-current + svg {
+  display: block;
+}
+.take-note {
+  order: 1;
+  opacity: 0;
   text-align: left;
+}
+.take-more {
+  order: 2;
+}
+.take-note span {
+  display: none;
+}
+.take-note:hover,
+.take-note:hover svg {
+  color: var(--ink);
 }
 .take-note svg {
   color: var(--muted);
 }
-.take-note:hover,
-.take-note:hover svg {
-  color: var(--accent-ink);
+.take-note:hover {
+  background: var(--control);
 }
-.take-shelf[data-layout="list"] .take-caption {
-  bottom: 10px;
+.take-item:is(:hover, :focus-within) .take-note {
+  opacity: 1;
 }
-.take-shelf[data-layout="list"] .take-duration {
-  bottom: 3px;
-  right: 3px;
+.take-shelf:not([data-cols="1"]) .take-note {
+  position: absolute;
+  right: 27px;
+  background: var(--raised);
 }
-.take-shelf[data-layout="list"] .take-label {
-  font-weight: 500;
+.take-shelf:not([data-cols="1"]) .take-label {
+  font-size: 11px;
+}
+.take-shelf:not([data-cols="1"]) .take-label .truncate {
+  direction: rtl;
+  text-align: left;
+  unicode-bidi: plaintext;
+}
+.take-shelf[data-layout="list"] .take-item:not([data-active]) .take-caption,
+.take-shelf[data-layout="list"]:not([data-feature]) .take-caption {
+  display: grid;
+  right: 4px;
+  bottom: 8px;
+  height: 52px;
+  gap: 2px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 26px 24px;
+}
+.take-shelf[data-layout="list"] .take-item:not([data-active]) .take-note,
+.take-shelf[data-layout="list"]:not([data-feature]) .take-note {
+  grid-column: 1/-1;
+  order: 3;
+  justify-content: flex-start;
+  opacity: 1;
+  gap: 4px;
+  font-size: 11px;
+}
+.take-shelf[data-layout="list"] .take-note span.truncate {
+  display: block;
+}
+.take-shelf[data-feature] .take-item[data-active] .take-note span {
+  display: none;
+}
+.take-shelf[data-feature] .take-item:not([data-active]) .take-note :is(.truncate, svg) {
+  display: none;
+}
+.take-shelf[data-feature] .take-item:not([data-active]) .take-note .take-length {
+  display: block;
 }
 .take-shelf[data-layout="list"] .take-skim[data-time]:not([data-dragging])::after {
   display: none;
 }
-.take-shelf[data-layout="grid"] .take-skim[data-time] ~ .take-check,
-.take-skim[data-dragging] ~ .take-check,
 .take-item:has(.take-skim[data-dragging]) .take-tools {
   visibility: hidden;
 }
@@ -329,45 +426,62 @@
 }
 
 .take-controls {
-  padding: 4px 12px 8px;
-  border-top: 1px solid var(--line);
-  background: var(--panel);
+  padding: 8px 16px 14px;
   flex: none;
 }
-.take-controls-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 30px;
-}
-.take-controls-heading .lib-action {
-  margin-left: -6px;
-  padding-inline: 4px;
-  font-weight: 500;
-  color: var(--ink);
-}
-.take-controls-heading > span {
-  color: var(--secondary);
-}
+.take-controls-heading,
 .take-locate {
   display: flex;
   align-items: center;
-  min-width: 0;
-  height: 26px;
-  gap: 4px;
-  margin-left: auto;
+  gap: 6px;
+  color: var(--muted);
+}
+.take-controls-heading {
+  min-height: 34px;
+  line-height: 17px;
+  font-size: 12px;
+}
+.take-controls-heading .lib-action {
+  margin-left: -4px;
+  gap: 8px;
+  font-weight: 480;
   color: var(--secondary);
+  height: 32px;
+}
+.take-controls-heading .lib-action[aria-expanded="true"] {
+  color: var(--ink);
+}
+.take-controls-heading .lib-action[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+.take-locate {
+  min-width: 0;
+  justify-content: center;
+  height: 28px;
+  width: 28px;
+  margin-left: auto;
+}
+.take-locate .truncate {
+  display: none;
 }
 .take-locate:hover {
-  color: var(--accent-ink);
+  background: var(--hover);
+  color: var(--ink);
+}
+.take-controls-heading > span {
+  white-space: nowrap;
+}
+.take-inspector[data-selecting] .take-controls {
+  padding-bottom: 7px;
 }
 .take-scale {
   display: grid;
   align-items: center;
   grid-template-columns: 30px minmax(0, 1fr) 76px;
   gap: 8px;
-  min-height: 28px;
+  min-height: 31px;
   color: var(--secondary);
+  font-size: 12px;
 }
 .take-scale > :last-child {
   text-align: right;
@@ -405,8 +519,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
-  border-top: 1px solid var(--line);
+  padding: 12px 16px;
 }
 .take-script > label,
 .take-script > div,
