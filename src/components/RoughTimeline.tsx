@@ -61,6 +61,13 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
   const shots = useMemo(() => assembleEpisode(project), [project]);
   const ep = project.episodes.find((e) => e.id === project.active_episode_id) ?? project.episodes[0];
   const sample = useMemo(() => shots.some((s) => !!sampleSheet(s.picture_asset)), [shots]);
+  const localVideo = useMemo(
+    () =>
+      shots.some(
+        ({ picture_asset: asset }) => asset?.kind === "video" && asset.source_path.startsWith("blob:"),
+      ),
+    [shots],
+  );
   const hasVoice = useMemo(() => shots.some((s) => !!s.voice_take), [shots]);
   const total = episodeLength(shots);
   const frame = frameUs(project.settings.fps);
@@ -362,7 +369,7 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
           <div>
             <Video size={16} />
             <span>主画面</span>
-            {(isTauriEnv() || sample) && (
+            {(isTauriEnv() || sample || localVideo) && (
               <button
                 className="vd-icon"
                 title="胶片模式 · 可见短视频多帧预览"
@@ -416,7 +423,7 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
               <TimelineRuler {...{ shots, view, gesture, review, pending, span }} />
               <TimelineTracks
                 {...{ shots, view, gesture, span, selected, primary, pick, menu, hasVoice }}
-                film={film ?? sample}
+                film={film}
                 addVoice={() => addSound(true)}
               >
                 <TimelineMusic {...music} {...{ shots, view, gesture }} />

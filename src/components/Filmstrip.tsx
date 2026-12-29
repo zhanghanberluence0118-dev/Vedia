@@ -2,15 +2,35 @@ import { invoke } from "@tauri-apps/api/core";
 import { memo, useEffect, useState } from "react";
 import { isTauriEnv } from "../lib/api";
 import { sampleSheet } from "../lib/sampleMedia";
+import { useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { AssembledShot } from "../types/vedia";
 import type { TimelineDrag } from "./useTimelineDrag";
 
-type Task = { path: string; startUs: number; endUs: number; listeners: Set<(value: Blob) => void> };
+type Task = {
+  path: string;
+  startUs: number;
+  endUs: number;
+  listeners: Set<(value: Blob) => void>;
+  controller?: AbortController;
+};
 // One decoded sheet at a time. The LRU retains compressed bytes rather than
 // unbounded bitmap or object URL allocations across a long edit.
 const cache = new Map<string, Blob>();
 const queue = new Map<string, Task>();
 let running = false;
+async function decode(task: Task) {
+  const { path, startUs, endUs } = task;
+  if (isTauriEnv()) {
+    const bytes = await invoke<ArrayBuffer>("preview_sheet", { path, startUs, endUs });
+    return bytes instanceof ArrayBuffer && bytes.byteLength
+      ? new Blob([bytes], { type: "image/jpeg" })
+      : null;
+  }
+  const controller = (task.controller = new AbortController());
+  const { localFilmstrip } = await import("./localFilmstrip");
+  return localFilmstrip(path, startUs, endUs, controller.signal);
+}
+
 async function drain() {
   if (running) return;
   running = true;
@@ -18,10 +38,8 @@ async function drain() {
     for (const [key, task] of queue) {
       if (task.listeners.size) {
         try {
-          const { path, startUs, endUs } = task;
-          const bytes = await invoke<ArrayBuffer>("preview_sheet", { path, startUs, endUs });
-          if (!(bytes instanceof ArrayBuffer) || !bytes.byteLength) continue;
-          const image = new Blob([bytes], { type: "image/jpeg" });
+          const image = await decode(task);
+          if (!image) continue;
           cache.set(key, image);
           if (cache.size > 48) cache.delete(cache.keys().next().value!);
           for (const show of task.listeners) show(image);
@@ -51,24 +69,28 @@ export const Filmstrip = memo(function Filmstrip({ shot, width, height, from, to
   const path = shot.picture_asset?.source_path;
   const startUs = shot.picture_take?.trim_in_us,
     endUs = shot.picture_take?.trim_out_us;
-  const key = JSON.stringify([shot.picture_asset?.id, path, startUs, endUs]);
+  const desktop = isTauriEnv();
+  // A browser blob is immutable. Several clips using the same source and
+  // trim can share a sheet, even if the import created distinct asset IDs.
+  const key = JSON.stringify([desktop ? shot.picture_asset?.id : null, path, startUs, endUs]);
+  const [packet, setPacket] = useState<{ key: string; image: Blob } | null>(null);
+  const image = packet?.key === key ? packet.image : undefined;
+  const defer = useWorkbenchStore((s) => !desktop && !sample && !image && s.isPlaying);
   const [preview, setPreview] = useState<{ key: string; url: string } | null>(null);
   useEffect(() => {
     if (
       sample ||
-      !isTauriEnv() ||
+      image ||
       !path ||
+      (!desktop && !path.startsWith("blob:")) ||
       startUs == null ||
       endUs == null ||
       endUs - startUs > 60_000_000 ||
       endUs - startUs < 100000
     )
       return;
-    let url: string | undefined;
-    const show = (value: Blob) => {
-      url = URL.createObjectURL(value);
-      setPreview({ key, url });
-    };
+    const show = (image: Blob) => setPacket({ key, image });
+    if (defer && !cache.has(key)) return;
     const timer = window.setTimeout(() => {
       const hit = cache.get(key);
       if (hit) {
@@ -89,10 +111,18 @@ export const Filmstrip = memo(function Filmstrip({ shot, width, height, from, to
     }, 120);
     return () => {
       window.clearTimeout(timer);
-      queue.get(key)?.listeners.delete(show);
-      if (url) URL.revokeObjectURL(url);
+      const task = queue.get(key);
+      task?.listeners.delete(show);
+      if (task && !task.listeners.size) task.controller?.abort();
     };
-  }, [key, path, startUs, endUs, sample]);
+  }, [key, path, startUs, endUs, sample, desktop, image, defer]);
+
+  useEffect(() => {
+    if (!image) return;
+    const url = URL.createObjectURL(image);
+    setPreview({ key, url });
+    return () => URL.revokeObjectURL(url);
+  }, [image, key]);
 
   const sheet = sample ?? (preview?.key === key ? preview.url : null);
   if (!sheet || startUs == null || endUs == null || !shot.picture_asset) return null;

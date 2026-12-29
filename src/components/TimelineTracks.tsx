@@ -19,7 +19,7 @@ interface Tracks {
   span: ReturnType<typeof trackWindow>;
   selected: ReadonlySet<string>;
   primary: string | null;
-  film: boolean;
+  film: boolean | null;
   hasVoice: boolean;
   pick: (shot: AssembledShot, e: MouseEvent) => void;
   menu: (shot: AssembledShot, e: MouseEvent<HTMLElement>) => void;
@@ -133,6 +133,7 @@ function Clip({
   const { drag } = gesture;
   const focus = primary === shot.shot_id;
   const asset = shot.picture_asset;
+  const bundled = !!sampleSheet(asset);
   const take = shot.picture_take;
   const thumb = toPlayableUrl(asset?.thumbnail_path);
   const trimming = drag?.kind === "trim" && drag.shot === shot;
@@ -194,7 +195,7 @@ function Clip({
                 />
                 {width >= 132 && <span>{take?.label ?? "待选片"}</span>}
               </span>
-              {film && asset?.kind === "video" && (width >= 96 || !!sampleSheet(asset)) && (
+              {(film ?? bundled) && asset?.kind === "video" && (width >= 96 || bundled) && (
                 <Filmstrip
                   shot={shot}
                   trim={trimming ? drag : undefined}
