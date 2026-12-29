@@ -70,7 +70,7 @@ impl Created {
     }
 }
 
-pub(super) struct Stage {
+pub(crate) struct Stage {
     parent: Identity,
     root: PathBuf,
     dirs: HashMap<PathBuf, Identity>,

@@ -1,3 +1,4 @@
+use crate::archive::browser::OutputStage;
 use crate::error::VediaError;
 use crate::media::interchange;
 use crate::model::{AssetKind, Project};
@@ -6,7 +7,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{self, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct JianyingExportResult {
@@ -305,12 +307,14 @@ pub fn export_jianying_draft(
         tracks.push(Track::new("text", text_segments));
     }
 
-    let (name, draft_dir) = reserve_draft(parent_dir, &project.name, &ep.title)?;
-    let draft = Draft {
+    let parent = std::path::absolute(parent_dir).map_err(|_| draft_error())?;
+    fs::create_dir_all(&parent).map_err(|_| draft_error())?;
+    let base = draft_name(&project.name, &ep.title);
+    let mut draft = Draft {
         id: id(),
         version: 360000,
         new_version: "110.0.0",
-        name,
+        name: String::new(),
         fps: fps_n as f64 / fps_d as f64,
         duration: total_duration_us,
         canvas_config: json!({
@@ -322,18 +326,39 @@ pub fn export_jianying_draft(
         tracks,
     };
     let now_us = chrono::Utc::now().timestamp_micros();
-    let draft_meta = json!({
-        "draft_id": draft.id,
-        "draft_name": draft.name,
-        "draft_fold_path": draft_dir.to_string_lossy(),
-        "draft_root_path": parent_dir.to_string_lossy(),
-        "tm_draft_create": now_us,
-        "tm_draft_modified": now_us,
-        "tm_duration": total_duration_us,
-        "draft_removable_storage_device": ""
-    });
-
-    write_draft(&draft_dir, &draft, &draft_meta)?;
+    // Another editor may claim the same name between the initial check
+    // and the publish. Never write into that directory, even if it is empty.
+    let mut suffix = 0u32;
+    let draft_dir = loop {
+        suffix = suffix.checked_add(1).ok_or_else(draft_error)?;
+        let name = if suffix == 1 {
+            base.clone()
+        } else {
+            format!("{base}_{suffix}")
+        };
+        let dir = parent.join(&name);
+        match fs::symlink_metadata(&dir) {
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(draft_error()),
+        }
+        draft.name = name;
+        let metadata = json!({
+            "draft_id": draft.id,
+            "draft_name": draft.name,
+            "draft_fold_path": dir.to_string_lossy(),
+            "draft_root_path": parent.to_string_lossy(),
+            "tm_draft_create": now_us,
+            "tm_draft_modified": now_us,
+            "tm_duration": total_duration_us,
+            "draft_removable_storage_device": ""
+        });
+        match write_draft(&dir, &draft, &metadata) {
+            Ok(()) => break dir,
+            Err(_) if fs::symlink_metadata(&dir).is_ok() => continue,
+            Err(error) => return Err(error),
+        }
+    };
     Ok(JianyingExportResult {
         draft_dir: draft_dir.to_string_lossy().into_owned(),
         video_segments: draft.materials.videos.len(),
@@ -343,11 +368,7 @@ pub fn export_jianying_draft(
     })
 }
 
-fn reserve_draft(
-    parent_dir: &Path,
-    title: &str,
-    episode: &str,
-) -> Result<(String, PathBuf), VediaError> {
+fn draft_name(title: &str, episode: &str) -> String {
     let mut title = sanitize_name(title);
     let mut episode = sanitize_name(episode);
     // Leave room for the separator and numeric suffix on filesystems
@@ -355,54 +376,44 @@ fn reserve_draft(
     const BUDGET: usize = 230;
     episode.truncate(episode.floor_char_boundary(BUDGET - title.len().min(BUDGET / 2)));
     title.truncate(title.floor_char_boundary(BUDGET - episode.len()));
-    let draft_name = format!("{title}_{episode}");
-    fs::create_dir_all(parent_dir).map_err(|e| VediaError::io("创建草稿父目录", e))?;
-    // A previous draft may already contain manual edits from Jianying.
-    let mut suffix = 1;
-    loop {
-        let name = if suffix == 1 {
-            draft_name.clone()
-        } else {
-            format!("{draft_name}_{suffix}")
-        };
-        let dir = parent_dir.join(&name);
-        match fs::create_dir(&dir) {
-            Ok(()) => return Ok((name, dir)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => suffix += 1,
-            Err(e) => return Err(VediaError::io("创建剪映草稿目录", e)),
-        }
-    }
+    format!("{title}_{episode}")
 }
 
-// Existing drafts are never opened for writing. Publish metadata last,
-// after the complete timeline has reached disk. Roll back only the files
-// this attempt actually created, never recurse into the user's directory.
-fn write_draft(dir: &Path, content: &impl Serialize, metadata: &Value) -> Result<(), VediaError> {
+fn draft_error() -> VediaError {
+    VediaError::new(
+        "io_error",
+        "未能保存完整的剪映草稿。请检查可用空间和文件夹权限，或改存到本机文件夹。",
+    )
+}
+
+// Make the two JSON files visible together. Until then, the shared stage
+// tracks only files created here, and never removes another editor's changes.
+fn write_draft(
+    dir: &Path,
+    content: &impl Serialize,
+    metadata: &impl Serialize,
+) -> Result<(), VediaError> {
     fn write(
-        path: PathBuf,
+        stage: &mut OutputStage,
+        name: &str,
         document: &impl Serialize,
-        created: &mut Vec<PathBuf>,
-    ) -> io::Result<()> {
-        let file = fs::File::create_new(&path)?;
-        created.push(path);
-        let mut writer = BufWriter::new(file);
-        serde_json::to_writer_pretty(&mut writer, document)?;
-        writer.flush()?;
-        writer.get_ref().sync_all()
+    ) -> Result<(), VediaError> {
+        let file = stage.create(name).map_err(|_| draft_error())?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        serde_json::to_writer_pretty(&mut writer, document).map_err(|_| draft_error())?;
+        writer
+            .flush()
+            .and_then(|_| writer.get_ref().sync_all())
+            .map_err(|_| draft_error())?;
+        stage.seal(writer.get_ref()).map_err(|_| draft_error())
     }
-    let mut created = Vec::new();
-    let result = write(dir.join("draft_content.json"), content, &mut created)
-        .and_then(|()| write(dir.join("draft_meta_info.json"), metadata, &mut created));
-    result.map_err(|_| {
-        for path in created {
-            let _ = fs::remove_file(path);
-        }
-        let _ = fs::remove_dir(dir);
-        VediaError::new(
-            "io_error",
-            "未能保存完整的剪映草稿。请检查可用空间和文件夹权限，再试一次。",
-        )
-    })
+    let parent = dir.parent().ok_or_else(draft_error)?;
+    let mut stage = OutputStage::new(parent).map_err(|_| draft_error())?;
+    write(&mut stage, "draft_content.json", content)?;
+    write(&mut stage, "draft_meta_info.json", metadata)?;
+    stage
+        .publish_dir(dir, &AtomicBool::new(false))
+        .map_err(|_| draft_error())
 }
 
 fn sanitize_name(name: &str) -> String {
@@ -430,13 +441,73 @@ mod tests {
     #[test]
     fn failed_second_file_removes_only_our_own_incomplete_timeline() {
         let root = std::env::temp_dir().join(new_id());
-        let (_, dir) = reserve_draft(&root, "剪辑", "同名").unwrap();
+        let dir = root.join(draft_name("剪辑", "同名"));
+        fs::create_dir_all(&dir).unwrap();
         let occupied = dir.join("draft_meta_info.json");
         fs::write(&occupied, b"another writer").unwrap();
         let error = write_draft(&dir, &json!({"duration":1}), &json!({})).unwrap_err();
         assert_eq!(error.code, "io_error");
         assert_eq!(fs::read(occupied).unwrap(), b"another writer");
         assert!(!dir.join("draft_content.json").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_second_document_leaves_no_visible_or_private_directory() {
+        struct Interrupted;
+        impl Serialize for Interrupted {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom(
+                    "simulated interrupted metadata write",
+                ))
+            }
+        }
+        let root = std::env::temp_dir().join(new_id());
+        fs::create_dir(&root).unwrap();
+        let dir = root.join("草稿");
+        let error = write_draft(&dir, &json!({"duration":1}), &Interrupted).unwrap_err();
+        assert_eq!(error.code, "io_error");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_exports_keep_complete_documents_and_match_the_final_directory_name() {
+        use std::sync::Barrier;
+        let root = std::env::temp_dir().join(new_id());
+        let project = Project::new("异地协作", "16:9", "25");
+        let first = root.join(draft_name(
+            &project.name,
+            &project.active_episode().unwrap().title,
+        ));
+        fs::create_dir_all(&first).unwrap();
+        fs::write(first.join("draft_content.json"), b"manual changes").unwrap();
+        let barrier = Barrier::new(6);
+        std::thread::scope(|scope| {
+            for _ in 0..6 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    let result = export_jianying_draft(&project, &root).unwrap();
+                    let dir = Path::new(&result.draft_dir);
+                    let read = |name| {
+                        serde_json::from_slice::<Value>(&fs::read(dir.join(name)).unwrap()).unwrap()
+                    };
+                    let content = read("draft_content.json");
+                    let metadata = read("draft_meta_info.json");
+                    assert_eq!(content["id"], metadata["draft_id"]);
+                    assert_eq!(content["name"], metadata["draft_name"]);
+                    assert_eq!(metadata["draft_fold_path"], result.draft_dir);
+                    assert_eq!(content["name"], dir.file_name().unwrap().to_str().unwrap());
+                    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+                });
+            }
+        });
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 7);
+        assert_eq!(
+            fs::read(first.join("draft_content.json")).unwrap(),
+            b"manual changes"
+        );
+        assert_eq!(fs::read_dir(first).unwrap().count(), 1);
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -17,6 +17,7 @@ use std::{
 };
 
 pub use open::open;
+pub(crate) use stage::Stage as OutputStage;
 pub use write::{plan, write};
 
 const MANIFEST: &str = "project.vedia.json";
