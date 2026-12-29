@@ -11,6 +11,7 @@
 | 分割、split、blade | 在播放头处分割镜头。播放头位于镜头边界时会说明原因 |
 | fg、fen ge | 查找分割镜头 |
 | xp、sp、tyt | 进入选片、进入审片、打开监听混音器 |
+| fzdqz | [复制当前帧](still.md)，在另一镜按 ⌘V 添加候选 |
 | dc、dczm、dcfjt | 导出视频、导出字幕、[导出分镜图](contact-sheet.md) |
 | ⌘B、Ctrl+B、Shift+Space | 按组合键名称查找操作 |
 | 对比画面 | 打开当前画面和另一个候选版本的对照 |
