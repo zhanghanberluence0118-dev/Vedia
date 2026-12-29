@@ -150,7 +150,12 @@ export function commandCatalog(layout: WorkspaceLayout): PaletteCommand[] {
       "保存 项目 副本 save as zip",
       "⇧⌘S",
     ],
-    ["episode-cuts", "管理剪辑版本", GalleryHorizontal, "快照 历史 备选 剪辑稿 cut version snapshot"],
+    [
+      "episode-cuts",
+      "管理剪辑版本",
+      GalleryHorizontal,
+      "剪辑方案 快照 历史 备选 剪辑稿 cut version snapshot",
+    ],
     ["project-tide", "试剪《晚潮》", Film, "样片 示例 海岸 火车 late tide sample"],
     ["project-example", "试剪《末班车》", Film, "样片 示例 动画 last train example"],
   );
@@ -182,7 +187,7 @@ export function commandCatalog(layout: WorkspaceLayout): PaletteCommand[] {
     ["picture", "查看画面版本", Video, "选片 检查器 picture take"],
     ["voice", "查看配音版本", Volume2, "人声 检查器 voice takes"],
     ["script", "编辑镜头说明与台词", FileText, "台词 脚本 画面 描述 script"],
-    ["compare", "对比画面版本", Columns2, "选片 双画面 ab compare"],
+    ["compare", "对比画面版本", Columns2, "选片 双画面 版本对比 对照 ab compare"],
     ["source", "预览当前版本原片", Play, "查看源素材 查看原片 source"],
     ["note", "编辑版本备注", NotebookPen, "版本笔记 note"],
     ["review-list", "查看审片批注", MessageSquareText, "审片列表 评论 反馈 review comments"],
@@ -226,7 +231,7 @@ export function commandCatalog(layout: WorkspaceLayout): PaletteCommand[] {
     ["guides", "切换安全参考框", Scan, "安全线 辅助线 guides"],
     ["grid", "切换构图网格", Grid3X3, "三分线 九宫格 grid"],
     ["captions", "切换字幕预览", Captions, "显示 隐藏 台词 captions subtitles"],
-    ["mixer", "打开监听混音器", SlidersHorizontal, "音量 配音 配乐 静音 mixer"],
+    ["mixer", "打开监听混音器", SlidersHorizontal, "调音台 音量 配音 配乐 静音 mixer"],
     [
       "export-still",
       "导出当前帧 PNG",
@@ -270,10 +275,11 @@ export function commandCatalog(layout: WorkspaceLayout): PaletteCommand[] {
       "toggle-timeline",
       (layout.geometry.timeline.visible ? "隐藏" : "显示") + "时间线",
       PanelBottom,
-      "面板 timeline",
+      "面板 时间轴 timeline",
       "⌥⌘3",
     ],
     ["workspace-reset", "还原工作区布局", SquareDashed, "重置 默认 reset", "⌥⌘0"],
+    ["palette", "命令搜索", Search, "命令面板 command palette", "⌘K"],
     ["shortcuts", "查看键盘快捷键", ListFilter, "帮助 快捷键 键位 keyboard shortcuts help", "?"],
   );
   group(

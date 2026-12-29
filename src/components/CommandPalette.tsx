@@ -182,8 +182,8 @@ export function CommandPalette({ layout, shortcuts, close, run }: Props) {
     const target = row.target;
     if ("time" in target) return run(target.time);
     if (target.disabled) return;
-    if (target.command === "shortcuts") {
-      if (!keys) switchKeys();
+    if (target.command === "shortcuts" || target.command === "palette") {
+      if (keys !== (target.command === "shortcuts")) switchKeys();
       else change("");
       return;
     }

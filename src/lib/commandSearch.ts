@@ -1,6 +1,7 @@
 import type { AssembledShot } from "../types/vedia";
 import type { WorkbenchCommand } from "./commands";
 import { shortcutText } from "./keys";
+import { spellingScore } from "./commandSpellings";
 import { normalizePositionInput, parsePosition } from "./time";
 
 export interface SearchCommand {
@@ -15,6 +16,29 @@ export interface SearchCommand {
 const normalize = (s: string) => s.normalize("NFKC").toLowerCase().trim();
 const terms = (s: string) => normalize(s).split(/\s+/).filter(Boolean);
 
+// Mac symbols, written key names and the other platform's equivalents all
+// refer to the same action. A shortcut lookup does not change key handling.
+function chord(text: string) {
+  let key = text.replaceAll("−", "-");
+  if (!key || key.length > 44) return;
+  let modifiers = 0;
+  while (true) {
+    const part = /^(command|control|cmd|ctrl|⌘|⌃|option|opt|alt|⌥|shift|⇧)[+-]?/.exec(key);
+    if (!part) break;
+    const bit = /^(shift|⇧)$/.test(part[1]) ? 4 : /^(option|opt|alt|⌥)$/.test(part[1]) ? 2 : 1;
+    if (modifiers & bit) return;
+    modifiers |= bit;
+    key = key.slice(part[0].length);
+  }
+  if (!key) return;
+  if (/^(space|spacebar|空格键)$/.test(key)) key = "空格";
+  if (/^(backspace|del|退格|⌫)$/.test(key)) key = "delete";
+  if (/^(arrow)?left$/.test(key)) key = "←";
+  if (/^(arrow)?right$/.test(key)) key = "→";
+  if (modifiers === 4 && key === "/") return "0?";
+  return modifiers + key;
+}
+
 export function searchCommands<T extends SearchCommand>(
   commands: T[],
   input: string,
@@ -22,7 +46,8 @@ export function searchCommands<T extends SearchCommand>(
   shortcuts: boolean,
 ) {
   const tokens = terms(input);
-  const key = normalize(input).replace(/\s/g, "");
+  const key = tokens.join("");
+  const shortcut = chord(key);
   const matches = commands.flatMap((item) => {
     if (shortcuts && !item.keys) return [];
     const index = recent.indexOf(item.command);
@@ -31,22 +56,18 @@ export function searchCommands<T extends SearchCommand>(
     const label = normalize(item.label);
     const keys = item.keys ? normalize(shortcutText(item.keys)) : "";
     const field = normalize([item.label, item.group, item.aliases, item.keys, keys].join(" "));
-    const shortcut = key === keys || key === normalize(item.keys ?? "");
-    if (!shortcut && !tokens.every((token) => field.includes(token))) return [];
-    const score =
-      label === key
-        ? 7
-        : shortcut
-          ? 6
-          : label.startsWith(key)
-            ? 5
-            : label.includes(key)
-              ? 4
-              : terms(item.aliases).includes(key)
-                ? 3
-                : normalize(item.group).includes(key)
-                  ? 1
-                  : 2;
+    const byKey =
+      !!item.keys && !!shortcut && shortcut === chord(normalize(item.keys).replace(/\s/g, ""));
+    const spelling = spellingScore(item.command, key);
+    const contains = tokens.every((token) => field.includes(token));
+    if (!byKey && !spelling && !contains) return [];
+
+    let score = Math.max(spelling, normalize(item.group).includes(key) ? 1 : 2);
+    if (label === key) score = 7;
+    else if (byKey) score = 6;
+    else if (label.startsWith(key)) score = 5;
+    else if (label.includes(key)) score = 4;
+    else if (terms(item.aliases).includes(key)) score = 3;
     return [{ item, score, recent: false }];
   });
   return matches.sort((a, b) => b.score - a.score);

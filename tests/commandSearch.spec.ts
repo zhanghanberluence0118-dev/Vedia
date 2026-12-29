@@ -232,3 +232,87 @@ test("命令搜索与 G 共用时间码规则，非整帧片尾、全角和负�
   await time.press("Enter");
   expect(await state(page)).toMatchObject({ time: end });
 });
+
+test("可按不同平台的键名和符号搜索，不混淆修改键或单键", () => {
+  const rows: SearchCommand[] = [
+    { command: "split", label: "分割镜头", aliases: "blade split", group: "剪辑", keys: "⌘B" },
+    { command: "join", label: "合并连续片段", aliases: "join", group: "剪辑", keys: "⇧⌘B" },
+    {
+      command: "play-marked",
+      label: "循环播放标记区间",
+      aliases: "loop",
+      group: "播放",
+      keys: "⇧空格",
+    },
+    { command: "remove", label: "删除所选镜头", aliases: "delete", group: "剪辑", keys: "Delete" },
+    { command: "ripple", label: "波纹删除区间", aliases: "ripple", group: "剪辑", keys: "⇧Delete" },
+    {
+      command: "toggle-timeline",
+      label: "显示时间线",
+      aliases: "timeline",
+      group: "工作区",
+      keys: "⌥⌘3",
+    },
+    { command: "shortcuts", label: "键盘快捷键", aliases: "keyboard", group: "工作区", keys: "?" },
+  ];
+  const lookup = (value: string) => searchCommands(rows, value, [], true)[0]?.item.command;
+  for (const chord of [
+    "⌘⇧B",
+    "Cmd Shift B",
+    "Ctrl+Shift+B",
+    "Shift-Control-B",
+    "ＣＯＭＭＡＮＤ＋ＳＨＩＦＴ＋ｂ",
+  ])
+    expect(lookup(chord)).toBe("join");
+  for (const chord of ["command+b", "CTRL B", "⌘ b"]) expect(lookup(chord)).toBe("split");
+  for (const chord of ["alt+ctrl+3", "Option Cmd 3", "⌘⌥3"])
+    expect(lookup(chord)).toBe("toggle-timeline");
+  expect(lookup("Shift+Space")).toBe("play-marked");
+  expect(lookup("⇧Backspace")).toBe("ripple");
+  expect(lookup("退格")).toBe("remove");
+  expect(lookup("Shift+/")).toBe("shortcuts");
+  expect(lookup("Ctrl+Cmd+B")).toBeUndefined();
+  expect(lookup("Cmd+Option+B")).toBeUndefined();
+});
+
+test("拼音、首字母和中英文按键能定位同一动作，短词保留精确单键优先", async ({ page }) => {
+  await load(page);
+  await open(page);
+  const input = field(page);
+  const active = palette(page).getByRole("option", { selected: true });
+  for (const [query, label] of [
+    ["fg", "分割镜头"],
+    ["Ｆｅｎ　Ｇｅ", "分割镜头"],
+    ["dc", "导出 WebM 或 MP4"],
+    ["dczm", "导出字幕"],
+    ["daochu", "导出 WebM 或 MP4"],
+    ["tyt", "监听混音器"],
+    ["tiao yin tai", "监听混音器"],
+    ["调音台", "监听混音器"],
+    ["jjfa", "管理剪辑版本"],
+    ["剪辑方案", "管理剪辑版本"],
+    ["sp", "审片工作区"],
+    ["xp", "选片工作区"],
+    ["pei yue", "添加配乐"],
+    ["s", "切换吸附"],
+    ["g", "跳转时间码"],
+    ["chongzuo", "重做"],
+    ["kuaijiejian", "查看键盘快捷键"],
+  ]) {
+    await input.fill(query);
+    await expect(active, query).toContainText(label);
+  }
+  await input.press("Enter");
+  const help = page.getByRole("dialog", { name: "键盘快捷键" });
+  const keys = help.getByRole("combobox");
+  await keys.fill("cmd k");
+  await expect(help.getByRole("option", { selected: true })).toContainText("命令搜索");
+  await keys.press("Enter");
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("");
+  await input.fill("dc");
+  await input.press("Enter");
+  await expect(page.getByRole("dialog", { name: "出片检查" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  expect(await state(page)).toMatchObject({ time: 0, undo: 0, shots: 4 });
+});
