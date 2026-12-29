@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="body" x2=".32" y2="1">
+      <stop stop-color="#373e4b"/>
+      <stop offset=".54" stop-color="#202632"/>
+      <stop offset="1" stop-color="#10141e"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".15" y2="1">
+      <stop stop-color="#c5ddff" stop-opacity=".44"/>
+      <stop offset=".35" stop-color="#d1e4ff" stop-opacity=".12"/>
+      <stop offset=".8" stop-color="#d1e4ff" stop-opacity=".03"/>
+      <stop offset="1" stop-color="#012139" stop-opacity=".9"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".1" y1=".05" x2=".8" y2=".95">
+      <stop stop-color="#90ecff"/>
+      <stop offset=".3" stop-color="#38aaff"/>
+      <stop offset=".73" stop-color="#055ad5"/>
+      <stop offset="1" stop-color="#15367c"/>
+    </linearGradient>
+    <linearGradient id="silver" x1=".08" x2=".9" y1=".96" y2=".02">
+      <stop stop-color="#0b80eb"/>
+      <stop offset=".37" stop-color="#3cc6ff"/>
+      <stop offset=".74" stop-color="#a1f2ff"/>
+      <stop offset="1" stop-color="#f2ffff"/>
+    </linearGradient>
+    <linearGradient id="play" x1=".3" y1=".1" x2=".75" y2=".9">
+      <stop stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#90dfff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#body)" stroke="url(#edge)" stroke-width="2" d="M127 15C70 15 54 15 35 31S15 69 15 128s0 76 18 94 37 19 95 19 76 0 94-18 19-37 19-95-1-78-19-95-36-18-95-18Z"/>
+  <path fill="#051127" fill-opacity=".5" d="M49 78q-2-7 6-7h30q8 0 12 9l32 71 33-75q3-7 11-7h30q7 0 4 7l-54 119q-3 8-12 8h-24q-9 0-13-8Z"/>
+  <path fill="url(#fold)" d="M46 74q-3-7 5-7h31q8 0 12 9l47 100-27 18q-8-1-12-9Z"/>
+  <path fill="#fff" fill-opacity=".45" d="M46 74q-3-7 5-7h31q8 0 12 9l31 66-33-65q-4-8-11-8H51q-6 0-5 5"/>
+  <path fill="url(#silver)" d="M104 189q8-1 13-12l46-104q3-8 12-8h30q8 0 4 8l-54 115q-4 8-13 8h-25q-9 0-13-7Z"/>
+  <path fill="white" fill-opacity=".52" d="M109 189q6-3 10-11l47-104q3-7 10-7h30q4 0 4 3 0-5-5-5h-30q-9 0-12 8l-46 104q-4 9-12 12Z"/>
+  <path fill="url(#play)" d="M113 70q0-5 4-3l26 14q4 2 0 5l-26 15q-4 2-4-3Z"/>
+</svg>
