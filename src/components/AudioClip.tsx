@@ -14,6 +14,7 @@ export function syncMedia(
   playing: boolean,
   volume: number,
   rate = 1,
+  onBlocked?: () => void,
 ) {
   const forward = playing && rate > 0;
   el.volume = Math.min(1, Math.max(0, volume));
@@ -40,6 +41,7 @@ export function syncMedia(
       // permission denial on the current player needs a fresh user gesture.
       if (error?.name !== "NotAllowedError" || !el.isConnected || !el.paused || el.src !== source)
         return;
+      if (onBlocked) return onBlocked();
       const state = useStore.getState();
       if (!state.isPlaying || state.playbackRate <= 0) return;
       state.setIsPlaying(false);
@@ -56,32 +58,41 @@ export function clearIdleMedia(el: HTMLMediaElement) {
   if (el.currentSrc || el.networkState !== el.NETWORK_EMPTY) el.load();
 }
 
-interface Cue {
-  clip: BgmClip | Take;
+interface Span {
   startUs: number;
   endUs: number;
+}
+
+interface Cue extends Span {
+  clip: BgmClip | Take;
   url: string;
 }
 
 // Reserve empty players during the user's play action. WebKit checks
 // playback permission per element even for cues several minutes later.
 // The limit applies to idle elements only, never to active overlapping clips.
-const MAX_IDLE_MUSIC = 16;
+export const MAX_IDLE_MUSIC = 16;
 
-function audioTracks(
+export function audioTracks(
   shots: AssembledShot[],
   clips: BgmClip[] | undefined,
   assets: Asset[],
   total: number,
 ) {
   const voice: Cue[] = [];
+  const missing: Span[] = [];
   for (const shot of shots) {
     const clip = shot.voice_take;
-    if (!clip || !shot.voice_asset) continue;
-    const url = toPlayableUrl(shot.voice_asset.source_path);
+    if (!clip) continue;
+    const url = toPlayableUrl(shot.voice_asset?.source_path);
     const startUs = shot.timeline_start_us;
-    const length = Math.min(shot.duration_us, clip.trim_out_us - clip.trim_in_us);
-    if (url && length > 0) voice.push({ clip, url, startUs, endUs: startUs + length });
+    const endUs = Math.min(
+      total,
+      startUs + Math.min(shot.duration_us, clip.trim_out_us - clip.trim_in_us),
+    );
+    if (endUs <= startUs) continue;
+    if (url) voice.push({ clip, url, startUs, endUs });
+    else if (!clip.muted && clip.volume > 0) missing.push({ startUs, endUs });
   }
   const index = indexAssets(assets);
   const music: Cue[][] = [];
@@ -93,7 +104,10 @@ function audioTracks(
     const endUs = startUs + musicDuration(clip, total);
     if (endUs <= startUs) continue;
     const url = toPlayableUrl(index.get(clip.asset_id)?.source_path);
-    if (!url) continue;
+    if (!url) {
+      if (clip.volume > 0) missing.push({ startUs, endUs });
+      continue;
+    }
     // Reuse one player for non-overlapping cues, with bounded search even
     // when an imported project contains thousands of simultaneous clips.
     const limit = Math.min(music.length, MAX_IDLE_MUSIC);
@@ -103,10 +117,18 @@ function audioTracks(
     if (i < limit) music[i].push(cue);
     else music.push([cue]);
   }
-  return { voice, music };
+  // Only report offline sound where it would have played. Voice and music
+  // can overlap, so merge their half-open spans before the binary search.
+  const offline: Span[] = [];
+  for (const gap of missing.sort((a, b) => a.startUs - b.startUs)) {
+    const last = offline[offline.length - 1];
+    if (last && gap.startUs <= last.endUs) last.endUs = Math.max(last.endUs, gap.endUs);
+    else offline.push(gap);
+  }
+  return { voice, music, offline };
 }
 
-function cueAt(cues: Cue[], time: number, preload: boolean) {
+export function cueAt<T extends Span>(cues: T[], time: number, preload: boolean) {
   let lo = 0,
     hi = cues.length;
   while (lo < hi) {

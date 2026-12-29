@@ -31,7 +31,7 @@ import {
 import { requestDeleteShots, useWorkbenchCommand } from "../lib/commands";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Asset, Episode, Scene, Shot } from "../types/vedia";
-import { EpisodeCuts } from "./EpisodeCuts";
+import { DeferredDialog } from "./DeferredDialog";
 import { hasBlockingModal } from "./Modal";
 import { LibraryMenu, menuBelow, usePanelSize, type MenuPosition } from "./LibraryControls";
 import { CARD_HEIGHT, SidebarShotCard, type ShotAction } from "./SidebarShotCard";
@@ -43,6 +43,7 @@ const HEADER = 42;
 const PITCH = CARD_HEIGHT + 4;
 const SECTION_GAP = 8;
 const OVERSCAN = PITCH * 3;
+const loadCuts = async () => ({ default: (await import("./EpisodeCuts")).EpisodeCuts });
 
 type Section = Scene & { top: number; height: number; collapsed: boolean };
 
@@ -287,7 +288,11 @@ export function ScriptSidebar() {
     project.episodes.find((e) => e.id === project.active_episode_id) ?? project.episodes[0];
   const assetMap = useMemo(() => new Map(project.assets.map((a) => [a.id, a])), [project.assets]);
 
-  const [cutsOpen, setCutsOpen] = useState(false);
+  const serial = useWorkbenchStore((s) => s.documentSerial);
+  const [cuts, setCuts] = useState<{ serial: number; episode: string } | null>(null);
+  const cutsOpen = cuts?.serial === serial && cuts.episode === activeEp?.id;
+  const cutsButton = useRef<HTMLButtonElement>(null);
+  const returnTo = useRef<HTMLElement | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [folded, setFolded] = useState(() => new Set<string>());
@@ -335,13 +340,36 @@ export function ScriptSidebar() {
     search.current.focus();
     search.current.select();
   }
-  function openCuts() {
+  function openCuts(trigger?: HTMLElement) {
     const state = useWorkbenchStore.getState();
-    if (!state.busyLabel && !hasBlockingModal()) {
+    if (activeEp && !state.busyLabel && !hasBlockingModal()) {
+      const active = document.activeElement;
+      returnTo.current =
+        trigger ??
+        (active instanceof HTMLElement && active !== document.body ? active : cutsButton.current);
       state.setIsPlaying(false);
-      setCutsOpen(true);
+      setCuts({ serial: state.documentSerial, episode: activeEp.id });
     }
   }
+  function closeCuts() {
+    setCuts(null);
+  }
+  useLayoutEffect(() => {
+    // A delayed import must not open on a replacement project with the same IDs.
+    if (cutsOpen) return;
+    if (cuts) closeCuts();
+    const trigger = returnTo.current;
+    returnTo.current = null;
+    if (!trigger || hasBlockingModal()) return;
+    const target = [trigger, cutsButton.current].find(
+      (el) => el?.getClientRects().length && !el.closest("[inert]"),
+    );
+    (target ?? document.querySelector<HTMLElement>('button[aria-controls="workspace-sidebar"]'))?.focus(
+      {
+        preventScroll: true,
+      },
+    );
+  }, [cutsOpen, cuts]);
   function locate() {
     if (selected) reveal();
     else reset();
@@ -789,18 +817,23 @@ export function ScriptSidebar() {
         </div>
       </div>
       <div className="shot-footer">
-        <button className="lib-action" onClick={openCuts}>
+        <button
+          className="lib-action"
+          ref={cutsButton}
+          aria-haspopup="dialog"
+          aria-expanded={cutsOpen}
+          onClick={(event) => openCuts(event.currentTarget)}
+        >
           <History size={15} />
           剪辑方案 {activeEp.cuts?.length ?? 0}
         </button>
         {project.episodes.length === 1 && <EpisodeBar episodes={project.episodes} current={activeEp} />}
       </div>
       {cutsOpen && (
-        <EpisodeCuts
-          key={activeEp.id}
-          episode={activeEp}
-          close={() => setCutsOpen(false)}
-          reset={reset}
+        <DeferredDialog
+          load={loadCuts}
+          close={closeCuts}
+          props={{ episode: activeEp, close: closeCuts, reset }}
         />
       )}
       {menu && positions.has(menu.id) && (
