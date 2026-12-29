@@ -355,9 +355,12 @@ test("意外重载后恢复草稿，保存后清理，另存为重新选址", as
   await menu.click();
   await expect(page.getByText(/本次编辑最近备份于/)).toBeVisible();
   await page.reload();
+  const resume = page.getByRole("button", { name: /^恢复草稿 未保存的雨夜/ });
+  await expect(resume).toBeVisible();
   await menu.click();
-  await expect(page.getByText("未保存的雨夜")).toBeVisible();
-  await page.getByText("恢复副本").click();
+  const drafts = page.getByRole("dialog", { name: "工程管理" });
+  await expect(drafts.getByText("未保存的雨夜", { exact: true })).toBeVisible();
+  await drafts.getByRole("button", { name: "恢复副本" }).click();
   await expect(page.getByLabel("工程名称")).toHaveValue("未保存的雨夜");
   await expect(page.getByTitle("尚未保存")).toBeVisible();
   await page.keyboard.press("Control+s");
@@ -366,6 +369,8 @@ test("意外重载后恢复草稿，保存后清理，另存为重新选址", as
   await page.keyboard.press("Control+Shift+s");
   await expect.poll(() => page.evaluate(() => (window as any).dialogs)).toBe(2);
   await page.reload();
+  await expect(menu).toBeVisible();
+  await expect(resume).toHaveCount(0);
   await menu.click();
   await expect(page.getByText("没有其他待恢复的草稿")).toBeVisible();
   await expect(page.getByText("恢复副本")).toHaveCount(0);
