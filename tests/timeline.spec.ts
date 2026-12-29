@@ -332,7 +332,10 @@ test("胶片采样遵循素材入出点，关闭后清除画格", async ({ page 
     s.updateTake(first.shot_id, "picture", first.picture_take!.id, { trim_in_us: 1500000 });
   });
   const cells = clips(page).first().locator("[data-sample]");
-  await expect(cells.first()).toBeVisible();
+  // Loading the voice and music lanes shrinks the picture track. Keep
+  // the real ResizeObserver in the test and wait for the second cell,
+  // rather than sampling an interim layout with the old track height.
+  await expect(cells.nth(1)).toBeVisible();
   const indices = await cells.evaluateAll((els) =>
     els.map((e) => Number(e.getAttribute("data-sample"))),
   );

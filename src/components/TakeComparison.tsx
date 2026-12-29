@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useState, type KeyboardEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   ChevronDown,
   ChevronLeft,
@@ -73,6 +73,10 @@ export function TakeComparison({
   close,
   choose,
 }: Props) {
+  const scrubber = useRef<HTMLInputElement>(null);
+  // The modal has entered the top layer when this effect runs. Make the
+  // first arrow press step both players, including while metadata loads.
+  useLayoutEffect(() => scrubber.current?.focus({ preventScroll: true }), []);
   const [other, pick] = useState(candidate);
   const [pair, sideBySide] = useState(false);
   const [split, wipe] = useState(50);
@@ -85,6 +89,9 @@ export function TakeComparison({
     Math.min(last, Math.max(0, Math.round(initialOffset / step))),
   );
   const frame = Math.min(last, index);
+  // A lazy dialog can receive a key before React has replayed its mount
+  // effects. Keep the latest requested frame, even before the next render.
+  const requested = useRef(frame);
   const offset = Math.round(frame * step);
   const a = current.take.trim_in_us,
     b = other.take.trim_in_us;
@@ -96,6 +103,7 @@ export function TakeComparison({
   const adjacent = pair || blocked;
   function seek(request: number) {
     const next = Math.max(0, Math.min(last, request));
+    requested.current = next;
     const us = Math.round(next * step);
     play(false);
     left.media.current?.pause();
@@ -112,7 +120,7 @@ export function TakeComparison({
     play(true);
   }
   useLayoutEffect(() => {
-    seek(frame);
+    seek(requested.current);
     fail(false);
   }, [other.take.id, left.preview.url, right.preview.url, disabled]);
   useEffect(() => {
@@ -141,7 +149,8 @@ export function TakeComparison({
         Math.abs(second.el.currentTime * 1e6 - second.start - us) > step * 1.5
       )
         second.el.currentTime = (second.start + us) / 1e6;
-      display(Math.min(last, Math.round(us / step)));
+      requested.current = Math.min(last, Math.round(us / step));
+      display(requested.current);
       raf = requestAnimationFrame(tick);
     }
     void Promise.all(players.map(({ el }) => el.play()))
@@ -183,15 +192,16 @@ export function TakeComparison({
       return;
     switch (e.code) {
       case "Space":
+        if (e.target instanceof HTMLButtonElement) return;
         if (!e.repeat) toggle();
         break;
       case "Comma":
       case "ArrowLeft":
-        seek(frame - delta);
+        seek(requested.current - delta);
         break;
       case "Period":
       case "ArrowRight":
-        seek(frame + delta);
+        seek(requested.current + delta);
         break;
       case "Home":
         seek(0);
@@ -324,6 +334,7 @@ export function TakeComparison({
           </div>
           <input
             type="range"
+            ref={scrubber}
             aria-label="对照帧"
             min={0}
             max={last}

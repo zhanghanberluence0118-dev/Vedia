@@ -103,15 +103,20 @@ test("分屏对照逐帧同步，取消不改版本，选用可撤销", async ({
   await compare.click();
   const dialog = page.getByRole("dialog", { name: "版本对照" });
   const slider = dialog.getByLabel("对照帧");
-  await slider.focus();
+  await expect(slider).toBeFocused();
   await page.keyboard.press("ArrowRight");
+  await expect(slider).toHaveValue("1");
   await expect
     .poll(() =>
       dialog
         .locator("video")
-        .evaluateAll((nodes) => nodes.every((el) => Math.abs(el.currentTime - 0.04) < 0.001)),
+        .evaluateAll((nodes) => nodes.map((el) => Math.round(el.currentTime * 1000))),
     )
-    .toBeTruthy();
+    .toEqual([40, 40]);
+  // Button activation stays local to the control, it must not start playback.
+  await dialog.getByRole("button", { name: "并排", exact: true }).press("Space");
+  await expect(dialog.getByLabel("分屏位置")).toHaveCount(0);
+  await expect(dialog.getByLabel("播放对照")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(compare).toBeVisible();
   await compare.click();
@@ -217,7 +222,7 @@ test("连续输入整段撤销，模态分镜导入不泄漏快捷键", async ({
   await page.getByRole("button", { name: "台词", exact: true }).click();
   const title = page.locator("aside").last().locator("input").first();
   await title.pressSequentially("abcdefghijklmnopqrstuvwxyz");
-  await page.getByRole("button", {name:/^撤销/}).click();
+  await page.getByRole("button", { name: /^撤销/ }).click();
   await expect(title).toHaveValue("镜头 1");
   await page.getByText("批量导分镜").click();
   await page.keyboard.press("Control+f");
@@ -374,7 +379,7 @@ test("撤销到干净状态后不残留恢复项", async ({ page }) => {
   await menu.click();
   await expect(page.getByText(/本次编辑最近备份于/)).toBeVisible();
   await page.keyboard.press("Escape");
-  await page.getByRole("button", {name:/^撤销/}).click();
+  await page.getByRole("button", { name: /^撤销/ }).click();
   await menu.click();
   await expect(page.getByText(/本次编辑最近备份于/)).toHaveCount(0);
   await page.reload();
