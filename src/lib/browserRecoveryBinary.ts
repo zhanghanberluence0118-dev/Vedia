@@ -35,6 +35,7 @@ export async function stage(file: BinaryFile, blob: Blob, current: () => boolean
 export function readBinary(file: BinaryFile) {
   const { draft, token, batch } = file;
   if (
+    file.binary !== true ||
     !Number.isSafeInteger(file.size) ||
     file.size <= 0 ||
     typeof file.type !== "string" ||
@@ -43,7 +44,8 @@ export function readBinary(file: BinaryFile) {
   )
     throw new Error(damaged);
   return transaction([chunks], "readonly", (tx, abort) => {
-    let blob = new Blob([], { type: file.type });
+    const parts: Blob[] = [];
+    let total = 0;
     const cursor = tx.objectStore(chunks).openCursor(range(draft, token, batch));
     cursor.onsuccess = () => {
       const row = cursor.result;
@@ -51,20 +53,22 @@ export function readBinary(file: BinaryFile) {
       try {
         const { bytes, offset } = row.value;
         if (
-          offset !== blob.size ||
+          offset !== total ||
           !(bytes instanceof ArrayBuffer) ||
+          !bytes.byteLength ||
           bytes.byteLength !== Math.min(size, file.size - offset)
         )
           throw new Error(damaged);
-        blob = new Blob([blob, bytes], { type: file.type });
+        parts.push(new Blob([bytes]));
+        total += bytes.byteLength;
         row.continue();
       } catch (e) {
         abort(e);
       }
     };
     return () => {
-      if (blob.size !== file.size) throw new Error(damaged);
-      return { draft, token, blob };
+      if (total !== file.size) throw new Error(damaged);
+      return new Blob(parts, { type: file.type });
     };
   });
 }

@@ -21,7 +21,11 @@ export interface BrowserDraft {
   timestamp: number;
   project: { name: string; episodes: { length: number } };
 }
-export type StoredFile = { draft: string; token: string; blob: Blob };
+export type StoredFile = { draft: string; token: string; blob: Blob } | BinaryFile;
+
+export function storedBlob(file: StoredFile) {
+  return "binary" in file ? readBinary(file) : file.blob;
+}
 
 export function validToken(value: unknown): value is string {
   return typeof value === "string" && /^[\w-]{1,96}$/.test(value);
@@ -65,9 +69,9 @@ export async function listDrafts(): Promise<BrowserDraft[]> {
     .sort((a, b) => b.timestamp - a.timestamp);
 }
 
-export async function readDraft(draft: BrowserDraft) {
+export function readDraft(draft: BrowserDraft) {
   if (!summary(draft)) throw new Error(missing);
-  const result = await transaction(stores, "readonly", (tx) => {
+  return transaction([drafts, documents, media], "readonly", (tx) => {
     const header = tx.objectStore(drafts).get(draft.id);
     const document = tx.objectStore(documents).get(draft.id);
     const files = tx.objectStore(media).getAll(range(draft.id));
@@ -77,17 +81,10 @@ export async function readDraft(draft: BrowserDraft) {
         throw new Error(missing);
       return {
         project: document.result.project as unknown,
-        files: files.result as Array<StoredFile | BinaryFile>,
+        files: files.result as StoredFile[],
       };
     };
   });
-  const files: StoredFile[] = [];
-  for (const file of result.files) {
-    if (!file || file.draft !== draft.id || !validToken(file.token))
-      throw new Error("草稿中的素材编号无效。");
-    files.push("binary" in file ? await readBinary(file) : file);
-  }
-  return { project: result.project, files };
 }
 
 export function clearDraft(id: string, revision?: string) {
@@ -123,6 +120,18 @@ export async function removeDraft(draft: BrowserDraft) {
   } finally {
     release?.();
   }
+}
+
+// If the page vanishes before its first media transfer finishes, preserve
+// the edit and placeholders. Both writes are add-only: this can neither
+// replace a finished document nor interfere with a later successful put.
+export function reserveDraft(draft: BrowserDraft, project: Project) {
+  return transaction([drafts, documents], "readwrite", (tx) => {
+    tx.objectStore(drafts).add(draft);
+    tx.objectStore(documents).add({ id: draft.id, revision: draft.revision, project });
+    tx.commit?.();
+    return () => undefined;
+  });
 }
 
 let binaryMode = false;
@@ -172,7 +181,7 @@ export async function writeDraft(
         if (urgent && !newBlobs) tx.commit?.();
       }
       if (existing) reconcile(existing);
-      else if (urgent) {
+      else if (urgent && !blobs.size) {
         files.delete(range(draft.id));
         parts.delete(range(draft.id));
         reconcile(new Set());
@@ -190,11 +199,14 @@ export async function writeDraft(
     });
   }
 
-  // On pagehide, a callback to read keys may never run. Use only the
-  // last committed keys, or replace this session atomically when unsure.
+  // On pagehide, a callback to read keys may never run. Flush metadata
+  // synchronously when its media is known to be committed. New Blob puts
+  // must wait for an active transaction: private WebKit can deadlock if a
+  // failed Blob request arrives while it is still queued behind a writer.
   if (!binaryMode || !blobs.size) {
     try {
-      return await publish(urgent ? known : undefined);
+      const ready = urgent && known && [...blobs.keys()].every((key) => known.has(key));
+      return await publish(ready ? known : undefined);
     } catch (error) {
       if (
         !blobs.size ||

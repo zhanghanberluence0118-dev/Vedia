@@ -8,6 +8,8 @@ import {
   clearDraft,
   readDraft,
   removeDraft,
+  reserveDraft,
+  storedBlob,
   validToken,
   writeDraft,
   type BrowserDraft,
@@ -90,6 +92,9 @@ export class BrowserSession {
   private lock?: Promise<(() => void) | undefined>;
   private known: Set<string> | undefined = new Set();
   private sequence = 0;
+  private generation = 0;
+  private transfer?: Promise<void>;
+  private fresh: boolean;
 
   constructor(
     readonly id = uid(),
@@ -97,6 +102,7 @@ export class BrowserSession {
     private original?: BrowserDraft,
   ) {
     if (release) this.lock = Promise.resolve(release);
+    this.fresh = !release && !original;
   }
 
   remember(token: string, blob: Blob) {
@@ -128,6 +134,19 @@ export class BrowserSession {
     notifyDrafts();
   }
 
+  private async preserveEdit(draft: BrowserDraft, copy: Project) {
+    const assets = copy.assets.map((asset) =>
+      asset.source_path.startsWith(local)
+        ? {
+            ...asset,
+            source_path: "offline://asset/" + encodeURIComponent(asset.id),
+            thumbnail_path: null,
+          }
+        : asset,
+    );
+    await reserveDraft({ ...draft, revision: uid() }, { ...copy, assets });
+  }
+
   async save(project: Project, timestamp: number, urgent: boolean) {
     const { copy, blobs } = snapshot(project, this.tokens);
     const draft: BrowserDraft = {
@@ -138,16 +157,44 @@ export class BrowserSession {
       project: { name: project.name, episodes: { length: project.episodes.length } },
     };
     const request = ++this.sequence;
+
+    // Continuous typing during a long import must not restart the transfer
+    // from its first byte on every autosave. Finish that generation, then
+    // persist only the newest waiting edit. Clear invalidates both.
+    if (this.transfer) {
+      await this.transfer.catch(() => {});
+      if (this.sequence !== request) return;
+    }
+    // Queue the first reservation *before* any Blob request. A browser
+    // closing during such a request might never run its failure callback,
+    // or any transaction waiting behind it, even if pagehide fires.
+    if (this.fresh && blobs.size) void this.preserveEdit(draft, copy).catch(() => {});
+    this.fresh = false;
     const known = this.known;
-    this.known = undefined;
-    await writeDraft(draft, copy, blobs, known, urgent, () => request === this.sequence);
-    if (this.sequence !== request) return;
+    const changesMedia =
+      !known || known.size !== blobs.size || [...blobs.keys()].some((key) => !known.has(key));
+    const generation = this.generation;
+    const current = () => generation === this.generation && (changesMedia || request === this.sequence);
+    const operation = writeDraft(draft, copy, blobs, known, urgent, current);
+    if (changesMedia) {
+      this.transfer = operation;
+      this.known = undefined;
+    }
+    try {
+      await operation;
+    } finally {
+      if (this.transfer === operation) this.transfer = undefined;
+    }
+    if (!current()) return;
     this.known = new Set(blobs.keys());
     await this.retireOriginal();
   }
 
   async clear() {
     const request = ++this.sequence;
+    ++this.generation;
+    this.transfer = undefined;
+    this.fresh = true;
     this.known = undefined;
     await clearDraft(this.id);
     if (request === this.sequence) this.known = new Set();
@@ -174,24 +221,18 @@ async function resolveFiles(
   session: BrowserSession,
   created: string[],
 ) {
-  const available = new Map<string, Blob>();
+  const available = new Map<string, StoredFile>();
   for (const file of files) {
-    if (
-      file.draft !== draft.id ||
-      !validToken(file.token) ||
-      !(file.blob instanceof Blob) ||
-      !file.blob.size
-    )
-      throw new Error(invalid);
-    available.set(local + file.token, file.blob);
+    if (!file || file.draft !== draft.id || !validToken(file.token)) throw new Error(invalid);
+    available.set(local + file.token, file);
   }
 
-  const required = new Map<string, { kind: AssetKind; name: string; blob: Blob }>();
+  const required = new Map<string, { kind: AssetKind; name: string; file: StoredFile }>();
   function request(ref: string, kind: AssetKind, name: string) {
-    const blob = available.get(ref);
+    const file = available.get(ref);
     const prior = required.get(ref);
-    if (!blob || (prior && prior.kind !== kind)) throw new Error(invalid);
-    required.set(ref, { kind, name, blob });
+    if (!file || (prior && prior.kind !== kind)) throw new Error(invalid);
+    required.set(ref, { kind, name, file });
   }
   for (const asset of project.assets) {
     if (offline(asset)) continue;
@@ -205,14 +246,16 @@ async function resolveFiles(
 
   // Treat even our own database as input. A forged MIME type or a playlist
   // must not reach an image or media element as an executable object URL.
+  const checked = new Map<string, Blob>();
   if (required.size) {
     const { mediaSource } = await import("./browserMediaProbe");
-    const entries = Array.from(required.values());
-    for (let i = 0; i < entries.length; i += 8) {
+    const entries = Array.from(required.entries());
+    for (let i = 0; i < entries.length; i += 4) {
       await Promise.all(
-        entries.slice(i, i + 8).map(async (entry) => {
-          const { blob, name, kind } = entry;
-          entry.blob = await mediaSource(new File([blob], name, { type: blob.type }), kind);
+        entries.slice(i, i + 4).map(async ([ref, { file, name, kind }]) => {
+          const blob = await storedBlob(file);
+          if (!(blob instanceof Blob) || !blob.size) throw new Error(invalid);
+          checked.set(ref, await mediaSource(new File([blob], name, { type: blob.type }), kind));
         }),
       );
     }
@@ -222,7 +265,7 @@ async function resolveFiles(
   function url(ref: string) {
     const known = urls.get(ref);
     if (known) return known;
-    const blob = required.get(ref)!.blob;
+    const blob = checked.get(ref)!;
     const next = registerBrowserBlob(blob);
     created.push(next);
     session.remember(ref.slice(local.length), blob);
