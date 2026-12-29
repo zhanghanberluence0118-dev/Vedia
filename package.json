@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.2.0",
   "type": "module",
-  "description": "AI 短剧导演组装台 — 分镜多版本选片、极简粗剪与剪映/达芬奇无缝导出",
+  "description": "本地短剧剪辑工作台，按分镜整理素材、对照候选、审片和交付",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
