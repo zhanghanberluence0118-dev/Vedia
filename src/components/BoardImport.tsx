@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ChevronDown, FolderOpen, Grid2X2, LoaderCircle, Replace, X } from "lucide-react";
+import {
+  ArrowLeft,
+  ChevronDown,
+  FolderOpen,
+  Grid2X2,
+  LoaderCircle,
+  Replace,
+  ScanLine,
+  X,
+} from "lucide-react";
 import { boardCells, readBoard, type BoardCell, type BoardGrid } from "../lib/boardFrames";
+import { detectBoard } from "../lib/boardDetection";
 import { boardDirectory, importBoard } from "../lib/boardImport";
 import { boardPlan, type BoardDestination } from "../lib/boardPlacement";
 import { browserMediaAccept } from "../lib/browserMedia";
@@ -15,6 +25,7 @@ import "../styles/board.css";
 interface Source {
   image: ImageBitmap;
   name: string;
+  suggested?: GridValues;
 }
 interface Task {
   controller: AbortController;
@@ -22,6 +33,10 @@ interface Task {
 }
 
 const initialGrid = { rows: "2", columns: "2", gap: "0", margin: "0" };
+type GridValues = typeof initialGrid;
+function sameGrid(a: GridValues, b: GridValues) {
+  return a.rows === b.rows && a.columns === b.columns && a.gap === b.gap && a.margin === b.margin;
+}
 const fields = [
   ["rows", "行数"],
   ["columns", "列数"],
@@ -39,6 +54,10 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
   });
   const [source, setSource] = useState<Source | null>(null);
   const [values, setValues] = useState(initialGrid);
+  const customized = useRef(false);
+  const [prior, setPrior] = useState<{ values: GridValues; skipped: Set<number> }>();
+  const suggested = source?.suggested;
+  const usingSuggestion = !!suggested && sameGrid(suggested, values);
   const [title, setTitle] = useState("");
   const [destination, setDestination] = useState<BoardDestination>("scene");
   const [match, setMatch] = useState(true);
@@ -92,8 +111,25 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
   const scene = destination === "scene";
   const writing = task.current?.writing;
   function changeGrid(field: keyof typeof values, value: string) {
+    customized.current = true;
+    setPrior(undefined);
     setValues({ ...values, [field]: value });
     if (field === "rows" || field === "columns") setSkipped(new Set());
+    setError("");
+  }
+  function toggleGrid() {
+    if (!suggested) return;
+    if (usingSuggestion && prior) {
+      setValues(prior.values);
+      setSkipped(prior.skipped);
+      customized.current = true;
+      setPrior(undefined);
+    } else if (!usingSuggestion) {
+      setPrior({ values, skipped });
+      setValues(suggested);
+      if (values.rows !== suggested.rows || values.columns !== suggested.columns) setSkipped(new Set());
+      customized.current = false;
+    }
     setError("");
   }
   function cancel() {
@@ -118,9 +154,24 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
         image.close();
         return;
       }
+      const guess = detectBoard(image);
+      const suggested = guess && {
+        rows: String(guess.rows),
+        columns: String(guess.columns),
+        margin: String(guess.margin),
+        gap: String(guess.gap),
+      };
       bitmap.current?.close();
       bitmap.current = image;
-      setSource({ image, name: file.name });
+      setSource({ image, name: file.name, suggested });
+      // Replacing the image is often used to bring in a second pass. Preserve
+      // any manually adjusted grid and offer the new measurements alongside.
+      if (!customized.current) setValues(suggested ?? initialGrid);
+      setPrior(
+        !customized.current && suggested && !sameGrid(suggested, initialGrid)
+          ? { values: initialGrid, skipped: new Set() }
+          : undefined,
+      );
       setTitle(
         Array.from(safeStem(file.name.replace(/\.[^.]+$/, "")))
           .slice(0, 48)
@@ -262,6 +313,28 @@ export default function BoardImport({ close, back }: { close: () => void; back: 
               disabled={busy}
             />
             <fieldset className="board-options" disabled={busy}>
+              {suggested && (
+                <div className="board-detection">
+                  <span role="status">
+                    <ScanLine size={14} aria-hidden />
+                    识别到 {suggested.rows} 行 {suggested.columns} 列
+                  </span>
+                  {(!usingSuggestion || prior) && (
+                    <button
+                      type="button"
+                      aria-label={usingSuggestion ? "还原分格设置" : "应用识别的网格"}
+                      title={
+                        usingSuggestion
+                          ? "还原分格设置"
+                          : "间距 " + suggested.gap + " px · 外边距 " + suggested.margin + " px"
+                      }
+                      onClick={toggleGrid}
+                    >
+                      {usingSuggestion ? "还原" : "应用"}
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="board-fields">
                 {fields.map(([id, label]) => {
                   const pixel = id === "gap" || id === "margin";

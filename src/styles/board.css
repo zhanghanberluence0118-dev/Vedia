@@ -215,6 +215,29 @@
   border-left: 1px solid var(--hairline);
   padding: 22px;
 }
+.board-detection,
+.board-detection > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.board-detection {
+  justify-content: space-between;
+  min-height: 28px;
+  margin: -6px -5px 12px 0;
+  color: var(--secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.board-detection button {
+  color: var(--ink);
+  border-radius: 6px;
+  min-height: 28px;
+  padding: 0 7px;
+}
+.board-detection button:enabled:hover {
+  background: var(--control);
+}
 .board-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
