@@ -1,74 +1,92 @@
-import { useEffect, useRef, useState } from "react";
-import { MessageSquareText } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { Take } from "../types/vedia";
+import { Modal } from "./Modal";
 
 export function TakeNote({
   take,
   file,
+  takes,
+  stale,
+  busy,
   save,
+  close,
 }: {
   take: Take;
   file: string;
-  save: (note: string) => void;
+  takes: Take[];
+  stale: boolean;
+  busy: boolean;
+  save: (note: string, label: string) => void;
+  close: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (open) dialog.current?.showModal();
-  }, [open]);
+  const [text, setText] = useState(take.note);
+  const [name, setName] = useState(take.label);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const label = name === take.label ? name : name.trim();
+  const duplicate = label !== take.label && takes.some((t) => t.id !== take.id && t.label === label);
+  const problem = stale
+    ? "工程或镜头已变化，请重新打开。"
+    : duplicate
+      ? "已有同名版本。"
+      : !label
+        ? "请填写版本名。"
+        : "";
+  useLayoutEffect(() => {
+    field.current?.focus();
+  }, []);
   return (
-    <>
-      <button
-        title={take.note || "添加选片备注"}
-        aria-label={`编辑 ${take.label} 备注`}
-        className={`p-0.5 rounded hover:bg-surface-700 ${take.note ? "text-sky-300" : "text-slate-400"}`}
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen(true);
+    <Modal label="选片备注" close={close} className="lib-dialog take-note-dialog">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (problem || busy) return;
+          const note = text === take.note ? text : text.trim();
+          if (note === take.note && label === take.label) close();
+          else save(note, label);
+        }}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.key !== "Enter" || !(e.ctrlKey || e.metaKey)) return;
+          e.preventDefault();
+          if (!e.repeat) e.currentTarget.requestSubmit();
         }}
       >
-        <MessageSquareText size={13} />
-      </button>
-      {open && (
-        <dialog
-          onClose={() => setOpen(false)}
-          ref={dialog}
-          aria-label="选片备注"
-          onClick={(e) => e.stopPropagation()}
-          className="w-96 rounded-xl bg-surface-900 border border-surface-700 text-slate-100 p-5 backdrop:bg-black/70"
-        >
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const note = String(new FormData(e.currentTarget).get("note") || "").trim();
-              dialog.current?.close();
-              if (note !== take.note) save(note);
-            }}
+        <h2>选片备注</h2>
+        <p className="truncate" title={file}>
+          {file}
+        </p>
+        <label>
+          版本名
+          <input type="text" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label>
+          <span className="flex justify-between">
+            备注<span>{text.length} / 1000</span>
+          </span>
+          <textarea
+            ref={field}
+            aria-label="版本备注"
+            rows={5}
+            maxLength={1000}
+            value={text}
+            placeholder="记录表演、口型或接戏的细节…"
+            onChange={(e) => setText(e.target.value)}
+          />
+        </label>
+        {problem && <p role="alert">{problem}</p>}
+        <div className="vd-modal-actions">
+          <button className="vd-button" type="button" onClick={close}>
+            取消
+          </button>
+          <button
+            className="vd-button is-primary"
+            title="Cmd / Ctrl + Enter"
+            type="submit"
+            disabled={busy || !!problem}
           >
-            <h3 className="text-sm font-semibold">{take.label} · 选片备注</h3>
-            <p className="text-xs text-slate-400 truncate mt-1 mb-3" title={file}>
-              {file}
-            </p>
-            <textarea
-              name="note"
-              aria-label="版本备注"
-              rows={5}
-              maxLength={1000}
-              defaultValue={take.note}
-              placeholder="记录表演、口型、接戏或需要重做的细节…"
-              className="w-full p-3 rounded-lg text-sm bg-surface-950 border border-surface-700 focus:border-indigo-400 outline-none"
-            />
-            <div className="flex justify-end gap-4 text-xs mt-3">
-              <button type="button" onClick={() => dialog.current?.close()}>
-                取消
-              </button>
-              <button className="px-3 py-2 rounded bg-indigo-600" type="submit">
-                保存备注
-              </button>
-            </div>
-          </form>
-        </dialog>
-      )}
-    </>
+            保存备注
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }

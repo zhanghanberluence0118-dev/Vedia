@@ -37,3 +37,14 @@ export function sourceGrid(duration: number, fps: string) {
   }
   return { frameAt, at, count, endFrame };
 }
+
+// The opposite endpoint can be off the project grid (old projects or a split
+// on an episode frame). Round inward, preserving the untouched endpoint.
+export function trimFrameLimits(grid: ReturnType<typeof sourceGrid>, start: number, end: number) {
+  const head = grid.frameAt(end - 100_000);
+  const tail = grid.frameAt(start + 100_000);
+  return {
+    lastStart: Math.max(0, grid.at(head) > end - 100_000 ? head - 1 : head),
+    firstEnd: Math.min(grid.count, grid.at(tail) < start + 100_000 ? tail + 1 : tail),
+  };
+}

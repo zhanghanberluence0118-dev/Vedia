@@ -1,12 +1,13 @@
 import { useEffect, useRef, type PointerEvent } from "react";
+import { hasBlockingModal } from "./Modal";
 import { formatTimecode } from "../lib/time";
 
 // At most one silent, detached decoder in the entire version pool. Defer its
 // creation so crossing a grid of thumbnails doesn't open every source.
-type Preview = { host: HTMLDivElement; move: (fraction: number) => void; stop: () => void };
+type Preview = { host: HTMLSpanElement; move: (fraction: number) => void; stop: () => void };
 let current: Preview | null = null;
 
-function open(host: HTMLDivElement, url: string, start: number, end: number) {
+function open(host: HTMLSpanElement, url: string, start: number, end: number, immediate: boolean) {
   current?.stop();
   let video: HTMLVideoElement | null = null;
   let canvas: HTMLCanvasElement | null = null;
@@ -14,8 +15,8 @@ function open(host: HTMLDivElement, url: string, start: number, end: number) {
   let target = start;
   let seeking = -1;
   let closed = false;
-  const timer = window.setTimeout(load, 90);
-  const expiry = window.setTimeout(stop, 8000);
+  const timer = window.setTimeout(load, immediate ? 0 : 90);
+  let expiry = 0;
 
   function stop() {
     if (closed) return;
@@ -26,7 +27,8 @@ function open(host: HTMLDivElement, url: string, start: number, end: number) {
     document.removeEventListener("visibilitychange", stop);
     window.removeEventListener("blur", stop);
     window.removeEventListener("keydown", stop, true);
-    window.removeEventListener("pointerdown", stop, true);
+    window.removeEventListener("pointerdown", leave, true);
+    delete host.dataset.time;
     window.removeEventListener("scroll", stop, true);
     if (video) {
       video.onloadeddata = null;
@@ -53,7 +55,7 @@ function open(host: HTMLDivElement, url: string, start: number, end: number) {
   function render() {
     raf = 0;
     if (closed || !video || video.seeking || video.readyState < 2) return;
-    if (!host.isConnected || document.querySelector("dialog[open]")) {
+    if (!host.isConnected || hasBlockingModal() || document.querySelector('[role="menu"]')) {
       stop();
       return;
     }
@@ -89,23 +91,24 @@ function open(host: HTMLDivElement, url: string, start: number, end: number) {
       stop();
       return;
     }
-    const scale = Math.max(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
+    const fit = video.videoHeight > video.videoWidth ? Math.min : Math.max;
+    const scale = fit(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
     const w = video.videoWidth * scale,
       h = video.videoHeight * scale;
     try {
+      ctx.fillStyle = "#080809";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(video, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
     } catch {
       stop();
       return;
     }
-    clearTimeout(expiry);
-    ctx.fillStyle = "#080c17cc";
-    ctx.fillRect(0, canvas.height / 2 - 13, 132, 26);
-    ctx.fillStyle = "#fff";
-    ctx.font = "20px monospace";
-    ctx.fillText(formatTimecode(us), 8, canvas.height / 2 + 7);
-    ctx.fillStyle = "#818cf8";
+    host.dataset.time = formatTimecode(us);
+    ctx.fillStyle = "#60b2ff";
     ctx.fillRect(0, canvas.height - 5, (canvas.width * (us - start)) / Math.max(1, end - start), 5);
+  }
+  function leave(e: Event) {
+    if (!(e.target instanceof Node) || !host.contains(e.target)) stop();
   }
   function load() {
     if (closed || !host.isConnected) {
@@ -124,12 +127,14 @@ function open(host: HTMLDivElement, url: string, start: number, end: number) {
   document.addEventListener("visibilitychange", stop);
   window.addEventListener("blur", stop);
   window.addEventListener("keydown", stop, true);
-  window.addEventListener("pointerdown", stop, true);
+  window.addEventListener("pointerdown", leave, true);
   window.addEventListener("scroll", stop, true);
   current = {
     host,
     stop,
     move(fraction) {
+      clearTimeout(expiry);
+      expiry = window.setTimeout(stop, 8000);
       target = Math.min(end - 1, start + Math.round((end - start) * fraction));
       if (video) schedule();
     },
@@ -138,40 +143,73 @@ function open(host: HTMLDivElement, url: string, start: number, end: number) {
 }
 
 export function SourceSkim({ url, start, end }: { url: string; start: number; end: number }) {
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLSpanElement>(null);
+  const press = useRef<{ id: number; x: number; y: number } | null>(null);
+  const dragged = useRef(false);
   useEffect(() => {
     const host = ref.current;
     return () => {
       if (current?.host === host) current.stop();
+      press.current = null;
     };
   }, [url, start, end]);
   function stop() {
     if (current?.host === ref.current) current.stop();
   }
-  function preview(e: PointerEvent<HTMLDivElement>) {
-    if (
+  function preview(e: PointerEvent<HTMLSpanElement>) {
+    const host = e.currentTarget;
+    const pointer = press.current;
+    if (pointer && pointer.id === e.pointerId) {
+      if (!dragged.current && Math.hypot(e.clientX - pointer.x, e.clientY - pointer.y) >= 4) {
+        dragged.current = true;
+        host.dataset.dragging = "";
+      }
+    } else if (
       e.pointerType !== "mouse" ||
       e.buttons ||
-      end <= start ||
       matchMedia("(prefers-reduced-motion: reduce)").matches
     )
       return;
-    const host = e.currentTarget;
+    if (end <= start) return;
     const rect = host.getBoundingClientRect();
     if (!rect.width) return;
-    const owner = current?.host === host ? current : open(host, url, start, end);
+    const owner = current?.host === host ? current : open(host, url, start, end, !!pointer);
     owner.move(Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)));
   }
+  function release(e: PointerEvent<HTMLSpanElement>) {
+    if (e.pointerId !== press.current?.id) return;
+    press.current = null;
+    delete e.currentTarget.dataset.dragging;
+    stop();
+  }
   return (
-    <div
+    <span
       ref={ref}
       data-source-skim
       aria-hidden="true"
-      className="absolute inset-0"
+      className="take-skim absolute inset-0"
+      onPointerDown={(e) => {
+        if (!e.isPrimary || e.button !== 0 || e.ctrlKey) return;
+        press.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+        dragged.current = false;
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
       onPointerEnter={preview}
       onPointerMove={preview}
-      onPointerLeave={stop}
-      onPointerCancel={stop}
+      onPointerLeave={() => {
+        if (!press.current) stop();
+      }}
+      onPointerUp={release}
+      onPointerCancel={release}
+      onLostPointerCapture={release}
+      onClick={(e) => {
+        // WebKit/Chromium still send click to a captured target after a drag.
+        // A skimming gesture must never change the active take or undo history.
+        if (dragged.current) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
     />
   );
 }
