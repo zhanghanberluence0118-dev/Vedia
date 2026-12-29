@@ -620,8 +620,11 @@ pub fn render_mp4_range(
         }
     }
 
+    // A one-frame concat input has no PTS interval. FFmpeg otherwise assigns
+    // the next picture the same timestamp and the CFR muxer drops frames.
+    // The absolute cut clock has already determined every shot's frame count.
     filter_parts.push(format!(
-        "{}concat=n={}:v=1:a=0[vout]",
+        "{}concat=n={}:v=1:a=0,settb=expr={fps_den}/{fps_num},setpts=N[vout]",
         v_labels.join(""),
         v_labels.len()
     ));

@@ -161,6 +161,46 @@ fn marked_frames_match_the_full_render_across_a_fractional_cut() {
 }
 
 #[test]
+fn consecutive_single_frame_shots_keep_distinct_presentation_times() {
+    let temp = Temp::new();
+    let mut project = episode(&temp.0);
+    project.settings.fps = "10/1".into();
+    let shots = &mut project.episodes[0].scenes[0].shots;
+    *shots = (0..16)
+        .map(|i| {
+            let mut shot = Shot::new(i + 1, "单帧");
+            let mut take = shots[(i % 2) as usize].picture_takes[0].clone();
+            take.id = new_id();
+            take.trim_out_us = take.trim_in_us + 100_000;
+            shot.active_picture_id = Some(take.id.clone());
+            shot.picture_takes.push(take);
+            shot
+        })
+        .collect();
+    let file = temp.0.join("闪切.mp4");
+    export_mp4(&project, &file).unwrap();
+    let luma = decode_luma(&file);
+    assert_eq!(luma.len(), 16);
+    for (i, pixel) in luma.iter().enumerate() {
+        assert_eq!(*pixel > 80, i % 2 == 1, "{luma:?}");
+    }
+    let info = probe(&file);
+    let frames = info["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["media_type"] == "video");
+    for (i, f) in frames.enumerate() {
+        let t = f["best_effort_timestamp_time"]
+            .as_str()
+            .unwrap()
+            .parse::<f64>()
+            .unwrap();
+        assert!((t - i as f64 / 10.0).abs() < 0.000_01, "{f}");
+    }
+}
+
+#[test]
 fn shortened_source_never_replaces_a_good_delivery_with_an_incomplete_movie() {
     let temp = Temp::new();
     let project = episode(&temp.0);
