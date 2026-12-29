@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { usePreviewVideoRef } from "../lib/browserMediaVideo";
 import { useWorkbenchCommand } from "../lib/commands";
 import { usePreviewMedia } from "../lib/preview";
-import { formatTimecode } from "../lib/time";
+import { formatTimecode, normalizePositionInput } from "../lib/time";
 import { trimPlan, type TrimRequest } from "../lib/trim";
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { Asset } from "../types/vedia";
@@ -66,13 +66,21 @@ function Editor({ initial, close }: { initial: TrimRequest; close: () => void })
   const [request, setRequest] = useState(initial);
   const [draft, setDraft] = useState<string | null>(null);
   const description = useId();
+  const warning = useId();
   const slider = useRef<HTMLInputElement>(null);
   const shots = useMemo(() => assembleEpisode(initial.project), [initial.project]);
   const plan = trimPlan(shots, request);
   const stale = useWorkbenchStore((s) => s.project !== initial.project || !!s.busyLabel);
-  const valid =
-    draft == null ||
-    (!("error" in plan) && /^[+-]?\d+$/.test(draft) && +draft >= plan.min && +draft <= plan.max);
+  function offset(value: string) {
+    if ("error" in plan) return;
+    const text = normalizePositionInput(value);
+    if (/^[+-]?\d+$/.test(text) && +text >= plan.min && +text <= plan.max) return +text;
+  }
+  const valid = draft === null || offset(draft) !== undefined;
+  const stepTo = (frames: number) => {
+    setDraft(null);
+    setRequest({ ...request, frames });
+  };
   const applicable = valid && !stale && !("error" in plan) && !!request.frames;
   const apply = () => {
     if (!applicable) return;
@@ -81,7 +89,7 @@ function Editor({ initial, close }: { initial: TrimRequest; close: () => void })
   };
   const move = (d: number) => {
     if ("error" in plan) return;
-    setRequest((s) => ({ ...s, frames: Math.max(plan.min, Math.min(plan.max, s.frames + d)) }));
+    stepTo(Math.max(plan.min, Math.min(plan.max, request.frames + d)));
   };
   useLayoutEffect(() => {
     slider.current?.focus({ preventScroll: true });
@@ -111,7 +119,10 @@ function Editor({ initial, close }: { initial: TrimRequest; close: () => void })
                 key={mode}
                 aria-pressed={request.mode === mode}
                 onClick={() => {
-                  if (request.mode !== mode) setRequest({ ...request, mode, frames: 0 });
+                  if (request.mode !== mode) {
+                    setDraft(null);
+                    setRequest({ ...request, mode, frames: 0 });
+                  }
                 }}
               >
                 {mode === "roll" ? "滚动修剪" : "滑移画面"}
@@ -155,7 +166,7 @@ function Editor({ initial, close }: { initial: TrimRequest; close: () => void })
                 max={plan.max}
                 disabled={plan.max === plan.min}
                 value={request.frames}
-                onChange={(e) => setRequest({ ...request, frames: e.target.valueAsNumber })}
+                onChange={(e) => stepTo(e.target.valueAsNumber)}
               />
               <span>{signed(plan.max)} 帧</span>
             </div>
@@ -177,18 +188,26 @@ function Editor({ initial, close }: { initial: TrimRequest; close: () => void })
                       aria-label="输入帧偏移"
                       inputMode="numeric"
                       aria-invalid={!valid}
+                      aria-describedby={valid ? undefined : warning}
                       value={draft ?? signed(request.frames)}
                       disabled={plan.min === plan.max}
                       onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) => {
-                        const text = e.target.value.trim();
+                        const text = e.currentTarget.value;
+                        const frames = offset(text);
                         setDraft(text);
-                        if (/^[+-]?\d+$/.test(text) && +text >= plan.min && +text <= plan.max)
-                          setRequest({ ...request, frames: +text });
+                        if (frames !== undefined) setRequest({ ...request, frames });
                       }}
-                      onBlur={() => setDraft(null)}
+                      onBlur={() => {
+                        // Losing focus must not silently revive a previous, valid edit.
+                        if (valid) setDraft(null);
+                      }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && valid && !e.nativeEvent.isComposing) {
+                        if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+                        if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                          e.preventDefault();
+                          if (valid) move((e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 10 : 1));
+                        } else if (e.key === "Enter" && valid) {
                           e.preventDefault();
                           slider.current?.focus();
                         }
@@ -200,8 +219,8 @@ function Editor({ initial, close }: { initial: TrimRequest; close: () => void })
               )}
               <button
                 className="vd-button is-quiet"
-                disabled={!request.frames}
-                onClick={() => setRequest({ ...request, frames: 0 })}
+                disabled={!request.frames && valid}
+                onClick={() => stepTo(0)}
               >
                 复位
               </button>
@@ -220,7 +239,7 @@ function Editor({ initial, close }: { initial: TrimRequest; close: () => void })
               <p className="vtl-trim-warning">没有可用余量。请先在源监视器裁掉部分片头或片尾。</p>
             )}
             {!valid && (
-              <p role="alert">
+              <p id={warning} role="alert">
                 请输入 {plan.min} 到 {plan.max} 之间的整数。
               </p>
             )}
