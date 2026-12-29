@@ -1,6 +1,13 @@
 import type { Asset } from "../types/vedia";
 import { copyDescription, type RenderJob } from "./browserRenderJob";
-import { paintPicture, seekFrame, withMedia } from "./browserRenderMedia";
+import {
+  paintPicture,
+  seekFrame,
+  withMedia,
+  initialFramePts,
+  captureFrame,
+  matchesRelativePts,
+} from "./browserRenderMedia";
 import type { BrowserRenderPlan, RenderTimeline } from "./browserRenderPlan";
 import { pictureTiming, type FrameAnchor } from "./browserRenderTiming";
 
@@ -36,21 +43,14 @@ export function pictureConfig(
   return config;
 }
 
-function capture(video: HTMLVideoElement) {
-  if (video.readyState < 2) return;
-  try {
-    return new VideoFrame(video);
-  } catch (error) {
-    if (!(error instanceof DOMException && error.name === "InvalidStateError")) throw error;
-  }
-}
-
 async function paintFrame(
   ctx: CanvasRenderingContext2D,
   video: HTMLVideoElement,
   job: RenderJob,
   message: string,
   target: number,
+  tolerance: number,
+  origin?: number,
   previous?: number,
 ) {
   // A decoder under load can briefly return an empty or previous picture
@@ -60,9 +60,16 @@ async function paintFrame(
     if (delay) await job.wait(new Promise<void>((done) => setTimeout(done, delay)), message);
     job.check();
     if (video.error) break;
-    const frame = capture(video);
+    const frame = captureFrame(video, message);
     if (!frame) continue;
     try {
+      // A stale element clock is acceptable only when the decoded frame
+      // itself confirms the intended source timestamp.
+      if (
+        Math.abs(video.currentTime - target) > tolerance &&
+        !matchesRelativePts(frame, origin, target)
+      )
+        continue;
       if (frame.duration) {
         if (frame.timestamp + frame.duration < target * 1e6 - 200) continue;
       } else if (
@@ -174,9 +181,10 @@ export async function renderPictures(
               if (duration * 1e6 + 1000 < clip.requiredEndUs) throw new Error(message);
               const stop = Math.min(duration, clip.sourceEndUs / 1e6);
               let last = -1;
-              const initial = capture(video);
-              let previous = initial?.timestamp;
-              initial?.close();
+              if (video.currentTime >= video.duration - 0.000001)
+                await seekFrame(video, 0, job, message);
+              const origin = await initialFramePts(video, job, message);
+              let previous = origin;
               for (let i = 0; i < clip.frames; i++) {
                 // Sample the CFR cell center from the source origin, matching
                 // the desktop fps filter even when a VFR frame spans the cut.
@@ -185,8 +193,16 @@ export async function renderPictures(
                 const target = anchor ? anchor(sample) : sample;
                 if (target !== last) {
                   await seekFrame(video, target, job, message);
-                  if (Math.abs(video.currentTime - target) > 1 / fps) throw new Error(message);
-                  previous = await paintFrame(ctx, video, job, message, target, previous);
+                  previous = await paintFrame(
+                    ctx,
+                    video,
+                    job,
+                    message,
+                    target,
+                    1 / fps,
+                    origin,
+                    previous,
+                  );
                   last = target;
                 }
                 await encode(i === 0);
