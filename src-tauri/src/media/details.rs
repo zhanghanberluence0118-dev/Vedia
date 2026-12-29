@@ -72,6 +72,17 @@ pub(super) fn cached(stamp: u64) -> Option<Details> {
     RECENT.lock().ok()?.entries.get(&stamp).cloned()
 }
 
+// Existing projects can contain the older container duration. Keep their
+// preflight behaviour and record a longer verified span when the container
+// underestimated a new raw audio import. Never change stored project data.
+pub(super) fn extend_audio(stamp: u64, measured_us: i64) {
+    if let Ok(mut cache) = RECENT.lock() {
+        if let Some(entry) = cache.entries.get_mut(&stamp) {
+            entry.duration_us = entry.duration_us.max(measured_us);
+        }
+    }
+}
+
 pub(super) fn remember(stamp: Option<u64>, value: &Value) -> Option<Details> {
     let seconds = value["format"]["duration"].as_str()?.parse::<f64>().ok()?;
     if !seconds.is_finite() || seconds <= 0.0 {

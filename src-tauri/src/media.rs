@@ -1,4 +1,6 @@
+mod audio;
 mod batches;
+mod capture;
 mod delivery;
 mod details;
 mod encoder;
@@ -6,6 +8,8 @@ pub(crate) mod geometry;
 mod graph;
 pub(crate) mod interchange;
 mod sources;
+pub(crate) mod thumbnail;
+mod waveform;
 
 pub(crate) use delivery::publish_new;
 pub(crate) use encoder::{with_encoder, H264Encoder};
@@ -191,7 +195,7 @@ pub fn infer_kind(path: &Path) -> AssetKind {
 }
 
 /// Zero-copy probe: inspects media in place without duplicating the source file.
-/// Optionally extracts a small JPEG thumbnail into `thumb_cache_dir`.
+/// Store a small video poster or audio waveform in the thumbnail cache.
 pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, VediaError> {
     if !source_path.is_file() {
         return Err(VediaError::new(
@@ -215,6 +219,7 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
     let mut width: Option<u32> = None;
     let mut height: Option<u32> = None;
     let mut has_audio = false;
+    let mut wave = None;
 
     if let Some(ffprobe) = resolve_binary("ffprobe") {
         let stamp = sources::read_stamp(source_path);
@@ -225,6 +230,9 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
             "stream_disposition=attached_pic,timed_thumbnails,still_image:stream_side_data=rotation"
         )
         .to_owned();
+        if kind == AssetKind::Audio {
+            fields.push_str(":format=format_name:stream=duration,sample_rate");
+        }
         if kind == AssetKind::Image {
             // JPEG orientation is frame metadata. Don't decode any video
             // frames (or a complete image sequence) during import.
@@ -257,6 +265,11 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
                     has_audio = json["streams"].as_array().is_some_and(|streams| {
                         streams.iter().any(|stream| stream["codec_type"] == "audio")
                     });
+                    if kind == AssetKind::Audio && has_audio {
+                        let inspected = audio::inspect(source_path, stamp, &json, duration_us)?;
+                        duration_us = inspected.duration_us;
+                        wave = Some(inspected);
+                    }
                     if let Some((w, h)) = geometry::display_size(&json, kind) {
                         width = Some(w);
                         height = Some(h);
@@ -317,18 +330,8 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
                 thumbnail_path = Some(thumb_file.to_string_lossy().into_owned());
             }
         }
-    } else if let Some(ffmpeg) = resolve_binary("ffmpeg") {
-        // Store a bounded waveform thumbnail, never decode whole tracks in the webview.
-        let _ = fs::create_dir_all(thumb_cache_dir);
-        let wave = thumb_cache_dir.join(format!("{asset_id}.png"));
-        let status = Command::new(ffmpeg)
-            .args(["-nostdin", "-v", "error", "-i"]).arg(source_path)
-            .args(["-filter_complex", "[0:a:0]aresample=8000,showwavespic=s=1600x64:colors=white:scale=sqrt:split_channels=0[wave]",
-                "-map", "[wave]", "-frames:v", "1", "-update", "1"])
-            .arg(&wave).status();
-        if status.is_ok_and(|s| s.success()) && wave.is_file() {
-            thumbnail_path = Some(wave.to_string_lossy().into_owned());
-        }
+    } else if let Some(wave) = wave {
+        thumbnail_path = wave.save(thumb_cache_dir, &asset_id);
     }
 
     Ok(Asset {

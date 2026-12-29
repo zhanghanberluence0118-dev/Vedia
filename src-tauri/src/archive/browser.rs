@@ -4,8 +4,6 @@ mod document;
 mod open;
 mod paths;
 mod stage;
-mod thumbnail;
-mod waveform;
 mod write;
 mod zip;
 

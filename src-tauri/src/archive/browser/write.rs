@@ -1,7 +1,6 @@
 use super::{
     cancelled, changed, document, invalid, no_space, paths,
     stage::Stage,
-    thumbnail,
     zip::{Budget, Writer},
     ArchivePlan, AssetKind, Job, Progress, Project, VediaError, Written, MANIFEST,
 };
@@ -10,7 +9,7 @@ use crate::{
         actual_dir, available_bytes, destination, inspect, open_source, references, source_roots,
         stamp, Entry, SourceRoot,
     },
-    media::resolve_binary,
+    media::{resolve_binary, thumbnail},
 };
 use std::{
     collections::HashMap,

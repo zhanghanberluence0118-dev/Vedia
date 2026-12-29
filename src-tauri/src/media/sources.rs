@@ -1,7 +1,7 @@
 //! A long export can reopen the same source in several batches. Capture
 //! only the files the selected range actually uses and verify them before
 //! replacing a delivery, even when a new take has the same name and length.
-use super::{cancelled, details, resolve_binary};
+use super::{audio, cancelled, details, resolve_binary};
 use crate::{
     error::VediaError,
     model::{Asset, AssetKind},
@@ -39,6 +39,7 @@ struct Source {
     stamp: u64,
     through_us: i64,
     details: Option<details::Details>,
+    estimated_audio: bool,
 }
 
 #[derive(Default)]
@@ -67,6 +68,7 @@ impl Sources {
                 stamp,
                 through_us,
                 details: details::cached(stamp),
+                estimated_audio: asset.kind == AssetKind::Audio && audio::estimated(path),
             },
         );
         true
@@ -88,7 +90,7 @@ impl Sources {
                 continue;
             }
             if let Some(info) = &source.details {
-                Self::check_duration(path, source, info)?;
+                Self::check_duration(&ffprobe, path, source, info, cancel)?;
             } else {
                 pending.push((path.as_path(), source));
             }
@@ -97,7 +99,7 @@ impl Sources {
         let budget = if total >= 8 { 10 } else { 0 };
         let inspect = |(path, source): &mut (&Path, &mut Source)| {
             let info = details::read(&ffprobe, path, source.stamp, cancel)?;
-            Self::check_duration(path, source, &info)?;
+            Self::check_duration(&ffprobe, path, source, &info, cancel)?;
             source.details = Some(info);
             Ok::<_, VediaError>(())
         };
@@ -129,12 +131,26 @@ impl Sources {
     }
 
     fn check_duration(
+        ffprobe: &Path,
         path: &Path,
         source: &Source,
         info: &details::Details,
+        cancel: &AtomicBool,
     ) -> Result<(), VediaError> {
         // Allow container timestamps rounded to milliseconds.
         if info.duration_us.saturating_add(1_000) < source.through_us {
+            if source.estimated_audio {
+                let verified = audio::verify_duration(ffprobe, path, cancel);
+                if cancel.load(Ordering::Acquire) {
+                    return Err(cancelled());
+                }
+                if let Some(actual) = verified {
+                    details::extend_audio(source.stamp, actual);
+                    if actual.saturating_add(1_000) >= source.through_us {
+                        return Ok(());
+                    }
+                }
+            }
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             return Err(VediaError::new(
                 "incomplete_video",

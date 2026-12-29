@@ -13,7 +13,7 @@ const HEIGHT: usize = 64;
 // the stream grows, retaining at least 16 buckets per output bar.
 const CAPACITY: usize = 32 * BARS;
 
-pub(super) fn render(mut pcm: impl Read, cancel: &AtomicBool) -> Option<Vec<u8>> {
+pub(super) fn render(mut pcm: impl Read, cancel: &AtomicBool) -> Option<(Vec<u8>, u64)> {
     let mut peaks = Vec::<u16>::with_capacity(CAPACITY);
     let (mut count, mut span) = (0u64, 1u64);
     let mut data = [0u8; 32 * 1024];
@@ -75,5 +75,5 @@ pub(super) fn render(mut pcm: impl Read, cancel: &AtomicBool) -> Option<Vec<u8>>
         writer.write_image_data(&pixels).ok()?;
         writer.finish().ok()?;
     }
-    Some(bytes)
+    Some((bytes, count))
 }
