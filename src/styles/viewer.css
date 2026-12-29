@@ -241,7 +241,7 @@
   margin: 0 var(--edge-inset);
 }
 .viewer-scrub {
-  height: 14px;
+  height: 24px;
   touch-action: none;
   position: relative;
   cursor: pointer;
@@ -306,8 +306,8 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  height: 52px;
-  padding-bottom: 7px;
+  height: 42px;
+  padding-bottom: 4px;
 }
 .viewer-timecode {
   justify-self: start;
@@ -471,7 +471,7 @@
     opacity: 1;
   }
   .viewer-scrub {
-    height: 23px;
+    height: 32px;
   }
 }
 @media (prefers-contrast: more) {
@@ -632,7 +632,7 @@
   }
   .viewer-controls {
     height: 38px;
-    padding-bottom: 3px;
+    padding-bottom: 0;
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {

@@ -461,6 +461,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   });
   return (
     <header className="doc-toolbar" aria-label="工程工具栏">
+      <h1 className="sr-only">{project.name.trim() || "未命名工程"} · Vedia</h1>
       {job && <RenderProgress job={job} />}
       {web.progress !== null && (
         <RenderProgress percent={web.progress} format={web.format} cancel={web.cancel} />

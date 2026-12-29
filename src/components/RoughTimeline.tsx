@@ -394,16 +394,16 @@ function Timeline({ review, transcriptOpen, toggleTranscript }: TimelineProps) {
                 <Film size={15} />
               </button>
             ) : (
-              <span title="主画面" aria-label="主画面">
+              <span role="img" title="主画面" aria-label="主画面">
                 <Video size={17} />
               </span>
             )}
           </div>
-          <div className="vtl-voice-label" title="配音" aria-label="配音">
+          <div role="img" className="vtl-voice-label" title="配音" aria-label="配音">
             <Mic size={16} />
           </div>
           <MusicRail {...music} />
-          <div className="vtl-text-label" title="字幕" aria-label="字幕">
+          <div role="img" className="vtl-text-label" title="字幕" aria-label="字幕">
             <Captions size={16} />
           </div>
         </div>

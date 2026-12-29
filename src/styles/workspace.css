@@ -13,6 +13,7 @@
   color: var(--ink);
 }
 .vd-upper,
+.vd-monitor-area,
 .vd-viewer {
   display: flex;
   min-height: 0;
@@ -150,6 +151,15 @@
   touch-action: none;
   outline: none;
   border-radius: 0;
+}
+/* Keyboard users reach all three resize handles in the preview landmark.
+   The horizontal handle still spans the full working width. */
+.vd-split-slot[data-divider="timeline"] {
+  position: absolute;
+  left: var(--safe-left);
+  right: var(--safe-right);
+  bottom: calc(var(--timeline-height) + var(--safe-bottom));
+  height: 1px;
 }
 .vd-split-slot[data-divider="timeline"] > [role="separator"] {
   top: -4px;

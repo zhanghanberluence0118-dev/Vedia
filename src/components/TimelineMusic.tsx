@@ -81,7 +81,7 @@ export function MusicRail({ choice, tracks, choose, busy }: MusicProps) {
           <AudioLines size={17} />
         </button>
       ) : (
-        <span aria-label="配乐" title="配乐">
+        <span role="img" aria-label="配乐" title="配乐">
           <AudioLines size={17} />
         </span>
       )}

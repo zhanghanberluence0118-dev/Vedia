@@ -292,16 +292,19 @@ export default function App() {
         <WorkspacePanel panel="sidebar" layout={layout}>
           <ScriptSidebar />
         </WorkspacePanel>
-        <SplitHandle panel="sidebar" layout={layout} />
-        <main aria-label="画面预览" className="vd-viewer">
-          <PreviewStage
-            review={layout.mode === "review"}
-            fullTimeline={layout.geometry.timeline.visible}
-            revealShot={() => showSidebar("locate-shot")}
-          />
-          {!layout.drawer && <Notices />}
+        <main aria-label="画面预览" className="vd-monitor-area">
+          <SplitHandle panel="sidebar" layout={layout} />
+          <div className="vd-viewer">
+            <PreviewStage
+              review={layout.mode === "review"}
+              fullTimeline={layout.geometry.timeline.visible}
+              revealShot={() => showSidebar("locate-shot")}
+            />
+            {!layout.drawer && <Notices />}
+          </div>
+          <SplitHandle panel="inspector" layout={layout} />
+          <SplitHandle panel="timeline" layout={layout} />
         </main>
-        <SplitHandle panel="inspector" layout={layout} />
         <WorkspacePanel panel="inspector" layout={layout}>
           {review.open ? (
             <ReviewPanel review={review} />
@@ -315,7 +318,6 @@ export default function App() {
           )}
         </WorkspacePanel>
       </div>
-      <SplitHandle panel="timeline" layout={layout} />
       <WorkspacePanel panel="timeline" layout={layout}>
         <RoughTimeline
           review={{ ...review, open: review.open && inspectorVisible }}
