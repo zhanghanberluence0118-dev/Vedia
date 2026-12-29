@@ -1,10 +1,28 @@
 import { useWorkbenchCommand } from "../lib/commands";
-import { useEffect, useState, useRef } from "react";
-import { formatTimecode, formatDropTimecode, parsePosition, frameUs, nearestFrame } from "../lib/time";
+import { useEffect, useLayoutEffect, useState, useRef } from "react";
+import {
+  formatTimecode,
+  formatDropTimecode,
+  parsePosition,
+  frameUs,
+  nearestFrame,
+  projectRate,
+} from "../lib/time";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
 import { episodeLength } from "../lib/transport";
 import { shotAt } from "../lib/timeline";
 import type { AssembledShot } from "../types/vedia";
+
+import { StepBack, StepForward, CircleAlert } from "lucide-react";
+import { rates } from "../lib/formats";
+import { seekTo } from "../lib/monitor";
+import { composingText } from "../lib/documentInput";
+import { ShotStill } from "./ShotReel";
+import "../styles/jump.css";
+
+// Display precision is milliseconds. Keep the underlying microsecond clock
+// while the operator accepts a suggested position without retyping it.
+type Target = { text: string; exactUs?: number };
 
 export function Timecode({ shots }: { shots: AssembledShot[] }) {
   const total = episodeLength(shots);
@@ -13,18 +31,40 @@ export function Timecode({ shots }: { shots: AssembledShot[] }) {
   const rate = useWorkbenchStore((s) => s.playbackRate);
   const dialog = useRef<HTMLDialogElement>(null),
     input = useRef<HTMLInputElement>(null);
-  const [query, setQuery] = useState("");
-  const next = parsePosition(query, fps, time);
+  const [draft, setDraft] = useState<Target | null>(null);
+  const stepUs = frameUs(fps);
+  const next = draft ? (draft.exactUs ?? parsePosition(draft.text, fps, time, total)) : null;
   const valid = next != null && next >= 0 && next <= total;
-  const shot = valid ? shots[shotAt(shots, next)] : null;
+  const index = valid ? shotAt(shots, next) : -1;
+  const shot = shots[index];
   const df = valid ? formatDropTimecode(next, fps) : null;
+  const previous =
+    valid && shot
+      ? next === shot.timeline_start_us
+        ? shots[index - 1]?.timeline_start_us
+        : shot.timeline_start_us
+      : undefined;
+  const following = shots[index + 1]?.timeline_start_us;
+  function suggest(us: number) {
+    const exactUs = Math.max(0, Math.min(total, Math.round(us)));
+    setDraft({ text: formatTimecode(exactUs), exactUs });
+  }
+  function nudge(steps: number) {
+    if (valid) suggest((nearestFrame(next, stepUs) + steps) * stepUs);
+  }
+  useLayoutEffect(() => {
+    if (draft?.exactUs != null && dialog.current?.open) {
+      input.current?.focus({ preventScroll: true });
+      input.current?.select();
+    }
+  }, [draft]);
   function open() {
     const state = useWorkbenchStore.getState();
     if (state.busyLabel || !dialog.current || document.querySelector("dialog[open], [role=dialog]"))
       return;
     state.setIsPlaying(false);
     const current = formatTimecode(state.playheadUs);
-    setQuery(current);
+    setDraft({ text: current, exactUs: state.playheadUs });
     dialog.current.showModal();
     input.current?.focus();
     requestAnimationFrame(() => {
@@ -37,6 +77,7 @@ export function Timecode({ shots }: { shots: AssembledShot[] }) {
     const modal = dialog.current;
     if (!modal?.open) return;
     modal.close();
+    setDraft(null);
     // WebKit may still route the next shortcut to the now-hidden input.
     const focus = document.activeElement;
     if (focus instanceof HTMLElement && modal.contains(focus)) focus.blur();
@@ -76,49 +117,124 @@ export function Timecode({ shots }: { shots: AssembledShot[] }) {
           close();
         }}
         aria-label="跳转时间码"
-        className="w-[430px] rounded-xl text-slate-200 border border-surface-700 bg-surface-900 backdrop:bg-black/65"
+        className="vd-modal jump-sheet"
       >
         <form
-          className="space-y-4 text-xs p-5"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!valid || !shot) return;
-            const s = useWorkbenchStore.getState();
-            s.selectShot(shot.shot_id, false);
-            s.setPlayheadUs(next);
+            if (!valid || !shot || composingText() || useWorkbenchStore.getState().busyLabel) return;
+            seekTo(next);
             close();
           }}
         >
-          <h2 className="font-semibold text-base">跳转时间码</h2>
-          <input
-            ref={input}
-            aria-label="目标时间码"
-            value={query}
-            className="w-full font-mono text-xl bg-surface-950 border border-surface-700 rounded px-3 py-2"
-            onChange={(e) => setQuery(e.currentTarget.value)}
-          />
-          <p className="text-slate-400 leading-relaxed">
-            可输入秒数、01:23.400 或时分秒帧。输入 +12f 前进 12 帧，-2 后退 2 秒。
-            {formatDropTimecode(0, fps) && "丢帧时间码可用 00:10:00;00。"}
-          </p>
-          {valid && shot ? (
-            <p className="truncate text-indigo-300">
-              {formatTimecode(next)} · {nearestFrame(next, frameUs(fps))}f · {df && df + " DF · "}
-              {shot.title}
-            </p>
-          ) : (
-            <p role="alert" className="text-amber-300">
-              时间码无效或超出本集范围
-            </p>
-          )}
-          <div className="flex justify-end gap-4">
-            <button type="button" onClick={close}>
-              取消
+          <div className="jump-header">
+            <h2>跳转时间码</h2>
+            <span>{rates.find(([rate]) => rate === projectRate(fps))?.[1] ?? fps} fps</span>
+          </div>
+          <div className="jump-field">
+            <input
+              ref={input}
+              aria-label="目标时间码"
+              aria-invalid={!valid}
+              aria-describedby="jump-help"
+              spellCheck={false}
+              autoComplete="off"
+              autoCapitalize="off"
+              value={draft?.text ?? ""}
+              placeholder="00:00.000"
+              onChange={(e) => setDraft({ text: e.currentTarget.value })}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || composingText() || e.metaKey || e.ctrlKey || e.altKey)
+                  return;
+                if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                  e.preventDefault();
+                  nudge((e.shiftKey ? 10 : 1) * (e.key === "ArrowUp" ? 1 : -1));
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="vd-icon"
+              aria-label="后退一帧"
+              title="后退一帧 (↓)"
+              disabled={!valid || next === 0}
+              onClick={() => nudge(-1)}
+            >
+              <StepBack size={16} />
             </button>
             <button
-              className="px-4 py-2 rounded bg-indigo-600 disabled:opacity-40"
-              disabled={!valid || !shot}
+              type="button"
+              className="vd-icon"
+              aria-label="前进一帧"
+              title="前进一帧 (↑)"
+              disabled={!valid || next === total}
+              onClick={() => nudge(1)}
             >
+              <StepForward size={16} />
+            </button>
+          </div>
+          <div className="jump-cuts">
+            <button className="vd-button is-quiet" type="button" onClick={() => suggest(0)}>
+              片头
+            </button>
+            <button
+              className="vd-button is-quiet"
+              type="button"
+              disabled={previous == null}
+              onClick={() => previous != null && suggest(previous)}
+            >
+              上一切点
+            </button>
+            <button
+              className="vd-button is-quiet"
+              type="button"
+              disabled={!valid || following == null}
+              onClick={() => following != null && suggest(following)}
+            >
+              下一切点
+            </button>
+            <button className="vd-button is-quiet" type="button" onClick={() => suggest(total)}>
+              片尾
+            </button>
+          </div>
+          <div className="jump-target" role="status" aria-atomic="true">
+            {valid && shot ? (
+              <>
+                <div className="jump-still">
+                  <ShotStill shot={shot} />
+                </div>
+                <div className="jump-destination">
+                  <strong title={shot.title}>
+                    <span>{String(index + 1).padStart(2, "0")}</span>
+                    {shot.title}
+                  </strong>
+                  <p>
+                    <time>{formatTimecode(next)}</time>
+                    <span>{nearestFrame(next, stepUs)}f</span>
+                    {df && <span>{df} DF</span>}
+                  </p>
+                </div>
+              </>
+            ) : (
+              <>
+                <CircleAlert size={18} aria-hidden />
+                <div role="alert">
+                  {next == null ? "请输入有效的时间码" : "时间码超出本集范围"}
+                  <p>00:00.000 – {formatTimecode(total)}</p>
+                </div>
+              </>
+            )}
+          </div>
+          <p id="jump-help">
+            输入秒数、01:23.400 或时分秒帧{formatDropTimecode(0, fps) ? "，丢帧用 00:10:00;00" : ""}。用
+            +12f 前进 12 帧，-2 后退 2 秒。
+          </p>
+          <div className="vd-modal-actions">
+            <span>↑ ↓ 逐帧 · ⇧ 加速至 10 帧</span>
+            <button type="button" className="vd-button is-quiet" onClick={close}>
+              取消
+            </button>
+            <button className="vd-button is-primary" disabled={!valid || !shot}>
               跳转
             </button>
           </div>

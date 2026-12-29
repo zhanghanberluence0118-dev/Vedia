@@ -1,6 +1,7 @@
 import { assembleEpisode, useWorkbenchStore as store } from "../store/useWorkbenchStore";
 import type { AssembledShot } from "../types/vedia";
 import { frameUs, nearestFrame } from "./time";
+import { singleShot } from "./shotSelection";
 import { shotAt } from "./timeline";
 import { episodeLength } from "./transport";
 
@@ -17,11 +18,18 @@ export function seekTo(us: number) {
   const s = store.getState();
   const shots = assembleEpisode(s.project);
   const time = Math.max(0, Math.min(episodeLength(shots), Math.round(us)));
-  if (s.isPlaying || s.loopRange) s.setIsPlaying(false);
-  const shot = shots[shotAt(shots, time)];
-  if (shot && (s.selectedShotId !== shot.shot_id || s.selectedShotIds.length > 1))
-    s.selectShot(shot.shot_id, false);
-  s.setPlayheadUs(time);
+  const target = shots[shotAt(shots, time)];
+  const select = target && (s.selectedShotId !== target.shot_id || s.selectedShotIds.length > 1);
+  // A single update makes the new decoder binding and position observable
+  // together, including when a scrub crosses a cut during a loop.
+  if (!select && !s.isPlaying && !s.loopRange && time === s.playheadUs) return;
+  store.setState({
+    playheadUs: time,
+    isPlaying: false,
+    loopRange: null,
+    playbackRate: 1,
+    ...(select ? { ...singleShot(target.shot_id), editGroup: null } : {}),
+  });
 }
 
 export function seekFrames(steps: number) {
