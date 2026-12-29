@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test, expect } from "@playwright/test";
 import { cameraClock, soundOrigin } from "../src/lib/browserRenderSoundTime";
 
-function movie(extension: string, codec: string, delay: number, rate = 48000) {
+function movie(extension: string, codec: string, delay: number, rate = 48000, videoDelay = 0) {
   const dir = mkdtempSync(join(tmpdir(), "vedia-sound-"));
   const name = "camera." + extension;
   const path = join(dir, name);
@@ -13,6 +13,7 @@ function movie(extension: string, codec: string, delay: number, rate = 48000) {
     execFileSync("ffmpeg", [
       "-v",
       "error",
+      ...(videoDelay ? ["-itsoffset", String(videoDelay)] : []),
       "-f",
       "lavfi",
       "-i",
@@ -23,6 +24,7 @@ function movie(extension: string, codec: string, delay: number, rate = 48000) {
       "lavfi",
       "-i",
       "aevalsrc=0.45*sin(2*PI*1150*t):s=" + rate + ":d=0.8",
+      ...(videoDelay ? ["-fps_mode", "passthrough"] : []),
       "-c:v",
       extension === "webm" ? "libvpx" : "libx264",
       "-threads",
@@ -36,7 +38,8 @@ function movie(extension: string, codec: string, delay: number, rate = 48000) {
     const bytes = execFileSync("ffmpeg", [
       "-v",
       "error",
-      "-copyts",
+      // If both tracks are delayed, measure on the movie clock.
+      ...(videoDelay ? [] : ["-copyts"]),
       "-i",
       path,
       "-map",
@@ -54,7 +57,7 @@ function movie(extension: string, codec: string, delay: number, rate = 48000) {
     const lead = pcm.findIndex((v) => Math.abs(v) > 0.09);
     let tail = pcm.length - 1;
     while (tail >= 0 && Math.abs(pcm[tail]) <= 0.09) tail--;
-    return { lead, tail, name, codec, delay, data: readFileSync(path).toString("base64") };
+    return { lead, tail, name, codec, delay, videoDelay, data: readFileSync(path).toString("base64") };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -66,6 +69,10 @@ test("不重复补入解码器已有的静音或 Opus 预滚，截断头部交�
   expect(soundOrigin(time, 67512)).toBe(15720);
   expect(soundOrigin(time, 83232)).toBe(0);
   expect(soundOrigin({ start: 0, span: 67200 }, 67200)).toBe(0);
+  const camera = { start: 18000, span: 38400, movieStart: 15360 };
+  expect(soundOrigin(camera, 38400)).toBe(18000);
+  expect(soundOrigin(camera, 56400)).toBe(0);
+  expect(soundOrigin(camera, 71760)).toBe(-15360);
   for (const bytes of [
     [],
     [0, 0, 0, 24, 109, 111, 111, 118],
@@ -83,11 +90,15 @@ test("相机起声与文件时间一致，选段不重启音频，叠加轨可�
     movie("mp4", "aac", 0.04),
     movie("mp4", "aac", -0.125),
     movie("mp4", "aac", 0.333, 44100),
+    movie("mov", "pcm_s16le", 0.68, 48000, 0.32),
+    movie("mov", "pcm_s16le", 0.32, 48000, 0.72),
+    movie("mp4", "aac", 0.68, 48000, 0.32),
+    movie("mp4", "aac", 0.333, 44100, 0.32),
     movie("webm", "libopus", 0.333),
     movie("webm", "libvorbis", 0.04),
   ];
-  for (const { name, data, lead, tail, codec, delay } of cases) {
-    const info = codec + " " + delay;
+  for (const { name, data, lead, tail, codec, delay, videoDelay } of cases) {
+    const info = [codec, videoDelay, delay].join(" ");
     const result = await page.evaluate(
       async ({ name, data }) => {
         const { RenderJob } = await import("/src/lib/browserRenderJob.ts");

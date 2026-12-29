@@ -9,6 +9,7 @@ export interface SoundTime {
   start: number;
   span?: number;
   movieSeconds?: number;
+  movieStart?: number;
   priming?: number;
 }
 type View = DataView<ArrayBuffer>;
@@ -29,11 +30,18 @@ function isoTime(data: View): SoundTime | undefined {
   const clock = duration(children(movie, "mvhd")[0]);
   if (!clock) return;
   let sound: SoundTime | undefined;
-  let pictures = 0;
+  let pictureStart: number | undefined;
+  let audioStart = 0;
   for (const track of children(movie, "trak")) {
     const media = children(track, "mdia")[0];
     const kind = children(media, "hdlr")[0]?.getUint32(8);
-    if (kind === 0x76696465) pictures++; // vide
+    if (kind === 0x76696465) {
+      // vide
+      if (pictureStart != null) return;
+      const video = trackSpan(track, clock);
+      if (!video) return;
+      pictureStart = Math.round(video.start * video.rate) / video.rate;
+    }
     if (kind !== 0x736f756e) continue; // soun
     if (sound) return;
     const span = trackSpan(track, clock);
@@ -43,13 +51,23 @@ function isoTime(data: View): SoundTime | undefined {
     // if the coarser movie timebase rounds a partial packet up.
     const seconds = Math.min(span.seconds, span.mediaSeconds - span.from / span.rate);
     if (!(seconds > 0) || start + seconds > clock.seconds + 1 / clock.rate + 0.001) return;
+    audioStart = Math.round(start * span.rate) / span.rate;
     sound = {
       start: Math.round(start * sampleRate),
       span: Math.round(seconds * sampleRate),
       movieSeconds: clock.seconds,
     };
   }
-  return pictures === 1 ? sound : undefined;
+  if (!sound || pictureStart == null) return;
+  // Both streams may begin late. The edit clock, like FFmpeg, begins
+  // with the first media timestamp rather than an empty container lead.
+  const origin = Math.min(audioStart, pictureStart);
+  if (origin > 0) {
+    sound.movieStart = Math.round(origin * sampleRate);
+    sound.movieSeconds = clock.seconds - origin;
+    sound.start = Math.round((audioStart - origin) * sampleRate);
+  }
+  return sound;
 }
 
 // Confirm the duration from the Opus TOC (RFC 6716 §3.1) rather than
@@ -192,11 +210,18 @@ export function cameraClock(bytes: ArrayBuffer): SoundTime | undefined {
 }
 
 export function soundOrigin(time: SoundTime, length: number) {
-  const { start, span, priming } = time;
-  if (!span || !start) return start;
+  const { start, span, priming, movieStart } = time;
+  if (!span) return start;
   // Some decoders already materialize the leading gap. Compare lengths
   // using the edit duration, never by measuring silence in the recording.
   const extra = length - span;
+  // A decoder can also return the full unnormalized container lead.
+  // In that case discard the portion before either stream starts.
+  if (movieStart) {
+    const gap = Math.abs(extra - (start + movieStart));
+    if (gap < Math.abs(extra - start) && gap <= sampleRate / 1000) return -movieStart;
+  }
+  if (!start) return start;
   const nearest = priming && Math.abs(extra - priming) < Math.abs(extra) ? priming : 0;
   if (
     Math.abs(extra - start) < Math.abs(extra - nearest) &&
