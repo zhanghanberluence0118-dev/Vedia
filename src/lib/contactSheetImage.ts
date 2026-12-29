@@ -73,7 +73,21 @@ async function decode(
 // A replacement request must wait until native cancellation has released
 // the previous job. Never send a queued job after its dialog has gone away.
 let released = Promise.resolve();
-function nativeGrid(plan: SheetPlan, signal: AbortSignal) {
+// A one-cell render at project size shares the native source checks, memory
+// budget, cancellation and PNG validation. It never opens a save dialog.
+export function nativeStillPng(project: SheetPlan["project"], playheadUs: number, signal: AbortSignal) {
+  const { width, height } = project.settings;
+  return nativeGrid(
+    {
+      project,
+      positionsUs: [playheadUs],
+      grid: { width, height, cellWidth: width, cellHeight: height, rows: 1, columns: 1 },
+    },
+    signal,
+  ).then((result) => result.blob);
+}
+
+function nativeGrid(plan: Pick<SheetPlan, "project" | "grid" | "positionsUs">, signal: AbortSignal) {
   const run = released.then(async () => {
     check(signal);
     const jobId = uid();

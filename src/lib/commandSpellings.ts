@@ -66,6 +66,7 @@ const pronunciation: Partial<Record<WorkbenchCommand, string>> = {
   grid: "GouTuWangGe WangGe SanFenXian",
   captions: "ZiMuYuLan",
   mixer: "TiaoYinTai HunYinQi JianTing YinLiang",
+  "copy-still": "FuZhiDangQianZhen FuZhiHuaMian",
   "export-still": "DaoChuDangQianZhen JieTu JingZhen DingGe",
   "original-preview": "YuanPianYuLan",
   "proxy-preview": "QingLiangYuLan DaiLi",

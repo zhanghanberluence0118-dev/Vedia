@@ -19,3 +19,15 @@ export function editingText(target: EventTarget | null) {
     !!target.closest("input, textarea, [role=textbox], [contenteditable]:not([contenteditable=false])")
   );
 }
+
+export function canCopyPng() {
+  try {
+    return (
+      typeof navigator.clipboard?.write === "function" &&
+      typeof ClipboardItem === "function" &&
+      (typeof ClipboardItem.supports !== "function" || ClipboardItem.supports("image/png"))
+    );
+  } catch {
+    return false;
+  }
+}

@@ -1,6 +1,7 @@
 import {
   Aperture,
   Captions,
+  Copy,
   Check,
   ChevronDown,
   Expand,
@@ -18,7 +19,8 @@ import { monitorGain, type Bus } from "../lib/audio";
 import { usePreviewMedia } from "../lib/preview";
 import { episodeLength } from "../lib/transport";
 import { shotAt } from "../lib/timeline";
-import { exportCurrentFrame, stillProblem } from "../lib/still";
+import { canCopyPng } from "../lib/picturePaste";
+import { copyCurrentFrame, copyFrameProblem, exportCurrentFrame, stillProblem } from "../lib/still";
 import { assembleEpisode, useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
 import type { AssembledShot } from "../types/vedia";
 import { ProgramAudio } from "./AudioClip";
@@ -101,6 +103,7 @@ export function PreviewStage({
     grid: toggleGrid,
     captions: toggleCaptions,
     "export-still": exportCurrentFrame,
+    "copy-still": copyCurrentFrame,
     "context-loop": useStore.getState().toggleContextLoop,
     "original-preview": preview.useOriginal,
     "proxy-preview": () => {
@@ -149,11 +152,20 @@ export function PreviewStage({
     });
   }
 
+  const supportsCopy = canCopyPng();
+  if (supportsCopy)
+    options.push({
+      label: "复制当前帧",
+      icon: Copy,
+      separator: true,
+      run: copyCurrentFrame,
+      disabled: busy || !!copyFrameProblem(project, shot),
+    });
   options.push({
     label: "导出当前帧",
     hint: "PNG",
     icon: ImageDown,
-    separator: true,
+    separator: !supportsCopy,
     run: exportCurrentFrame,
     disabled: busy || !!stillProblem(shot),
   });

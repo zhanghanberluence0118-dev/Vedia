@@ -3,6 +3,7 @@ import { assembleEpisode, useWorkbenchStore as store } from "../store/useWorkben
 import type { AssembledShot, Project } from "../types/vedia";
 import { errorMessage, isTauriEnv } from "./api";
 import { downloadBlob, safeStem } from "./browserFiles";
+import { canCopyPng } from "./picturePaste";
 import { projectBlob } from "./projectMedia";
 import { validateProject } from "./projectValidation";
 import { formatTimecode, projectRate } from "./time";
@@ -90,27 +91,53 @@ function planFrame(
 
 export type StillPlan = ReturnType<typeof planStill>;
 
-export async function exportCurrentFrame() {
+export function copyFrameProblem(project: Project, shot?: AssembledShot | null) {
+  return (
+    stillProblem(shot) ??
+    (Math.max(project.settings.width, project.settings.height) > 4096
+      ? "复制单边最多 4096 像素，请改用导出当前帧"
+      : undefined)
+  );
+}
+
+export function copyCurrentFrame() {
+  return publishFrame(true);
+}
+
+export function exportCurrentFrame() {
+  return publishFrame(false);
+}
+
+async function publishFrame(copy: boolean) {
   const before = store.getState();
   if (before.busyLabel) return;
   const { project, playheadUs, documentSerial } = before;
   const desktop = isTauriEnv();
   const controller = new AbortController();
   const cancel = () => controller.abort();
-  const label = "正在导出 PNG · 不含字幕、批注和辅助线";
+  const cancellable = copy || !desktop;
+  const label = copy
+    ? "正在复制当前帧 · 不含字幕、批注和辅助线"
+    : "正在导出 PNG · 不含字幕、批注和辅助线";
   const owns = () => {
     const current = store.getState();
-    return current.busyLabel === label && (desktop || current.busyAction?.cancel === cancel);
+    return current.busyLabel === label && (!cancellable || current.busyAction?.cancel === cancel);
   };
   const current = () =>
     owns() && !controller.signal.aborted && store.getState().documentSerial === documentSerial;
   let stop = () => {};
   try {
+    if (copy) {
+      if (!canCopyPng()) throw Error("当前环境无法复制图片，可改用「导出当前帧」。");
+      const shots = assembleEpisode(project);
+      const reason = copyFrameProblem(project, shots[shotAt(shots, playheadUs)]);
+      if (reason) throw Error(reason);
+    }
     const frame = planStill(project, playheadUs);
     if (before.isPlaying || before.loopRange) before.setIsPlaying(false);
-    before.setBusy(label, desktop ? undefined : { cancel });
+    before.setBusy(label, cancellable ? { cancel } : undefined);
     const details = formatTimecode(frame.timeUs) + " · " + frame.width + " × " + frame.height;
-    if (desktop) {
+    if (!cancellable) {
       // The native command owns the save dialog and publishes only a new PNG.
       const path = await invoke<string | null>("export_still", {
         project,
@@ -122,8 +149,32 @@ export async function exportCurrentFrame() {
       stop = store.subscribe(() => {
         if (!current()) cancel();
       });
-      const { renderStill } = await import("./stillBrowser");
-      const png = await renderStill(frame, projectBlob, controller.signal);
+      const render = async () => {
+        const signal = controller.signal;
+        const png = desktop
+          ? await (await import("./contactSheetImage")).nativeStillPng(project, playheadUs, signal)
+          : await (await import("./stillBrowser")).renderStill(frame, projectBlob, signal);
+        if (!current()) throw new DOMException("已取消", "AbortError");
+        return png;
+      };
+      if (copy) {
+        // WebKit checks user activation at write(). Hand it a promise in the
+        // same gesture, before importing the decoder or waiting for a frame.
+        const png = render();
+        let failure: unknown;
+        // A write rejected immediately may never consume the image promise.
+        void png.catch((error) => {
+          failure = error;
+        });
+        try {
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+        } catch {
+          throw failure ?? Error("无法复制图片，请允许写入剪贴板或改用「导出当前帧」。");
+        }
+        if (current()) before.showToast("success", "已复制当前帧 · " + details + " · 不含字幕和批注");
+        return;
+      }
+      const png = await render();
       if (!current()) return;
       downloadBlob(png, frame.name);
       before.showToast("success", "已开始下载 PNG · " + details + " · 不含字幕和批注");
@@ -133,6 +184,7 @@ export async function exportCurrentFrame() {
       before.showToast("error", errorMessage(error));
   } finally {
     stop();
+    controller.abort();
     if (owns()) before.setBusy(null);
   }
 }

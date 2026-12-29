@@ -1,3 +1,4 @@
+import { canCopyPng } from "../lib/picturePaste";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, LoaderCircle, X } from "lucide-react";
 import { SheetPreview } from "./SheetPreview";
@@ -31,18 +32,6 @@ type Plate = { plan: SheetPlan; image: SheetImage };
 type Preview = Plate & { url: string; titled: boolean };
 type Failure = { plan: SheetPlan; error: SheetFault; titled?: boolean };
 const problem = (e: unknown) => (e instanceof SheetFault ? e : new SheetFault(errorMessage(e)));
-
-function canCopyPng() {
-  try {
-    return (
-      typeof navigator.clipboard?.write === "function" &&
-      typeof ClipboardItem === "function" &&
-      (typeof ClipboardItem.supports !== "function" || ClipboardItem.supports("image/png"))
-    );
-  } catch {
-    return false;
-  }
-}
 
 function usePreview(plan: SheetPlan | undefined, titled: boolean) {
   const [grid, setGrid] = useState<Plate>();

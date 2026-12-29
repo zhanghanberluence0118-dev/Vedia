@@ -271,4 +271,138 @@ test("桌面版只传原片工程、播放头和建议名，代理、取消及�
     120000,
     "末班车-01-01-000003f.png",
   ]);
+  // The clipboard path borrows a single native frame, not the proxy, and
+  // does not touch the native save dialog.
+  await interceptStillCopy(page);
+  await page.evaluate(() => {
+    const host = window as any;
+    const bridge = host.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    bridge.invoke = async (name: string, args: any) => {
+      if (name !== "render_storyboard") return invoke(name, args);
+      const { columns, positionsUs, cellWidth, cellHeight, project } = args;
+      host.nativeCopy = [
+        columns,
+        positionsUs,
+        cellWidth === project.settings.width,
+        cellHeight === project.settings.height,
+        project.assets[0].source_path,
+      ];
+      const canvas = document.createElement("canvas");
+      canvas.width = cellWidth;
+      canvas.height = cellHeight;
+      const png = await new Promise<Blob>((done) => canvas.toBlob((b) => done(b!)));
+      return png.arrayBuffer();
+    };
+  });
+  await view(page).click();
+  await copyItem(page).click();
+  await expect(page.getByText(/已复制当前帧/)).toBeVisible();
+  expect(
+    await page.evaluate(() => {
+      const host = window as any;
+      return [host.nativeCopy, host.pngCalls.length, host.copied.length];
+    }),
+  ).toEqual([[1, [120000], true, true, "/素材/完整原片.mov"], 3, 1]);
+});
+
+const copyItem = (page: Page) => page.getByRole("menuitem", { name: "复制当前帧", exact: true });
+
+async function interceptStillCopy(page: Page) {
+  await page.evaluate(() => {
+    const state = window as any;
+    state.copied = [];
+    state.copyRequests = 0;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        async write(items: ClipboardItem[]) {
+          state.copyRequests++;
+          if (state.rejectPicture) throw new DOMException("denied", "NotAllowedError");
+          const png = await items[0].getType("image/png");
+          state.copied.push(png);
+        },
+      },
+    });
+  });
+}
+
+test("复制当前帧可从监视器和拼音搜索直接得到原片，拒绝写入不下载也不改工程", async ({ page }) => {
+  await load(page);
+  await interceptStillCopy(page);
+  let downloads = 0;
+  page.on("download", () => downloads++);
+  await view(page).click();
+  await copyItem(page).click();
+  await expect(page.getByText(/已复制当前帧/)).toContainText("321 × 181");
+  await page.keyboard.press("Control+k");
+  const palette = page.getByRole("dialog", { name: "命令搜索" });
+  await palette.getByRole("combobox").fill("fzdqz");
+  await expect(palette.getByRole("option", { name: /复制当前帧/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await palette.getByRole("combobox").press("Enter");
+  await expect.poll(() => page.evaluate(() => (window as any).copied.length)).toBe(2);
+  const result = await page.evaluate(async () => {
+    const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    const pictures = [];
+    for (const file of (window as any).copied) {
+      const photo = await createImageBitmap(file);
+      const canvas = document.createElement("canvas");
+      canvas.width = photo.width;
+      canvas.height = photo.height;
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(photo, 0, 0);
+      pictures.push([file.type, photo.width, photo.height, ...ctx.getImageData(190, 90, 1, 1).data]);
+      photo.close();
+    }
+    (window as any).rejectPicture = true;
+    return { pictures, undo: store.getState().undoStack.length, playing: store.getState().isPlaying };
+  });
+  const expected = ["image/png", 321, 181, 0, 255, 0, 255];
+  expect(result).toEqual({ pictures: [expected, expected], undo: 0, playing: false });
+  await view(page).click();
+  await copyItem(page).click();
+  await expect(page.getByRole("alert")).toContainText("无法复制图片");
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+  await view(page).click();
+  await expect(copyItem(page)).toHaveCount(0);
+  await expect(item(page)).toBeEnabled();
+  expect(downloads).toBe(0);
+});
+
+test("复制中取消或重新打开同一工程，迟到的图片不能覆盖剪贴板", async ({ page }) => {
+  await load(page);
+  await interceptStillCopy(page);
+  await page.evaluate(() => {
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (done, ...rest) {
+      if (this.width === 321 && this.height === 181) (window as any).deliverPicture = done;
+      else encode.call(this, done, ...rest);
+    };
+  });
+  for (const reload of [false, true]) {
+    await view(page).click();
+    await copyItem(page).click();
+    await page.waitForFunction(() => !!(window as any).deliverPicture);
+    await expect(page.getByText(/正在复制当前帧/)).toBeVisible();
+    if (reload) {
+      await page.evaluate(async () => {
+        const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+        const s = store.getState();
+        s.loadProject(s.project, null);
+      });
+    } else await page.keyboard.press("Escape");
+    await expect(page.getByText(/正在复制当前帧/)).toHaveCount(0);
+    await page.evaluate(async () => {
+      (window as any).deliverPicture(new Blob(["late"], { type: "image/png" }));
+      delete (window as any).deliverPicture;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+  }
+  expect(
+    await page.evaluate(() => [(window as any).copyRequests, (window as any).copied.length]),
+  ).toEqual([2, 0]);
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });

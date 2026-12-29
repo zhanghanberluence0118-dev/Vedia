@@ -30,6 +30,7 @@ export type WorkbenchCommand =
   | "project-save-as"
   | "export-video"
   | "export-still"
+  | "copy-still"
   | "export-board"
   | "export-jianying"
   | "export-fcpxml"

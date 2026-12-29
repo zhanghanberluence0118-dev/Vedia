@@ -71,7 +71,8 @@ import { pictureCommand, takeKeys } from "../lib/editActions";
 import { frameUs } from "../lib/time";
 import { shotAt } from "../lib/timeline";
 import { cutIndex } from "../lib/split";
-import { stillProblem } from "../lib/still";
+import { canCopyPng } from "../lib/picturePaste";
+import { copyFrameProblem, stillProblem } from "../lib/still";
 import { assembleEpisode, useWorkbenchStore as store } from "../store/useWorkbenchStore";
 import type { WorkspaceLayout } from "./useWorkspaceLayout";
 
@@ -106,6 +107,7 @@ export function commandCatalog(layout: WorkspaceLayout): PaletteCommand[] {
     disable.source = disable.note = "请先选用一个版本";
   if (!current?.picture_take) disable["trim-start"] = disable["trim-end"] = "播放头处没有画面";
   disable["export-still"] = stillProblem(current);
+  disable["copy-still"] = copyFrameProblem(project, current);
   if (
     !current ||
     current.timeline_start_us === playheadUs ||
@@ -239,6 +241,13 @@ export function commandCatalog(layout: WorkspaceLayout): PaletteCommand[] {
       "截图 静帧 定格 保存图片 画面 原片 无字幕 export still frame snapshot",
     ],
   );
+  if (canCopyPng())
+    group("监视器", [
+      "copy-still",
+      "复制当前帧",
+      Copy,
+      "拷贝 定格 复制画面 复制图片 剪贴板 copy still frame clipboard",
+    ]);
   if (desktop)
     group(
       "监视器",
