@@ -8,6 +8,7 @@ import {
   FolderOpen,
   FolderTree,
   History,
+  Grid2X2,
   Library,
   Save,
   Subtitles,
@@ -44,6 +45,7 @@ interface Props {
 }
 
 const panels = {
+  board: () => import("./BoardImport"),
   media: async () => ({ default: (await import("./MediaManager")).MediaManager }),
   folders: async () => ({ default: (await import("./FolderImport")).FolderImport }),
   archive: async () => ({ default: (await import("./ArchiveDialog")).ArchiveDialog }),
@@ -168,6 +170,10 @@ function ProjectHome({
             <button onClick={() => open("media")} disabled={busy}>
               <Library />
               素材管理
+            </button>
+            <button onClick={() => open("board")} disabled={busy}>
+              <Grid2X2 />
+              拆分分镜图
             </button>
             <button onClick={importScript} disabled={busy}>
               <FileSpreadsheet />

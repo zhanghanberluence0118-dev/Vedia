@@ -8,6 +8,7 @@ import {
   type ShotSelection,
 } from "../lib/shotSelection";
 import { freeze, produce } from "immer";
+import { placeBoard, type BoardSettings } from "../lib/boardPlacement";
 import { addImports, type ShotAsset } from "../lib/folderImport";
 import { validTrim, type SourceTrim } from "../lib/source";
 import type { DialogueChange } from "../lib/subtitles";
@@ -305,6 +306,12 @@ interface WorkbenchState extends ShotSelection {
   deleteTake: (shotId: string, slot: "picture" | "voice", takeId: string) => void;
 
   importShotAssets: (batch: ShotAsset[]) => void;
+  placeBoardFrames: (
+    project: Project,
+    selected: string | null,
+    settings: BoardSettings,
+    assets: Asset[],
+  ) => void;
   relinkAssets: (replacements: Asset[]) => void;
   relinkAsset: (id: string, replacement: Asset) => void;
   addBgmAssets: (assets: Asset[]) => void;
@@ -1151,6 +1158,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (!batch.length) return state;
       const next = mutateProject(state, "批量导入素材", (p) => addImports(p, batch));
       return { ...next, ...restoreSelection(next.project!, state.selectedShotId) };
+    }),
+
+  placeBoardFrames: (project, selected, settings, assets) =>
+    set((state) => {
+      if (state.project !== project || state.selectedShotId !== selected)
+        throw Error("目标镜头已更改，未加入分镜。");
+      let first: string | null = null;
+      const next = mutateProject(state, "拆分分镜图", (p) => {
+        first = placeBoard(p, selected, settings, assets);
+      });
+      return {
+        ...next,
+        ...restoreSelection(next.project!, first, settings.destination === "scene" ? undefined : state),
+      };
     }),
 
   relinkAssets: (replacements) =>
