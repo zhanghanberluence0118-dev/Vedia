@@ -71,9 +71,7 @@ test("监视器首帧不采信过期像素，低帧率的覆盖区间以帧时�
   });
 });
 
-test("下一镜预读精确入点，只显示匹配的那一帧，临时播放器及时释放", async ({ page }, info) => {
-  await profile(page);
-  const file = info.outputPath("入点.mp4");
+function frameFixture(file: string) {
   // At 25 fps, only frame 12 (480 ms) is green. Loading the source before
   // the trim shows red. An off-by-one seek past it shows blue.
   execFileSync("ffmpeg", [
@@ -97,6 +95,12 @@ test("下一镜预读精确入点，只显示匹配的那一帧，临时播放�
     "+faststart",
     file,
   ]);
+}
+
+test("下一镜预读精确入点，只显示匹配的那一帧，临时播放器及时释放", async ({ page }, info) => {
+  await profile(page);
+  const file = info.outputPath("入点.mp4");
+  frameFixture(file);
   await page.goto("/?example");
   await expect(page.getByLabel("工程名称")).toHaveValue("末班车");
   await page.evaluate(async (bytes) => {
@@ -264,4 +268,89 @@ test("低内存或双核设备只用节目播放器，切镜仍停在正确入�
   expect(
     await page.evaluate(() => (window as unknown as { probe: { opened: number } }).probe.opened),
   ).toBe(0);
+});
+
+test("循环在镜内折返时，预读 I 点加原片入点，结束循环即丢弃旧画面", async ({ page }, info) => {
+  await profile(page);
+  const file = info.outputPath("首帧.mp4");
+  frameFixture(file);
+  await page.goto("/?example");
+  await expect(page.getByLabel("工程名称")).toHaveValue("末班车");
+  await page.evaluate(async (bytes) => {
+    const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    const p = structuredClone(store.getState().project);
+    const scenes = p.episodes[0].scenes;
+    const shots = scenes[0].shots;
+    for (const id of ["1", "4"]) {
+      const a = p.assets.find((a) => a.id === id);
+      const data = Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0));
+      Object.assign(a, {
+        width: 320,
+        height: 180,
+        duration_us: 4_000_000,
+        source_path: URL.createObjectURL(new Blob([data], { type: "video/mp4" })),
+      });
+    }
+    // The actual first frame of the shot is red, the target is green,
+    // and the corresponding frame at an ordinary forward cut is blue.
+    Object.assign(shots[0].picture_takes[0], { trim_in_us: 160_000, trim_out_us: 1_280_000 });
+    shots[1].picture_takes[0].trim_in_us = 600_000;
+    store.getState().loadProject(p, null);
+  }, readFileSync(file).toString("base64"));
+  const sheet = page.locator(".viewer-content > canvas");
+  await sheet.evaluate(async (c: HTMLCanvasElement) => {
+    const { useWorkbenchStore: store } = await import("/src/store/useWorkbenchStore.ts");
+    const hits: { t: number; r: number; g: number; b: number }[] = [];
+    Object.assign(window, { loopHits: hits });
+    new MutationObserver(() => {
+      if (c.hidden || !c.width) return;
+      const [r, g, b] = c.getContext("2d")!.getImageData(10, 10, 1, 1).data;
+      hits.push({ t: store.getState().playheadUs, r, g, b });
+    }).observe(c, { attributes: true, attributeFilter: ["hidden"] });
+    const s = store.getState();
+    s.setPlayheadUs(320_000);
+    s.setMark("in");
+    s.setPlayheadUs(2_480_000);
+    s.setMark("out");
+    s.playMarked();
+  });
+  const hits = () =>
+    page.evaluate(() => (window as any).loopHits as { t: number; r: number; g: number; b: number }[]);
+  const returns = async () => (await hits()).filter((h) => h.t < 1_120_000);
+  await expect
+    .poll(async () => (await returns()).length, { timeout: 11_000 })
+    .toBeGreaterThanOrEqual(2);
+  for (const h of await returns()) {
+    expect(h.t).toBeGreaterThanOrEqual(320_000);
+    expect(h.t).toBeLessThan(520_000);
+    expect(h.g).toBeGreaterThan(190);
+    expect(h.r + h.b).toBeLessThan(80);
+  }
+  // Wait for the next green wrap to be prepared, then leave the loop via
+  // an explicit seek to the same shot's red opening, in one update.
+  await page.waitForFunction(
+    () => {
+      const c = document.querySelector<HTMLCanvasElement>(".viewer-content > canvas");
+      if (!c || !c.hidden || !c.width) return false;
+      if (c.getContext("2d")!.getImageData(10, 10, 1, 1).data[1] <= 190) return false;
+      (window as any).loopHits.length = 0;
+      return true;
+    },
+    undefined,
+    { timeout: 8_000 },
+  );
+  await page.keyboard.press("Home");
+  await expect
+    .poll(() =>
+      page
+        .locator(".viewer-content video")
+        .evaluate(
+          (el: HTMLVideoElement) =>
+            el.readyState >= 2 && !el.seeking && Math.abs(el.currentTime - 0.16) < 0.001,
+        ),
+    )
+    .toBe(true);
+  await expect(sheet).toBeHidden();
+  expect(await returns()).toEqual([]);
+  await expect(page.locator("[data-frame-decoder]")).toHaveCount(0);
 });

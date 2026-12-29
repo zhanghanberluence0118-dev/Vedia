@@ -1,9 +1,10 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import { drawDecodedFrame, frameRetryMs, mountFrameDecoder } from "../lib/browserMediaFrame";
-import { useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
+import { shotAt } from "../lib/timeline";
+import { assembleEpisode, useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
 import type { AssembledShot as Shot } from "../types/vedia";
 
-type Entry = { url: string; inUs: number };
+type Entry = { url: string; inUs: number; atUs: number; id: string };
 const retries = [...frameRetryMs, 96, 160];
 const maxSourcePixels = 1920 * 1080;
 const maxFramePixels = 960 * 540;
@@ -141,28 +142,50 @@ export function ProgramCutFrame({
   const prepared = useRef<Entry>();
   const busy = useStore((s) => !!s.busyLabel || s.playbackRate !== 1);
   const inUs = shot.picture_take?.trim_in_us ?? 0;
-  const nextIn = next?.picture_take?.trim_in_us ?? 0;
-  const source = next?.picture_asset?.source_path;
+  const start = shot.timeline_start_us;
+  const end = start + shot.duration_us;
+  // The next *played* cut may be the I point inside an earlier shot, even
+  // when the O point falls in the middle of this one. Share one sampler
+  // with straight cuts. A loop inside the same video keeps its decoder.
+  const wrap = useStore((s) => {
+    const loop = s.loopRange;
+    return loop && loop.endUs > start && loop.endUs <= end ? loop : null;
+  });
+  const project = useStore((s) => s.project);
+  const shots = wrap && assembleEpisode(project);
+  const target = wrap && shots ? shots[shotAt(shots, wrap.startUs)] : next;
+  const nextId = target?.shot_id;
+  const atUs = wrap?.startUs ?? target?.timeline_start_us ?? 0;
+  const nextIn = target ? (target.picture_take?.trim_in_us ?? 0) + atUs - target.timeline_start_us : 0;
+  const outgoing = wrap?.endUs ?? end;
+  const source = target?.picture_asset?.source_path;
   const upcoming =
     !busy &&
     source?.startsWith("blob:") &&
     source !== url &&
     hasCapacity() &&
     canPreload(shot) &&
-    canPreload(next)
+    canPreload(target)
       ? source
       : null;
-  const start = shot.timeline_start_us;
-  const end = start + shot.duration_us;
   useLayoutEffect(() => {
     const sheet = frame.current!;
-    const { playheadUs, isPlaying, playbackRate } = useStore.getState();
+    const { playheadUs, isPlaying, playbackRate, loopRange } = useStore.getState();
     const previous = prepared.current;
     prepared.current = undefined;
-    const elapsed = playheadUs - start;
+    const entry = previous?.atUs ?? start;
+    const elapsed = playheadUs - entry;
     const entering =
-      elapsed === 0 || (isPlaying && playbackRate > 0 && elapsed > 0 && elapsed < 200000);
-    const show = previous && previous.url === url && previous.inUs === inUs && entering;
+      elapsed === 0 || (isPlaying && playbackRate === 1 && elapsed > 0 && elapsed < 200000);
+    const show =
+      previous &&
+      entering &&
+      previous.url === url &&
+      previous.id === shot.shot_id &&
+      entry >= start &&
+      entry < end &&
+      (entry === start || entry === loopRange?.startUs) &&
+      previous.inUs === inUs + entry - start;
     const begin = performance.now();
     let raf = 0,
       timer = 0,
@@ -175,9 +198,10 @@ export function ProgramCutFrame({
       if (
         typeof VideoFrame !== "function" ||
         !upcoming ||
+        !nextId ||
         s.busyLabel ||
         s.playbackRate !== 1 ||
-        (s.isPlaying && end - s.playheadUs < 160000) ||
+        (s.isPlaying && outgoing - s.playheadUs < 160000) ||
         document.hidden ||
         document.querySelector("dialog[open]")
       )
@@ -186,7 +210,7 @@ export function ProgramCutFrame({
         if (blocked++ < 3) timer = window.setTimeout(warm, 160);
         return;
       }
-      const entry = { url: upcoming, inUs: nextIn };
+      const entry = { url: upcoming, inUs: nextIn, atUs, id: nextId };
       sampler.current ??= document.createElement("video");
       release = prepare(sampler.current, sheet, entry, () => {
         prepared.current = entry;
@@ -199,7 +223,8 @@ export function ProgramCutFrame({
       else if (sheet.width) sheet.getContext("2d")?.clearRect(0, 0, sheet.width, sheet.height);
       // Debounce fast user scrubs. The next frame reuses this same surface
       // only after the current one has been handed to native playback.
-      const delay = isPlaying && end - start >= 800000 ? 300 : 160;
+      const runway = outgoing - playheadUs;
+      const delay = !isPlaying ? 160 : runway >= 800000 ? 300 : runway >= 480000 ? 160 : 80;
       if (upcoming) timer = window.setTimeout(warm, Math.max(0, delay - (performance.now() - begin)));
     }
     if (show) {
@@ -212,7 +237,7 @@ export function ProgramCutFrame({
           !v ||
           v.error ||
           s.playbackRate < 0 ||
-          (!s.isPlaying && s.playheadUs !== start) ||
+          (!s.isPlaying && s.playheadUs !== entry) ||
           performance.now() - begin > 650
         )
           return finish();
@@ -221,7 +246,7 @@ export function ProgramCutFrame({
           v.currentSrc === v.src &&
           v.readyState >= 2 &&
           !v.seeking &&
-          v.currentTime * 1e6 + 1000 >= inUs;
+          v.currentTime * 1e6 + 1000 >= previous.inUs;
         if (ready && aligned) return finish();
         aligned = ready;
         raf = requestAnimationFrame(reveal);
@@ -234,7 +259,7 @@ export function ProgramCutFrame({
       release?.();
       sheet.hidden = true;
     };
-  }, [shot.shot_id, start, end, inUs, url, upcoming, nextIn, player]);
+  }, [shot.shot_id, start, end, inUs, url, upcoming, nextId, atUs, nextIn, outgoing, player]);
   return (
     <canvas
       ref={frame}
