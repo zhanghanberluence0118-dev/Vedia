@@ -6,12 +6,20 @@ export interface BrowserRenderOptions {
   signal?: AbortSignal;
   onProgress?: (percent: number) => void;
   range?: BrowserRenderRange;
+  format?: "webm" | "mp4";
 }
 
 export type BrowserRenderResolver = (path: string) => Blob | undefined | Promise<Blob | undefined>;
 
 const MiB = 1024 * 1024;
 export const maxEncodedBytes = 96 * MiB;
+
+export function copyDescription(data: AllowSharedBufferSource) {
+  const bytes = ArrayBuffer.isView(data)
+    ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+    : new Uint8Array(data);
+  return bytes.slice();
+}
 
 /** No global encoders, object URLs or progress. A cancelled operation may
  * still receive a late decoder callback, which belongs only to that job. */

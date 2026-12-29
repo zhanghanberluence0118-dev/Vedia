@@ -136,9 +136,15 @@ async function offline(page: Page, paths: string[] = []) {
   return requests;
 }
 
-async function save(page: Page, project: Project, path: string, range?: BrowserRenderRange) {
+async function save(
+  page: Page,
+  project: Project,
+  path: string,
+  range?: BrowserRenderRange,
+  format?: "webm" | "mp4",
+) {
   const result = await page.evaluate(
-    async ({ project, range }) => {
+    async ({ project, range, format }) => {
       const { renderer, files } = window as unknown as Host;
       const progress: number[] = [],
         paths: string[] = [];
@@ -148,7 +154,7 @@ async function save(page: Page, project: Project, path: string, range?: BrowserR
           paths.push(path);
           return files.get(path);
         },
-        { range, onProgress: (p) => progress.push(p) },
+        { range, format, onProgress: (p) => progress.push(p) },
       );
       const a = document.querySelector("a")!;
       if (a.href) URL.revokeObjectURL(a.href);
@@ -161,15 +167,15 @@ async function save(page: Page, project: Project, path: string, range?: BrowserR
         remaining: document.querySelectorAll("[data-frame-decoder]").length,
       };
     },
-    { project, range },
+    { project, range, format },
   );
-  expect(result.type).toBe("video/webm");
+  expect(result.type).toBe("video/" + (format ?? "webm"));
   expect(result.progress[0]).toBe(0);
   expect(result.progress.at(-1)).toBe(100);
   expect(result.progress).toEqual([...new Set(result.progress)].sort((a, b) => a - b));
   expect(result.remaining).toBe(0);
   const [download] = await Promise.all([page.waitForEvent("download"), page.locator("a").click()]);
-  expect(download.suggestedFilename()).toBe("本地审片.webm");
+  expect(download.suggestedFilename()).toBe("本地审片." + (format ?? "webm"));
   await download.saveAs(path);
   return result.paths;
 }
@@ -610,5 +616,119 @@ test("长原片尾段只读取索引和目标帧，不将整段视频拷进 Java
   const path = info.outputPath("late.webm");
   expect(await save(page, p, path, { startUs: 352_200_000, endUs: 353_000_000 })).toEqual(["loop.mp4"]);
   expect(frames(path).colors).toBe("G".repeat(5) + "B".repeat(10) + "R".repeat(5));
+  expect(requests).toEqual([]);
+});
+
+test("显式 MP4 选项区分无声选段与本机不支持 AAC，不能降为静音或改容器", async ({ page }, info) => {
+  const requests = await offline(page, [sources(info)[3]]);
+  const p = example();
+  p.episodes[0].bgm_clips[0].muted = true;
+  const range = { startUs: 800_000, endUs: 2_000_000 };
+  const result = await page.evaluate(
+    async ({ p, range }) => {
+      const { renderer, files } = window as unknown as Host;
+      const full = renderer.planBrowserRender(p);
+      const silent = renderer.planBrowserRender(p, range);
+      const support = await renderer.checkBrowserMp4(silent);
+      const missing = Object.getOwnPropertyDescriptor(window, "AudioEncoder");
+      const errors: string[] = [];
+      const resolved: string[] = [];
+      try {
+        Object.defineProperty(window, "AudioEncoder", { value: undefined, configurable: true });
+        const blocked = await renderer.checkBrowserMp4(full);
+        try {
+          await renderer.renderBrowser(
+            p,
+            (name) => {
+              resolved.push(name);
+              return files.get(name);
+            },
+            { format: "mp4" },
+          );
+        } catch (error) {
+          errors.push((error as Error).message);
+        }
+        const controller = new AbortController();
+        controller.abort();
+        try {
+          await renderer.checkBrowserMp4(silent, controller.signal);
+        } catch (error) {
+          errors.push((error as Error).name);
+        }
+        return { support, blocked, errors, resolved };
+      } finally {
+        if (missing) Object.defineProperty(window, "AudioEncoder", missing);
+      }
+    },
+    { p, range },
+  );
+  expect(result.support).toEqual({ supported: true });
+  expect(result.blocked).toEqual({ supported: false, reason: expect.stringContaining("AAC") });
+  expect(result.errors).toEqual([expect.stringContaining("AAC"), "AbortError"]);
+  expect(result.resolved).toEqual([]);
+  const path = info.outputPath("silent.mp4");
+  await save(page, p, path, range, "mp4");
+  const { streams, format } = probe(path);
+  expect(format.format_name).toContain("mp4");
+  expect(streams).toHaveLength(1);
+  expect(streams[0]).toMatchObject({
+    codec_name: "h264",
+    width: 320,
+    height: 180,
+    avg_frame_rate: "25/1",
+  });
+  expect(frames(path).colors).toBe("K".repeat(15) + "C".repeat(15));
+  expect(requests).toEqual([]);
+});
+
+test("本机 AAC 可用时，H.264 选段保留分数帧率与声画同步，不能多一个尾包", async ({ page }, info) => {
+  const requests = await offline(page, sources(info));
+  const p = example();
+  p.settings.fps = "30000/1001";
+  const range = { startUs: 200_200, endUs: 1_750_000 };
+  const result = await page.evaluate(
+    async ({ p, range }) => {
+      const { renderer } = window as unknown as Host;
+      const native =
+        typeof AudioEncoder !== "undefined" &&
+        (
+          await AudioEncoder.isConfigSupported({
+            codec: "mp4a.40.2",
+            sampleRate: 48_000,
+            numberOfChannels: 2,
+            bitrate: 160_000,
+          })
+        ).supported;
+      const plan = renderer.planBrowserRender(p, range);
+      return { native, support: await renderer.checkBrowserMp4(plan) };
+    },
+    { p, range },
+  );
+  if (!result.native) {
+    expect(result.support).toEqual({ supported: false, reason: expect.stringContaining("AAC") });
+    expect(requests).toEqual([]);
+    return;
+  }
+  expect(result.support).toEqual({ supported: true });
+  const path = info.outputPath("excerpt.mp4");
+  await save(page, p, path, range, "mp4");
+  const { format, streams } = probe(path);
+  expect(format.format_name).toContain("mp4");
+  expect(Number(format.duration)).toBeCloseTo(1.5498, 4);
+  expect(streams).toHaveLength(2);
+  expect(streams[0]).toMatchObject({ codec_name: "h264", avg_frame_rate: "30000/1001" });
+  expect(streams[1]).toMatchObject({
+    codec_name: "aac",
+    profile: "LC",
+    sample_rate: "48000",
+    channels: 2,
+  });
+  expect(frames(path).colors).toBe("G".repeat(12) + "B".repeat(6) + "K".repeat(18) + "C".repeat(10));
+  const sound = audio(path);
+  expect(sound.samples).toBe(74_390);
+  // Uncompensated priming would shift the voice cut beyond this 40 ms window.
+  expect(sound.amplitude(0.25, 1500)).toBeCloseTo(0.022, 2);
+  expect(sound.amplitude(0.05, 700)).toBeCloseTo(0.022, 2);
+  expect(sound.amplitude(1.45, 700)).toBeCloseTo(0.031, 2);
   expect(requests).toEqual([]);
 });

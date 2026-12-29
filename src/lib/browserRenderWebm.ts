@@ -1,15 +1,9 @@
 import type { RenderJob } from "./browserRenderJob";
 import { sampleRate, type BrowserRenderPlan } from "./browserRenderPlan";
+import { colorCodes as codes, type PicturePacket } from "./browserRenderFrames";
 
 // One bounded WebM profile. VP8 frames arrive in display order. Opus uses
 // 20 ms packets with a decoder delay and a trimmed final packet.
-export interface PicturePacket {
-  at: number;
-  key: boolean;
-  data: Uint8Array<ArrayBuffer>;
-  color?: VideoColorSpaceInit;
-}
-
 export interface OpusTrack {
   header: Uint8Array;
   skip: number;
@@ -89,7 +83,6 @@ const INFO = 0x1549a966,
 function colour(color?: VideoColorSpaceInit) {
   // Preserve the encoder's CICP values, especially full vs limited range.
   // Decoding an untagged full-range VP8 stream crushes highlights and shadows.
-  const codes = { rgb: 0, bt709: 1, bt470bg: 5, smpte170m: 6, "iec61966-2-1": 13 };
   const tags: Uint8Array[] = [];
   const add = (tag: number, key?: keyof typeof codes | null) => {
     if (key && codes[key] !== undefined) tags.push(number(tag, codes[key]));

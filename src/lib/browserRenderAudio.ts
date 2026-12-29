@@ -1,5 +1,5 @@
 import type { Asset } from "../types/vedia";
-import { maxEncodedBytes, type RenderJob } from "./browserRenderJob";
+import { copyDescription, maxEncodedBytes, type RenderJob } from "./browserRenderJob";
 import { withMedia } from "./browserRenderMedia";
 import { pcmReader, type SoundReader } from "./browserRenderPcm";
 import { maxAudioUs, sampleRate, type RenderSound, type RenderTimeline } from "./browserRenderPlan";
@@ -42,7 +42,7 @@ async function decode(
 
 // Add one source at a time to the bounded stereo timeline, releasing its
 // decoded buffer before moving to the next source.
-async function mix(timeline: RenderTimeline, job: RenderJob) {
+export async function mix(timeline: RenderTimeline, job: RenderJob) {
   const groups = new Map<string, RenderSound[]>();
   let work = 0;
   for (const cue of timeline.sounds) {
@@ -106,50 +106,50 @@ function packetSamples(bytes: Uint8Array) {
   return size * (code === 0 ? 1 : code === 3 ? bytes[1] & 63 : 2);
 }
 
-function opusHead(data: AllowSharedBufferSource) {
-  const bytes = ArrayBuffer.isView(data)
-    ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-    : new Uint8Array(data);
-  return bytes.slice();
+interface AudioBlocks {
+  config: AudioEncoderConfig;
+  stride: number;
+  blocks: number;
+  leading?: number;
 }
 
-export async function renderSound(timeline: RenderTimeline, job: RenderJob): Promise<OpusTrack | null> {
-  if (!timeline.plan.hasAudio) return null;
-  const { left, right } = await mix(timeline, job);
-  const message = "浏览器未能完整编码声音，请缩短选段或使用桌面版。";
-  const packets: OpusTrack["packets"] = [];
+const message = "浏览器未能完整编码声音，请缩短选段或使用桌面版。";
+
+export async function encodeSamples(
+  { left, right }: { left: Float32Array; right: Float32Array },
+  { config, stride, blocks, leading = 0 }: AudioBlocks,
+  job: RenderJob,
+) {
+  const packets: Uint8Array<ArrayBuffer>[] = [];
   let header = new Uint8Array(0);
   const encoder = new AudioEncoder({
     output(chunk, metadata) {
       const description = metadata?.decoderConfig?.description;
-      if (description && !header.length) header = opusHead(description);
+      if (description && !header.length) header = copyDescription(description);
       const bytes = job.packet(chunk);
-      if (!bytes || packetSamples(bytes) !== packet) job.fail(message);
+      if (!bytes || (config.codec === "opus" && packetSamples(bytes) !== stride)) job.fail(message);
       else packets.push(bytes);
     },
     error: () => job.fail(message),
   });
   try {
-    encoder.configure(opusConfig);
-    // WebKit may flush without producing a delay-compensation packet.
-    // Feed an extra silent packet, then trim to the exact sample clock.
-    const blocks = Math.ceil(left.length / packet) + 1;
+    encoder.configure(config);
     for (let b = 0; b < blocks; b++) {
       await job.ready(encoder);
-      const from = b * packet;
-      const data = new Float32Array(packet * 2);
-      for (let i = 0; i < packet && from + i < left.length; i++) {
+      const from = b * stride - leading;
+      const data = new Float32Array(stride * 2);
+      for (let i = Math.max(0, -from); i < stride && from + i < left.length; i++) {
         if (!Number.isFinite(left[from + i]) || !Number.isFinite(right[from + i]))
           throw new Error(message);
         data[i] = Math.min(1, Math.max(-1, left[from + i]));
-        data[packet + i] = Math.min(1, Math.max(-1, right[from + i]));
+        data[stride + i] = Math.min(1, Math.max(-1, right[from + i]));
       }
       const frame = new AudioData({
         format: "f32-planar",
-        numberOfFrames: packet,
+        numberOfFrames: stride,
         numberOfChannels: 2,
         sampleRate,
-        timestamp: b * 20_000,
+        timestamp: Math.round((b * stride * 1e6) / sampleRate),
         data,
       });
       try {
@@ -166,6 +166,20 @@ export async function renderSound(timeline: RenderTimeline, job: RenderJob): Pro
   } finally {
     if (encoder.state !== "closed") encoder.close();
   }
+  return { header, packets };
+}
+
+export async function renderSound(timeline: RenderTimeline, job: RenderJob): Promise<OpusTrack | null> {
+  if (!timeline.plan.hasAudio) return null;
+  const pcm = await mix(timeline, job);
+  // WebKit may flush without producing a delay-compensation packet.
+  // Feed an extra silent packet, then trim to the exact sample clock.
+  const blocks = Math.ceil(timeline.samples / packet) + 1;
+  const { header, packets } = await encodeSamples(
+    pcm,
+    { config: opusConfig, stride: packet, blocks },
+    job,
+  );
   if (
     header.length !== 19 ||
     String.fromCharCode(...header.subarray(0, 8)) !== "OpusHead" ||
@@ -174,7 +188,12 @@ export async function renderSound(timeline: RenderTimeline, job: RenderJob): Pro
   )
     throw new Error(message);
   const skip = header[10] + header[11] * 256;
-  const need = Math.ceil((left.length + skip) / packet);
+  const need = Math.ceil((timeline.samples + skip) / packet);
   if (packets.length < need) throw new Error(message);
-  return { header, skip, packets: packets.slice(0, need), discard: need * packet - left.length - skip };
+  return {
+    header,
+    skip,
+    packets: packets.slice(0, need),
+    discard: need * packet - timeline.samples - skip,
+  };
 }

@@ -1,12 +1,23 @@
 import type { Asset } from "../types/vedia";
-import type { RenderJob } from "./browserRenderJob";
+import { copyDescription, type RenderJob } from "./browserRenderJob";
 import { seekFrame, withMedia } from "./browserRenderMedia";
 import { maxSourcePixels, type BrowserRenderPlan, type RenderTimeline } from "./browserRenderPlan";
 import { frameAnchor } from "./browserRenderTiming";
-import type { PicturePacket } from "./browserRenderWebm";
 
-export function pictureConfig({ width, height, fps }: BrowserRenderPlan): VideoEncoderConfig {
-  return {
+export interface PicturePacket {
+  at: number;
+  key: boolean;
+  data: Uint8Array<ArrayBuffer>;
+  color?: VideoColorSpaceInit;
+}
+
+export const colorCodes = { rgb: 0, bt709: 1, bt470bg: 5, smpte170m: 6, "iec61966-2-1": 13 };
+
+export function pictureConfig(
+  { width, height, fps }: BrowserRenderPlan,
+  mp4 = false,
+): VideoEncoderConfig {
+  const config: VideoEncoderConfig = {
     codec: "vp8",
     width,
     height,
@@ -14,6 +25,15 @@ export function pictureConfig({ width, height, fps }: BrowserRenderPlan): VideoE
     latencyMode: "quality",
     bitrate: Math.round(Math.min(7_000_000, Math.max(500_000, width * height * fps * 0.16))),
   };
+  if (mp4) {
+    // Baseline AVC in display order. Select a level by macroblock limits.
+    const blocks = Math.ceil(width / 16) * Math.ceil(height / 16);
+    const level =
+      blocks <= 3600 && blocks * fps <= 108_000 ? "1f" : blocks * fps <= 245_760 ? "28" : "2a";
+    config.codec = "avc1.4200" + level;
+    config.avc = { format: "avc" };
+  }
+  return config;
 }
 
 function paint(
@@ -101,7 +121,11 @@ async function still(ctx: CanvasRenderingContext2D, asset: Asset, job: RenderJob
   }
 }
 
-export async function renderPictures(timeline: RenderTimeline, job: RenderJob) {
+export async function renderPictures(
+  timeline: RenderTimeline,
+  job: RenderJob,
+  config: VideoEncoderConfig,
+) {
   const { plan, pictures } = timeline;
   const { fps, frames, width, height } = plan;
   const canvas = document.createElement("canvas");
@@ -115,9 +139,20 @@ export async function renderPictures(timeline: RenderTimeline, job: RenderJob) {
   ctx.imageSmoothingQuality = "high";
   const message = "浏览器未能完整编码画面，请缩短选段或使用桌面版。";
   const packets: PicturePacket[] = [];
+  let description = new Uint8Array(0);
   const at = (frame: number) => Math.round((frame * 1e6) / fps);
   const encoder = new VideoEncoder({
     output(chunk, metadata) {
+      const avc = metadata?.decoderConfig?.description;
+      if (config.avc && avc) {
+        const next = copyDescription(avc);
+        if (
+          description.length &&
+          (description.length !== next.length || next.some((b, i) => b !== description[i]))
+        )
+          job.fail(message);
+        description = next;
+      }
       const data = job.packet(chunk);
       const expected = at(packets.length);
       if (!data || Math.abs(chunk.timestamp - expected) > 1) job.fail(message);
@@ -148,7 +183,7 @@ export async function renderPictures(timeline: RenderTimeline, job: RenderJob) {
   }
 
   try {
-    encoder.configure(pictureConfig(plan));
+    encoder.configure(config);
     for (const clip of pictures) {
       const { asset } = clip;
       if (asset?.kind === "video") {
@@ -183,8 +218,10 @@ export async function renderPictures(timeline: RenderTimeline, job: RenderJob) {
       }
     }
     await job.wait(encoder.flush(), message, 45_000);
-    if (packets.length !== frames) throw new Error(message);
-    return packets;
+    if (packets.length !== frames || !packets[0]?.key) throw new Error(message);
+    if (config.avc && (description.length < 7 || description[0] !== 1 || (description[4] & 3) !== 3))
+      throw new Error("浏览器未返回 MP4 所需的 H.264 视频配置，请改用 WebM。");
+    return { packets, description };
   } catch (error) {
     job.check();
     if (error instanceof DOMException) throw new Error(message);
