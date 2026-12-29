@@ -124,6 +124,57 @@ export async function readBoard(file: File, signal?: AbortSignal): Promise<Image
   }
 }
 
+// PNG compression can block the WebKit UI thread for hundreds of milliseconds
+// per tile. Inline the optional worker so the standalone file works offline.
+async function batchWorker(pixels: number) {
+  if (
+    pixels < 1_000_000 ||
+    typeof Worker === "undefined" ||
+    typeof OffscreenCanvas === "undefined" ||
+    typeof OffscreenCanvas.prototype.convertToBlob !== "function"
+  )
+    return;
+  try {
+    const { default: Encoder } = await import("./boardEncode.worker?worker&inline");
+    return new Encoder();
+  } catch {
+    // A browser or embedding host may forbid local workers.
+    return;
+  }
+}
+
+function encodeTile(worker: Worker, image: ImageBitmap, cell: BoardCell, signal?: AbortSignal) {
+  return new Promise<Blob | null>((resolve) => {
+    let active = true;
+    const stop = () => finish(null);
+    function finish(blob: Blob | null) {
+      if (!active) return;
+      active = false;
+      signal?.removeEventListener("abort", stop);
+      worker.onmessage = worker.onerror = worker.onmessageerror = null;
+      resolve(blob);
+    }
+    worker.onmessage = (e) => finish(e.data instanceof Blob ? e.data : null);
+    worker.onerror = (e) => {
+      e.preventDefault();
+      stop();
+    };
+    worker.onmessageerror = stop;
+    signal?.addEventListener("abort", stop, { once: true });
+    const { x, y, width, height } = cell;
+    // Never transfer the source. On cancellation the same preview stays live.
+    createImageBitmap(image, x, y, width, height).then((tile) => {
+      try {
+        if (active) worker.postMessage(tile, [tile]);
+      } catch {
+        stop();
+      } finally {
+        tile.close();
+      }
+    }, stop);
+  });
+}
+
 // The caller owns the bitmap and closes it when the preview is dismissed.
 // A single scratch canvas is reused and released on success, error or cancel.
 export async function splitBoard(
@@ -147,21 +198,34 @@ export async function splitBoard(
   )
     throw Error("请选择至少一格，且每格只能提取一次。");
   const canvas = document.createElement("canvas");
+  let worker: Worker | undefined;
   const results: File[] = [];
   let bytes = 0;
   try {
     checkAbort(signal);
-    canvas.width = cells[0].width;
-    canvas.height = cells[0].height;
-    const context = canvas.getContext("2d");
-    if (!context) throw Error("没有足够空间提取画面，请尝试较小的图片。");
-    context.imageSmoothingEnabled = false;
+    const { width, height } = cells[0];
+    worker = await batchWorker(width * height * order.length);
+    let context: CanvasRenderingContext2D | null = null;
     for (const index of order) {
       checkAbort(signal);
-      const { x, y, width, height } = cells[index];
-      context.clearRect(0, 0, width, height);
-      context.drawImage(image, x, y, width, height, 0, 0, width, height);
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+      const cell = cells[index];
+      let blob = worker ? await encodeTile(worker, image, cell, signal) : null;
+      checkAbort(signal);
+      if (!blob) {
+        // Fall back at the failed tile. Leave completed files and progress alone.
+        worker?.terminate();
+        worker = undefined;
+        if (!context) {
+          canvas.width = width;
+          canvas.height = height;
+          context = canvas.getContext("2d");
+          if (!context) throw Error("没有足够空间提取画面，请尝试较小的图片。");
+          context.imageSmoothingEnabled = false;
+        }
+        context.clearRect(0, 0, width, height);
+        context.drawImage(image, cell.x, cell.y, width, height, 0, 0, width, height);
+        blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+      }
       checkAbort(signal);
       if (!blob?.size || blob.type !== "image/png")
         throw Error("提取第 " + (index + 1) + " 格失败，请检查分镜图。");
@@ -174,6 +238,7 @@ export async function splitBoard(
     checkAbort(signal);
     return results;
   } finally {
+    worker?.terminate();
     canvas.width = canvas.height = 0;
   }
 }

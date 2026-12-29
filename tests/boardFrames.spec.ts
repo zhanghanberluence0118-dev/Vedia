@@ -162,3 +162,92 @@ test("桌面提交原始二进制流和两项长度，拒绝数量、分辨率�
     { "X-Vedia-Frames": "2", "X-Vedia-Bytes": "5" },
   ]);
 });
+
+test("大分镜图逐格后台编码，断开时就地回退，取消时原图仍能重试", async ({ page }) => {
+  await page.goto("/");
+  const runs = await page.evaluate(async () => {
+    const { boardCells, splitBoard } = await import("/src/lib/boardFrames.ts");
+    const source = document.createElement("canvas");
+    const grid = { rows: 2, columns: 2, margin: 3, gap: 5 };
+    const cells = boardCells((source.width = 1081), (source.height = 1017), grid);
+    const ctx = source.getContext("2d")!;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, source.width, source.height);
+    for (const [i, c] of cells.entries()) {
+      ctx.fillStyle = "rgb(" + (i + 1) * 40 + ",22,180)";
+      ctx.fillRect(c.x, c.y, c.width, c.height);
+      if (i === 1) ctx.clearRect(c.x, c.y, 24, 24);
+    }
+    const bitmap = await createImageBitmap(source);
+    const Native = window.Worker;
+    const results = [];
+    const order = [3, 1, 2, 0];
+    try {
+      for (const action of ["normal", "fallback", "abort", "retry"]) {
+        let posts = 0,
+          stops = 0;
+        const progress: number[] = [];
+        const controller = new AbortController();
+        window.Worker = class extends Native {
+          postMessage(tile: ImageBitmap, transfer: Transferable[]) {
+            posts++;
+            if (posts === 2 && action === "fallback") throw Error("cannot transfer");
+            if (action === "abort") {
+              controller.abort();
+              return;
+            }
+            super.postMessage(tile, transfer);
+          }
+          terminate() {
+            stops++;
+            super.terminate();
+          }
+        };
+        const edges: number[][] = [];
+        let error = "";
+        try {
+          const files = await splitBoard(bitmap, grid, {
+            selected: order,
+            signal: controller.signal,
+            progress: (done: number) => progress.push(done),
+          });
+          for (const f of files) {
+            const part = await createImageBitmap(f);
+            ctx.clearRect(0, 0, part.width, part.height);
+            ctx.drawImage(part, 0, 0);
+            const a = ctx.getImageData(0, 0, 1, 1).data;
+            const b = ctx.getImageData(part.width - 1, part.height - 1, 1, 1).data;
+            edges.push([part.width, part.height, a[0], a[3], b[0], b[3]]);
+            part.close();
+          }
+        } catch (e) {
+          error = e.name;
+        }
+        results.push({ action, posts, stops, progress, edges, error, source: bitmap.width });
+      }
+    } finally {
+      window.Worker = Native;
+      bitmap.close();
+      source.width = source.height = 0;
+    }
+    return results;
+  });
+  const encoded = {
+    source: 1081,
+    stops: 1,
+    progress: [1, 2, 3, 4],
+    error: "",
+    edges: [
+      [535, 503, 160, 255, 160, 255],
+      [535, 503, 0, 0, 80, 255],
+      [535, 503, 120, 255, 120, 255],
+      [535, 503, 40, 255, 40, 255],
+    ],
+  };
+  expect(runs).toEqual([
+    { ...encoded, action: "normal", posts: 4 },
+    { ...encoded, action: "fallback", posts: 2 },
+    { source: 1081, stops: 1, action: "abort", posts: 1, progress: [], edges: [], error: "AbortError" },
+    { ...encoded, action: "retry", posts: 4 },
+  ]);
+});
