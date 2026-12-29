@@ -1,3 +1,4 @@
+import { freeze, produce } from "immer";
 import { addImports, type ShotAsset } from "../lib/folderImport";
 import { validTrim, type SourceTrim } from "../lib/source";
 import type { DialogueChange } from "../lib/subtitles";
@@ -117,10 +118,25 @@ export function blankProject(): Project {
   return project;
 }
 
+// Loaded projects and edit snapshots are immutable. A mutable import / test
+// fixture can still be assembled repeatedly while it is being constructed.
+const assemblies = new WeakMap<Project, AssembledShot[]>();
+const mediaIndices = new WeakMap<Asset[], ReadonlyMap<string, Asset>>();
+
+export function indexAssets(assets: Asset[]): ReadonlyMap<string, Asset> {
+  const cached = mediaIndices.get(assets);
+  if (cached) return cached;
+  const index = new Map(assets.map((asset) => [asset.id, asset]));
+  if (Object.isFrozen(assets)) mediaIndices.set(assets, index);
+  return index;
+}
+
 export function assembleEpisode(project: Project): AssembledShot[] {
+  const cached = assemblies.get(project);
+  if (cached) return cached;
   const ep = project.episodes.find((e) => e.id === project.active_episode_id) ?? project.episodes[0];
   if (!ep) return [];
-  const assetMap = new Map(project.assets.map((a) => [a.id, a]));
+  const assetMap = indexAssets(project.assets);
   const out: AssembledShot[] = [];
   let cursor = 0;
 
@@ -152,6 +168,7 @@ export function assembleEpisode(project: Project): AssembledShot[] {
       cursor += duration_us;
     }
   }
+  if (Object.isFrozen(project)) assemblies.set(project, out);
   return out;
 }
 
@@ -273,7 +290,7 @@ interface WorkbenchState {
   deleteBgm: (bgmId: string) => void;
 }
 
-const initialProject = createInitialProject();
+const initialProject = freeze(createInitialProject(), true);
 const initialShotId = initialProject.episodes[0]?.scenes[0]?.shots[0]?.id ?? null;
 
 function mutateProject(
@@ -281,22 +298,19 @@ function mutateProject(
   mutator: (draft: Project) => void,
   editKey?: string,
 ): Partial<WorkbenchState> {
-  // Saved cuts are immutable. Avoid multiplying their memory cost by 40 undo steps.
-  const clone: Project = structuredClone({
-    ...state.project,
-    episodes: state.project.episodes.map(({ cuts, ...ep }) => ep),
+  // Copy the modified path only. A text edit in one shot must not duplicate
+  // thousands of original files and takes for each entry in undo history.
+  const changed = produce(state.project, (draft) => {
+    mutator(draft);
   });
-  clone.episodes.forEach((ep, i) => {
-    ep.cuts = state.project.episodes[i].cuts;
-  });
-  mutator(clone);
-  clone.updated_at = new Date().toISOString();
+  if (changed === state.project) return state;
+  const project = Object.freeze({ ...changed, updated_at: new Date().toISOString() });
   // One slider gesture or a burst of typing occupies one history slot.
   const time = performance.now();
   const continued = editKey && state.editGroup?.key === editKey && time - state.editGroup.time < 1500;
   const undoStack = continued ? state.undoStack : pushHistory(state.undoStack, state);
   return {
-    project: clone,
+    project,
     ...(state.loopRange?.reviewId || state.loopRange?.marked
       ? { isPlaying: false, playbackRate: 1 }
       : {}),
@@ -308,11 +322,9 @@ function mutateProject(
 }
 
 function findShot(project: Project, shotId: string): Shot | null {
-  for (const ep of project.episodes) {
-    for (const sc of ep.scenes) {
-      const found = sc.shots.find((s) => s.id === shotId);
-      if (found) return found;
-    }
+  for (const scene of getActiveEp(project)?.scenes ?? []) {
+    const found = scene.shots.find((shot) => shot.id === shotId);
+    if (found) return found;
   }
   return null;
 }
@@ -490,7 +502,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   loadProject: (project, path) => {
     set({
-      ...restoreSelection(project, null),
+      ...restoreSelection(freeze(project, true), null),
       projectPath: path,
       undoStack: [],
       redoStack: [],
@@ -640,7 +652,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const firstShot = ep.scenes.flatMap((sc) => sc.shots)[0]?.id ?? null;
       return {
         editGroup: null,
-        project: { ...state.project, active_episode_id: episodeId },
+        project: Object.freeze({ ...state.project, active_episode_id: episodeId }),
         selectedShotId: firstShot,
         playheadUs: 0,
         playbackRate: 1,
@@ -961,7 +973,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   activateTake: (shotId, slot, takeId) =>
     set((state) => {
       const current = findShot(state.project, shotId);
-      if (!current) return state;
+      const takes = slot === "picture" ? current?.picture_takes : current?.voice_takes;
+      if (!current || !takes?.some((take) => take.id === takeId)) return state;
       const same =
         (slot === "picture" ? current.active_picture_id : current.active_voice_id) === takeId;
       const next = same
