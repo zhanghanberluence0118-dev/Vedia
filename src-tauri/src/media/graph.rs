@@ -33,8 +33,9 @@ pub(super) struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     pub fn new(project: &'a Project, range: Option<RenderRange>) -> Result<Self, VediaError> {
-        let mut shots = project.assemble_active_episode();
-        if shots.is_empty() {
+        let (mut shots, episode_us) =
+            project.assemble_episode_range(range.map(|r| r.start_us..r.end_us));
+        if episode_us == 0 {
             return Err(VediaError::new(
                 "empty_episode",
                 "当前集没有任何镜头，无法导出。",
@@ -46,22 +47,23 @@ impl<'a> Plan<'a> {
             let denominator = i128::from(den) * 1_000_000;
             (i128::from(us) * i128::from(num) + denominator / 2) / denominator
         };
-        let episode_us = shots.iter().map(|s| s.duration_us).sum();
         let range = range.unwrap_or(RenderRange {
             start_us: 0,
             end_us: episode_us,
         });
         let RenderRange { start_us, end_us } = range;
         let frames = frame_at(end_us) - frame_at(start_us);
-        if start_us < 0 || end_us > episode_us || start_us >= end_us || frames < 1 {
+        if start_us < 0
+            || end_us > episode_us
+            || start_us >= end_us
+            || frames < 1
+            || episode_us == i64::MAX
+        {
             return Err(VediaError::new(
                 "bad_range",
                 "导出范围无效，请在本集内至少选择一帧。",
             ));
         }
-        shots.retain(|s| {
-            s.timeline_start_us < end_us && s.timeline_start_us + s.duration_us > start_us
-        });
         let mut sources = Sources::default();
         let mut clips = Vec::with_capacity(shots.len());
         for shot in &mut shots {
@@ -118,7 +120,7 @@ impl<'a> Plan<'a> {
             };
             let voice = shot.voice_take.as_ref().filter(|take| audible(take));
             if let Some(take) = voice {
-                sources.audio(project, &take.asset_id, &shot.title, required_end(take))?;
+                sources.audio(shot.voice_asset.as_ref(), &shot.title, required_end(take))?;
             }
             clips.push(Clip {
                 offset,
@@ -129,7 +131,14 @@ impl<'a> Plan<'a> {
             });
         }
         let mut music = Vec::new();
-        if let Some(ep) = project.active_episode() {
+        if let Some(ep) = project
+            .active_episode()
+            .filter(|ep| !ep.bgm_clips.is_empty())
+        {
+            let mut assets = std::collections::HashMap::with_capacity(project.assets.len());
+            for asset in &project.assets {
+                assets.entry(asset.id.as_str()).or_insert(asset);
+            }
             for bgm in &ep.bgm_clips {
                 let duration = bgm.duration_us(episode_us);
                 if !bgm.muted
@@ -141,7 +150,8 @@ impl<'a> Plan<'a> {
                     let through = bgm
                         .trim_in_us
                         .saturating_add(duration.min(end_us - bgm.timeline_start_us));
-                    let asset = sources.audio(project, &bgm.asset_id, &bgm.label, through)?;
+                    let source = assets.get(bgm.asset_id.as_str()).copied();
+                    let asset = sources.audio(source, &bgm.label, through)?;
                     music.push((bgm, asset, duration));
                 }
             }
@@ -447,6 +457,117 @@ impl Graph {
 mod tests {
     use super::*;
     use crate::model::Shot;
+
+    #[test]
+    fn range_assembly_matches_full_cut_on_both_sides_of_every_boundary() {
+        use serde_json::{json, to_value};
+        let mut project = Project::new("选段", "16:9", "30000/1001");
+        for (id, kind) in [
+            ("still", AssetKind::Image),
+            ("line", AssetKind::Audio),
+            ("film", AssetKind::Video),
+        ] {
+            project.assets.push(Asset {
+                id: id.into(),
+                file_name: id.into(),
+                source_path: format!("media/{id}"),
+                kind,
+                duration_us: 3_000_000,
+                width: None,
+                height: None,
+                has_audio: kind != AssetKind::Image,
+                thumbnail_path: None,
+            });
+        }
+        let take = |id: &str, asset: &str, start: i64, end: i64| -> Take {
+            serde_json::from_value(json!({
+                "id":id,"asset_id":asset,"label":id,"created_at":"",
+                "trim_in_us":start,"trim_out_us":end
+            }))
+            .unwrap()
+        };
+        let mut still = Shot::new(1, "画面比台词短");
+        still.active_picture_id = Some("V2".into());
+        still.active_voice_id = Some("line1".into());
+        still.picture_takes = vec![
+            take("V1", "film", 0, 1_100_000),
+            take("V2", "still", 15_000, 648_333),
+        ];
+        still.voice_takes.push(take("line1", "line", 0, 900_000));
+        let mut voice = Shot::new(2, "短配音");
+        voice.active_voice_id = Some("line2".into());
+        voice
+            .voice_takes
+            .push(take("line2", "line", 70_001, 105_000));
+        let mut blank = Shot::new(3, "占位");
+        blank.fallback_duration_us = 40_000;
+        let mut film = Shot::new(4, "视频");
+        film.active_picture_id = Some("V3".into());
+        film.picture_takes
+            .push(take("V3", "film", 120_000, 573_499));
+        project.episodes[0].scenes[0].shots = vec![still, voice, blank, film];
+
+        let full = project.assemble_active_episode();
+        let total = 1_686_832;
+        assert_eq!(
+            full.iter().map(|s| s.duration_us).collect::<Vec<_>>(),
+            [633_333, 100_000, 500_000, 453_499]
+        );
+        assert_eq!(full[0].picture_asset.as_ref().unwrap().id, "still");
+        assert!(full[1].picture_asset.is_none());
+        let marks = [
+            0,
+            1,
+            33_367,
+            633_332,
+            633_333,
+            633_334,
+            733_333,
+            1_233_333,
+            total - 1,
+            total,
+        ];
+        for start in marks {
+            for end in marks {
+                let expected: Vec<_> = full
+                    .iter()
+                    .filter(|shot| {
+                        start < end
+                            && shot.timeline_start_us < end
+                            && shot.timeline_start_us + shot.duration_us > start
+                    })
+                    .collect();
+                let (actual, length) = project.assemble_episode_range(Some(start..end));
+                assert_eq!(length, total);
+                assert_eq!(
+                    to_value(actual).unwrap(),
+                    to_value(expected).unwrap(),
+                    "{start}..{end}"
+                );
+            }
+        }
+        for (start_us, end_us) in [
+            (0, 0),
+            (0, 1),
+            (5, 5),
+            (total, total),
+            (total, 0),
+            (0, total + 1),
+            (-1, 100_000),
+        ] {
+            let error = Plan::new(&project, Some(RenderRange { start_us, end_us }))
+                .err()
+                .unwrap();
+            assert_eq!(error.code, "bad_range");
+        }
+        // Re-linking creates a new index even if the version IDs don't change.
+        project.assets[0].source_path = "media/relinked.png".into();
+        let (edited, _) = project.assemble_episode_range(Some(0..1));
+        assert_eq!(
+            edited[0].picture_asset.as_ref().unwrap().source_path,
+            "media/relinked.png"
+        );
+    }
 
     #[test]
     fn batches_keep_partial_edges_with_a_picture_and_share_the_sample_grid() {

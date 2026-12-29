@@ -4,12 +4,12 @@ use super::{cancelled, incomplete_video};
 use crate::error::VediaError;
 use serde_json::Value;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     path::Path,
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        LazyLock, Mutex,
     },
     time::Duration,
 };
@@ -21,15 +21,55 @@ pub(super) struct Details {
     pub scale_options: String,
 }
 
-static RECENT: Mutex<VecDeque<(u64, Details)>> = Mutex::new(VecDeque::new());
+// Even when the same take appears on many tracks or is imported repeatedly,
+// its file revision needs just one entry. Bound both record count and retained
+// metadata, and never cache a media path or any decoded pixels.
+const MAX_RECORDS: usize = 16_384;
+const MAX_METADATA: usize = 8 * 1024 * 1024;
+static RECENT: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
+
+impl Details {
+    fn retained(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.scale_options.capacity()
+            + self.color_options.capacity() * std::mem::size_of::<String>()
+            + self
+                .color_options
+                .iter()
+                .map(String::capacity)
+                .sum::<usize>()
+    }
+}
+
+#[derive(Default)]
+struct Cache {
+    entries: HashMap<u64, Details>,
+    order: VecDeque<u64>,
+    bytes: usize,
+}
+
+impl Cache {
+    fn remember(&mut self, stamp: u64, details: Details) {
+        let bytes = details.retained();
+        if bytes > MAX_METADATA || self.entries.contains_key(&stamp) {
+            return;
+        }
+        while self.entries.len() >= MAX_RECORDS || self.bytes + bytes > MAX_METADATA {
+            let Some(oldest) = self.order.pop_front() else {
+                return;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.bytes -= removed.retained();
+            }
+        }
+        self.bytes += bytes;
+        self.order.push_back(stamp);
+        self.entries.insert(stamp, details);
+    }
+}
 
 pub(super) fn cached(stamp: u64) -> Option<Details> {
-    let recent = RECENT.lock().ok()?;
-    recent
-        .iter()
-        .rev()
-        .find(|(key, _)| *key == stamp)
-        .map(|(_, details)| details.clone())
+    RECENT.lock().ok()?.entries.get(&stamp).cloned()
 }
 
 pub(super) fn remember(stamp: Option<u64>, value: &Value) -> Option<Details> {
@@ -70,10 +110,7 @@ pub(super) fn remember(stamp: Option<u64>, value: &Value) -> Option<Details> {
         scale_options,
     };
     if let (Some(stamp), Ok(mut recent)) = (stamp, RECENT.lock()) {
-        if recent.len() == 2048 {
-            recent.pop_front();
-        }
-        recent.push_back((stamp, details.clone()));
+        recent.remember(stamp, details.clone());
     }
     Some(details)
 }
@@ -132,4 +169,83 @@ pub(super) fn read(
     }
     let json: Value = serde_json::from_slice(&output.stdout).map_err(|_| incomplete_video())?;
     remember(Some(stamp), &json).ok_or_else(incomplete_video)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(size: usize) -> Details {
+        Details {
+            duration_us: 1_234_567,
+            color_options: vec!["-color_range".into(), "tv".into()],
+            scale_options: "x".repeat(size),
+        }
+    }
+
+    #[test]
+    fn repeated_imports_share_one_slot_and_the_oldest_revision_expires_at_capacity() {
+        let mut cache = Cache::default();
+        for stamp in 0..MAX_RECORDS as u64 {
+            cache.remember(stamp, entry(10));
+        }
+        let retained = cache.bytes;
+        for stamp in 0..2400 {
+            cache.remember(stamp, entry(10));
+            assert!(cache.entries.contains_key(&stamp));
+        }
+        assert_eq!(cache.entries.len(), MAX_RECORDS);
+        assert_eq!(cache.order.len(), MAX_RECORDS);
+        assert_eq!(cache.bytes, retained);
+        cache.remember(MAX_RECORDS as u64, entry(10));
+        assert!(!cache.entries.contains_key(&0));
+        assert_eq!(cache.entries.len(), MAX_RECORDS);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_name_length_and_modification_time_do_not_match_a_replaced_source() {
+        use crate::{media::sources::read_stamp, timeutil::new_id};
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("vedia-revision-{}", new_id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("原片.mp4");
+        let replacement = dir.join("替换.mp4");
+        fs::write(&path, b"first").unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        let original = read_stamp(&path).unwrap();
+        remember(
+            Some(original),
+            &serde_json::json!({"format":{"duration":"2"}}),
+        )
+        .unwrap();
+        assert_eq!(cached(original).unwrap().duration_us, 2_000_000);
+        fs::write(&replacement, b"other").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        let current = read_stamp(&path).unwrap();
+        assert_ne!(original, current);
+        assert!(cached(current).is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bounds_metadata_even_when_entries_are_unusually_large() {
+        let mut cache = Cache::default();
+        for stamp in 0..128 {
+            cache.remember(stamp, entry(128 * 1024));
+            assert!(cache.bytes <= MAX_METADATA);
+        }
+        assert!(!cache.entries.contains_key(&0));
+        assert!(cache.entries.contains_key(&127));
+        assert_eq!(
+            cache.bytes,
+            cache.entries.values().map(Details::retained).sum::<usize>()
+        );
+    }
 }

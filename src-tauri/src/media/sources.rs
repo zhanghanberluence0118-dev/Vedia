@@ -4,7 +4,7 @@
 use super::{cancelled, details, resolve_binary};
 use crate::{
     error::VediaError,
-    model::{Asset, AssetKind, Project},
+    model::{Asset, AssetKind},
 };
 use std::{
     collections::HashMap,
@@ -146,13 +146,11 @@ impl Sources {
 
     pub(super) fn audio<'a>(
         &mut self,
-        project: &'a Project,
-        id: &str,
+        source: Option<&'a Asset>,
         label: &str,
         through_us: i64,
     ) -> Result<&'a Asset, VediaError> {
-        project
-            .asset(id)
+        source
             .filter(|a| a.has_audio && self.include(a, through_us))
             .ok_or_else(|| {
                 VediaError::new(
@@ -183,8 +181,12 @@ impl Sources {
         &self,
         inputs: impl Iterator<Item = &'a Asset>,
     ) -> Result<(), VediaError> {
+        let mut checked = std::collections::HashSet::new();
         for asset in inputs {
             let path = Path::new(&asset.source_path);
+            if !checked.insert(path) {
+                continue;
+            }
             // A muted voice can still be attached to the assembled shot.
             if let Some(usage) = self.0.get(path) {
                 Self::check(path, usage.stamp)?;

@@ -261,47 +261,51 @@ impl Project {
     }
 
     pub fn assemble_active_episode(&self) -> Vec<AssembledShot> {
+        self.assemble_episode_range(None).0
+    }
+
+    /// Return whole intersecting shots at their absolute positions plus the
+    /// full episode duration. An excerpt must keep the same frame, sample and
+    /// fade origins without cloning all the takes and paths outside it.
+    pub(crate) fn assemble_episode_range(
+        &self,
+        range: Option<std::ops::Range<i64>>,
+    ) -> (Vec<AssembledShot>, i64) {
         let Some(ep) = self.active_episode() else {
-            return Vec::new();
+            return (Vec::new(), 0);
         };
+        // Build one borrowed index per assembly. It disappears with the
+        // snapshot, so a relink never observes stale asset data. Keep the
+        // first matching row, just like Project::asset on older edits.
+        let mut media = std::collections::HashMap::with_capacity(self.assets.len());
+        for asset in &self.assets {
+            media.entry(asset.id.as_str()).or_insert(asset);
+        }
+        let lookup = |take: &Take| media.get(take.asset_id.as_str()).copied().cloned();
         let mut out = Vec::new();
         let mut cursor = 0i64;
         for scene in &ep.scenes {
             for shot in &scene.shots {
-                let pic_take = shot
+                let picture = shot
                     .active_picture_id
                     .as_deref()
-                    .and_then(|id| shot.picture_takes.iter().find(|t| t.id == id))
-                    .cloned();
-                let pic_asset = pic_take
-                    .as_ref()
-                    .and_then(|t| self.asset(&t.asset_id))
-                    .cloned();
-
-                let voice_take = shot
+                    .and_then(|id| shot.picture_takes.iter().find(|t| t.id == id));
+                let voice = shot
                     .active_voice_id
                     .as_deref()
-                    .and_then(|id| shot.voice_takes.iter().find(|t| t.id == id))
-                    .cloned();
-                let voice_asset = voice_take
+                    .and_then(|id| shot.voice_takes.iter().find(|t| t.id == id));
+                let duration_us = picture
+                    .or(voice)
+                    .map(|t| t.trim_out_us.saturating_sub(t.trim_in_us).max(100_000))
+                    .unwrap_or_else(|| shot.fallback_duration_us.max(500_000));
+                let start = cursor;
+                cursor = cursor.saturating_add(duration_us);
+                if range
                     .as_ref()
-                    .and_then(|t| self.asset(&t.asset_id))
-                    .cloned();
-
-                let pic_dur = pic_take
-                    .as_ref()
-                    .map(|t| (t.trim_out_us - t.trim_in_us).max(100_000));
-                let voice_dur = voice_take
-                    .as_ref()
-                    .map(|t| (t.trim_out_us - t.trim_in_us).max(100_000));
-
-                // Picture duration drives the shot if present; otherwise voice or fallback.
-                let duration_us = match (pic_dur, voice_dur) {
-                    (Some(p), _) => p,
-                    (None, Some(v)) => v,
-                    (None, None) => shot.fallback_duration_us.max(500_000),
-                };
-
+                    .is_some_and(|r| r.is_empty() || start >= r.end || cursor <= r.start)
+                {
+                    continue;
+                }
                 out.push(AssembledShot {
                     shot_id: shot.id.clone(),
                     scene_number: scene.number,
@@ -309,17 +313,16 @@ impl Project {
                     title: shot.title.clone(),
                     dialogue_text: shot.dialogue_text.clone(),
                     subtitle_enabled: shot.subtitle_enabled,
-                    timeline_start_us: cursor,
+                    timeline_start_us: start,
                     duration_us,
-                    picture_take: pic_take,
-                    picture_asset: pic_asset,
-                    voice_take,
-                    voice_asset,
+                    picture_take: picture.cloned(),
+                    picture_asset: picture.and_then(lookup),
+                    voice_take: voice.cloned(),
+                    voice_asset: voice.and_then(lookup),
                 });
-                cursor += duration_us;
             }
         }
-        out
+        (out, cursor)
     }
 }
 
