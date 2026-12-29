@@ -10,6 +10,8 @@ import {
 import { freeze, produce } from "immer";
 import { placeBoard, type BoardSettings } from "../lib/boardPlacement";
 import { addImports, lastTakeNumber, type ShotAsset } from "../lib/folderImport";
+import { mediaIndex, validMedia } from "../lib/mediaManager";
+import { reuseSelection } from "../lib/mediaLibrary";
 import { validTrim, type SourceTrim } from "../lib/source";
 import type { DialogueChange } from "../lib/subtitles";
 import { trimPlan, type TrimRequest } from "../lib/trim";
@@ -279,6 +281,8 @@ interface WorkbenchState extends ShotSelection {
     settings: BoardSettings,
     assets: Asset[],
   ) => void;
+  reuseAsset: (id: string) => number;
+  forgetUnused: (ids: readonly string[]) => number;
   relinkAssets: (replacements: Asset[]) => void;
   relinkAsset: (id: string, replacement: Asset) => void;
   addBgmAssets: (assets: Asset[]) => void;
@@ -1142,6 +1146,47 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ...restoreSelection(next.project!, first, settings.destination === "scene" ? undefined : state),
       };
     }),
+
+  reuseAsset: (id) => {
+    const state = get();
+    const asset = indexAssets(state.project.assets).get(id);
+    if (!asset || state.busyLabel || !validMedia(asset) || asset.source_path.startsWith("offline://"))
+      return 0;
+    const { jobs } = reuseSelection(state.project, state.selectedShotIds, asset);
+    if (!jobs.length) return 0;
+    const before = assembleEpisode(state.project);
+    const next = mutateProject(state, "复用素材", (p) => addImports(p, jobs));
+    const project = next.project!;
+    // New takes in previously empty slots can shift later shots. Keep the
+    // editor on the same frame of the same shot whenever it still exists.
+    const after = assembleEpisode(project);
+    const at = before.findIndex((shot) => shot.timeline_start_us + shot.duration_us > state.playheadUs);
+    const playheadUs =
+      at < 0
+        ? episodeLength(after)
+        : after[at].timeline_start_us +
+          Math.min(state.playheadUs - before[at].timeline_start_us, after[at].duration_us - 1);
+    set({ ...next, ...restoreSelection(project, state.selectedShotId, { ...state, playheadUs }) });
+    return jobs.length;
+  },
+
+  forgetUnused: (ids) => {
+    if (!ids.length) return 0;
+    const state = get();
+    if (state.busyLabel) return 0;
+    const used = mediaIndex(state.project);
+    const remove = new Set(ids);
+    const kept = state.project.assets.filter((a) => used.has(a.id) || !remove.has(a.id));
+    const count = state.project.assets.length - kept.length;
+    // Never touch the filesystem. The media registry tracks both history stacks.
+    if (count)
+      set(
+        mutateProject(state, "移除未引用素材", (p) => {
+          p.assets = kept;
+        }),
+      );
+    return count;
+  },
 
   relinkAssets: (replacements) =>
     set((state) => {
