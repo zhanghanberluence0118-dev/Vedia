@@ -667,7 +667,14 @@
 .viewer-starter > div {
   width: min(420px, 100%);
 }
+.starter-launch {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
 .viewer-starter .vd-button {
+  min-width: 118px;
   border-radius: 9px;
   min-height: 36px;
   padding: 8px 17px;
@@ -702,6 +709,47 @@
 .starter-methods button svg {
   color: var(--muted);
 }
+.starter-resume {
+  display: flex;
+  margin-top: 17px;
+  background-color: var(--hover);
+  border-radius: 9px;
+}
+.starter-resume button {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  min-height: 38px;
+  color: var(--secondary);
+  font-size: 12px;
+  padding: 7px 10px;
+  gap: 6px;
+  border-radius: inherit;
+}
+.starter-resume button:hover:enabled {
+  color: var(--ink);
+  background-color: var(--hover);
+}
+.starter-resume button:first-child {
+  flex: 1;
+  min-width: 0;
+  padding-inline: 12px;
+}
+.starter-resume bdi {
+  color: var(--ink);
+  margin-inline: 4px auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.starter-resume time {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+.starter-resume + .starter-films {
+  border: 0;
+  padding-top: 0;
+  margin-top: 18px;
+}
 .starter-films {
   border-top: 1px solid var(--line);
   text-align: left;
@@ -730,8 +778,21 @@
   .viewer-starter p {
     margin-block: 7px;
   }
+  .starter-resume,
+  .starter-resume + .starter-films {
+    margin-top: 9px;
+  }
 }
-@container stage (height < 320px) or (width < 344px) {
+@container stage (width < 400px) {
+  .starter-resume:has(button + button) time {
+    display: none;
+  }
+}
+@container stage (height < 346px) or (width < 344px) {
+  .viewer-starter .vd-button {
+    min-width: 105px;
+    padding-inline: 12px;
+  }
   .viewer-starter {
     padding-inline: 0;
   }
@@ -759,7 +820,15 @@
     padding-inline: 8px;
   }
 }
-@container stage (height < 244px) {
+@container stage (height < 312px) {
+  .viewer-starter:has(.starter-resume) p {
+    display: none;
+  }
+  .viewer-starter:has(.starter-resume) .starter-methods {
+    margin-top: 4px;
+  }
+}
+@container stage (height < 280px) {
   .viewer-starter p {
     display: none;
   }
@@ -787,8 +856,18 @@
     margin-top: 6px;
   }
 }
+@container stage (height < 206px) {
+  .viewer-starter {
+    padding-block: 3px;
+  }
+  .starter-resume,
+  .starter-resume + .starter-films {
+    margin-top: 4px;
+  }
+}
 @media (pointer: coarse) {
   .viewer-starter .vd-button,
+  .starter-resume button,
   .starter-methods button {
     min-height: 40px;
   }

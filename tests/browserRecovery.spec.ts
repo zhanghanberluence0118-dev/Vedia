@@ -134,7 +134,7 @@ test("关闭前刷新最后一次修改，撤销、拒绝切换与确认新建�
   page.once("dialog", (d) => d.accept());
   await page.reload();
   await menu(page).click();
-  await expect(page.getByText("来不及停笔", { exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog").getByText("来不及停笔", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "恢复副本", exact: true }).click();
   await expect(name(page)).toHaveValue("来不及停笔");
   await menu(page).click();
@@ -201,4 +201,48 @@ test("没有本机存储权限时可正常浏览，首次编辑后才提示并�
   const [file] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
   expect(file.suggestedFilename()).toContain("单页工程");
   expect(errors).toEqual([]);
+});
+
+test("首屏从两份同名草稿中恢复最新版本，取消切换保留当前编辑", async ({ page }) => {
+  await page.goto("/");
+  const resume = page.getByRole("button", { name: /^恢复草稿/ });
+  const all = page.getByRole("button", { name: "查看全部 2 份草稿" });
+  const aspect = page.getByLabel("画幅比例", { exact: true });
+  await expect(name(page)).toBeVisible();
+  await expect(resume).toHaveCount(0);
+  const title = "海边的一天 · 同名工程 ".repeat(6).trim();
+  for (const ratio of ["16:9", "1:1"]) {
+    await name(page).fill(title);
+    await name(page).press("Enter");
+    await aspect.selectOption(ratio);
+    await flush(page);
+    await expect.poll(async () => (await inventory(page)).documents).toBe(ratio === "16:9" ? 1 : 2);
+    page.once("dialog", (d) => d.accept());
+    await page.reload();
+    await expect(resume).toContainText(title);
+  }
+  await expect(all).toBeVisible();
+  await expect(resume.locator("time")).toBeVisible();
+  await page.setViewportSize({ width: 340, height: 690 });
+  for (const action of [resume, all, page.getByRole("button", { name: "打开示例《末班车》" })]) {
+    await expect(action).toBeInViewport({ ratio: 0.98 });
+  }
+  await all.press("Enter");
+  const home = page.getByRole("dialog", { name: "工程管理" });
+  await expect(home.getByRole("button", { name: "恢复副本" })).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(home).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 780 });
+  await name(page).fill("另一个未存工程");
+  page.once("dialog", (d) => d.dismiss());
+  await resume.click();
+  await expect(name(page)).toHaveValue("另一个未存工程");
+  await expect(all).toBeVisible();
+  page.once("dialog", (d) => d.accept());
+  await resume.click();
+  await expect(name(page)).toHaveValue(title);
+  await expect(aspect).toHaveValue("1:1");
+  await expect(all).toHaveCount(0);
+  await expect.poll(async () => (await inventory(page)).names).toEqual([title, title]);
+  await expect(page.getByTitle("尚未保存")).toBeVisible();
 });

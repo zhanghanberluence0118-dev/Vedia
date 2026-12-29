@@ -30,9 +30,11 @@ import {
   saveProjectDialog,
 } from "../lib/api";
 import { flushSync } from "react-dom";
-import { restoreDraft, useRecovery, type Draft } from "../lib/recovery";
+import type { Draft } from "../lib/recovery";
+import { useProjectSession } from "./ProjectSession";
+import { isStarter } from "../lib/formats";
 import type { Project } from "../types/vedia";
-import { blankProject, useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useWorkbenchStore } from "../store/useWorkbenchStore";
 
 const loadReview = () => import("./ExportReview");
 const loadHome = () => import("./ProjectMenu");
@@ -53,7 +55,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   const dirty = saved !== project;
   const transfer = useBrowserTransfer();
   useDocumentInput(!isTauriEnv());
-  const recovery = useRecovery(project, dirty);
+  const { recovery, confirmReplace, replace: replaceDocument } = useProjectSession();
   const hasRecovery = recovery.drafts.length > 0;
   const showPanel = (panel: true | ProjectPanel) => {
     const state = useWorkbenchStore.getState();
@@ -85,7 +87,8 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   const setBusy = useWorkbenchStore((s) => s.setBusy);
 
   useEffect(() => {
-    if (hasRecovery) showToast("info", "有未保存的本机草稿，可从左上角的工程菜单恢复。");
+    if (hasRecovery && !isStarter(useWorkbenchStore.getState().project))
+      showToast("info", "有未保存的本机草稿，可从左上角的工程菜单恢复。");
   }, [hasRecovery, showToast]);
   useEffect(() => {
     if (recovery.failed) showToast("error", "本机恢复草稿不可用，请及时手动保存。");
@@ -135,48 +138,8 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     };
   }, [recovery.session]);
 
-  const confirmReplace = async () => {
-    const state = useWorkbenchStore.getState();
-    if (state.project === state.savedProject) return true;
-    const message = "当前工程有未保存的修改。切换后会放弃这些修改。";
-    if (!isTauriEnv()) return window.confirm(message);
-    setBusy("等待确认…");
-    try {
-      return await confirm(message, { kind: "warning", okLabel: "放弃修改", cancelLabel: "返回编辑" });
-    } finally {
-      setBusy(null);
-    }
-  };
   const replace = async (draft?: Draft) => {
-    const before = finishDocumentInput();
-    if (!before) return;
-    let pending: Awaited<ReturnType<typeof restoreDraft>> | null = null;
-    let restoring = false;
-    try {
-      if (!(await confirmReplace())) return;
-      if (draft) {
-        restoring = true;
-        setBusy("正在恢复本机草稿…");
-        pending = await restoreDraft(draft);
-      }
-      if (useWorkbenchStore.getState().project !== before.project) {
-        showToast("info", "工程有新修改，已停止切换。");
-        return;
-      }
-      const next = pending?.project ?? blankProject();
-      recovery.switchDocument(draft);
-      loadProject(next, null, !!draft);
-      pending = null;
-      setMenu(false);
-      const missing = draft && !isTauriEnv() ? offlineIds(next).length : 0;
-      if (missing) showToast("info", "已恢复副本，" + missing + " 项素材需要在素材管理中重新连接。");
-      else showToast("success", draft ? "已恢复副本，请保存到文件。" : "已新建空白工程");
-    } catch (err) {
-      showToast("error", errorMessage(err));
-    } finally {
-      pending?.release();
-      if (restoring) setBusy(null);
-    }
+    if (await replaceDocument(draft)) setMenu(false);
   };
   const openExample = async (id: ExampleId = "last-train") => {
     const state = finishDocumentInput();

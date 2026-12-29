@@ -55,6 +55,7 @@ test("竖屏窄窗首屏可同时看到两个样片和分镜入口，拆图可�
     "打开示例《晚潮》",
     "打开示例《末班车》",
     "导入画面",
+    "打开工程",
     "批量导分镜",
     "拆分分镜图",
   ]) {
@@ -67,4 +68,32 @@ test("竖屏窄窗首屏可同时看到两个样片和分镜入口，拆图可�
   await expect(page.getByRole("dialog", { name: "工程管理" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("首屏直接打开工程，取消丢弃时保留编辑，再次选择后才切换", async ({ page }, info) => {
+  page.on("filechooser", () => {});
+  await page.goto("/?example=late-tide");
+  const name = page.getByLabel("工程名称");
+  await expect(name).toHaveValue("晚潮");
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.keyboard.press("Control+s"),
+  ]);
+  const saved = info.outputPath("tide.vedia.zip");
+  await download.saveAs(saved);
+  await page.goto("/");
+  await name.fill("手头工程");
+  const open = page.getByRole("button", { name: "打开工程", exact: true });
+  for (const accept of [false, true]) {
+    const [picker] = await Promise.all([page.waitForEvent("filechooser"), open.click()]);
+    const prompt = page.waitForEvent("dialog");
+    await picker.setFiles(saved);
+    const confirmation = await prompt;
+    expect(confirmation.message()).toContain("未保存");
+    if (accept) await confirmation.accept();
+    else await confirmation.dismiss();
+    await expect(name).toHaveValue(accept ? "晚潮" : "手头工程");
+  }
+  await expect(open).toHaveCount(0);
+  await expect(page.getByTitle("尚未保存")).toHaveCount(0);
 });

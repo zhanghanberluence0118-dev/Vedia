@@ -6,26 +6,16 @@ import {
   type PointerEvent,
   type SyntheticEvent,
 } from "react";
-import {
-  Aperture,
-  CircleAlert,
-  FileSpreadsheet,
-  Grid2X2,
-  Film,
-  ImagePlus,
-  LoaderCircle,
-  Plus,
-} from "lucide-react";
+import { Aperture, CircleAlert, Film, ImagePlus, LoaderCircle, Plus } from "lucide-react";
 import { usePreviewVideoRef } from "../lib/browserMediaVideo";
 import { importShotMedia } from "../lib/drop";
-import { runWorkbenchCommand } from "../lib/commands";
 import { videoPosition } from "../lib/monitor";
 import type { usePreviewMedia } from "../lib/preview";
 import { isStarter } from "../lib/formats";
 import { frameUs } from "../lib/time";
 import { useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
 import type { AssembledShot } from "../types/vedia";
-import { ExampleCovers } from "./ExampleCovers";
+import { StartFrame } from "./StartFrame";
 import { ShotStill } from "./ShotReel";
 import { clearIdleMedia, syncMedia } from "./AudioClip";
 import { ProgramCutFrame } from "./ProgramCutFrame";
@@ -33,43 +23,6 @@ import { ProgramCutFrame } from "./ProgramCutFrame";
 type Preview = ReturnType<typeof usePreviewMedia>;
 type Shot = AssembledShot;
 export type ViewScale = 1 | 2 | 4;
-
-function StartFrame({ shot }: { shot: Shot }) {
-  const busy = useStore((s) => !!s.busyLabel);
-  return (
-    <div className="viewer-starter">
-      <div>
-        <button
-          className="vd-button is-primary"
-          disabled={busy}
-          onClick={() => void importShotMedia(shot.shot_id, "picture", true)}
-        >
-          <Plus size={17} />
-          导入画面
-        </button>
-        <p>或将视频和图片拖到这里</p>
-        <div className="starter-methods">
-          <button disabled={busy} onClick={() => runWorkbenchCommand("import-script")}>
-            <FileSpreadsheet size={15} />
-            批量导分镜
-          </button>
-          <button disabled={busy} onClick={() => runWorkbenchCommand("import-board")}>
-            <Grid2X2 size={15} />
-            拆分分镜图
-          </button>
-        </div>
-        <div className="starter-films">
-          <h3>试剪样片</h3>
-          <ExampleCovers
-            welcome
-            open={(id) => runWorkbenchCommand(id === "late-tide" ? "project-tide" : "project-example")}
-            disabled={busy}
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
 
 function EmptyFrame({ shot }: { shot: Shot | null }) {
   const busy = useStore((s) => !!s.busyLabel);
