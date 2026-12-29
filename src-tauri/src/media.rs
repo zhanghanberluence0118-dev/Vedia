@@ -518,7 +518,7 @@ fn run_process(
         .stdout(stdout)
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| VediaError::io("启动 FFmpeg 导出", e))?;
+        .map_err(|e| VediaError::io("启动媒体导出工具", e))?;
     let stdout = child.stdout.take();
     let mut stderr = child.stderr.take().unwrap();
     let mut errors = Vec::new();
@@ -571,7 +571,7 @@ fn run_process(
                 Err(e) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(VediaError::io("等待 FFmpeg", e));
+                    return Err(VediaError::io("完成媒体导出", e));
                 }
             }
         }
