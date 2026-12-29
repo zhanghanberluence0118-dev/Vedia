@@ -1,6 +1,6 @@
 import type { Asset, AssetKind } from "../types/vedia";
 import { uid } from "./time";
-import { mountFrameDecoder } from "./browserMediaFrame";
+import { drawDecodedFrame, frameRetryMs, mountFrameDecoder } from "./browserMediaFrame";
 import { waveform } from "./browserMediaWaveform";
 import { verifyWebmDuration } from "./browserMediaWebm";
 
@@ -37,6 +37,8 @@ export async function mediaSource(file: File, kind: AssetKind) {
   if (!type) throw new Error("内容与所选类型不符，请选择本地媒体文件。");
   return file.type === type ? file : file.slice(0, file.size, type);
 }
+
+const posterTime = (video: HTMLVideoElement) => Math.min(1, video.duration / 5);
 
 function waitForMedia(el: HTMLMediaElement | HTMLImageElement, url: string, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -75,9 +77,8 @@ function waitForMedia(el: HTMLMediaElement | HTMLImageElement, url: string, sign
           if (!el.videoWidth || !el.videoHeight) return fail();
           if (!sampled) {
             sampled = true;
-            const at = Math.min(1, el.duration / 5);
             try {
-              el.currentTime = at;
+              el.currentTime = posterTime(el);
             } catch {
               return fail();
             }
@@ -110,7 +111,7 @@ async function poster(
   width: number,
   height: number,
   signal: AbortSignal,
-  draw: (ctx: CanvasRenderingContext2D) => void,
+  draw: (ctx: CanvasRenderingContext2D, attempt: number) => void | boolean,
   type = "image/png",
 ) {
   if (signal.aborted) return null;
@@ -118,16 +119,29 @@ async function poster(
   canvas.width = width;
   canvas.height = height;
   let cancel: (() => void) | undefined;
+  let retry: number | undefined;
   try {
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
-    draw(ctx);
-    return await new Promise<Blob | null>((resolve) => {
+    return await new Promise<Blob | null>((resolve, reject) => {
       cancel = () => resolve(null);
       signal.addEventListener("abort", cancel, { once: true });
-      canvas.toBlob(resolve, type, 0.84);
+      const sample = (attempt: number) => {
+        if (signal.aborted) return resolve(null);
+        try {
+          if (draw(ctx, attempt) === false) {
+            const delay = frameRetryMs[attempt];
+            if (delay == null) return resolve(null);
+            retry = window.setTimeout(() => sample(attempt + 1), delay);
+          } else canvas.toBlob(resolve, type, 0.84);
+        } catch (error) {
+          reject(error);
+        }
+      };
+      sample(0);
     });
   } finally {
+    window.clearTimeout(retry);
     if (cancel) signal.removeEventListener("abort", cancel);
     canvas.width = canvas.height = 0;
   }
@@ -150,7 +164,10 @@ async function picture(
     w,
     h,
     signal,
-    (ctx) => ctx.drawImage(el, 0, 0, w, h),
+    (ctx, attempt) =>
+      el instanceof HTMLVideoElement
+        ? drawDecodedFrame(el, ctx, posterTime(el) * 1e6, attempt)
+        : ctx.drawImage(el, 0, 0, w, h),
     el instanceof HTMLVideoElement || file.type === "image/jpeg" ? "image/jpeg" : "image/png",
   );
 }

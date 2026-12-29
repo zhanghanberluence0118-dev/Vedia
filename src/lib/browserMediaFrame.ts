@@ -18,3 +18,47 @@ export function mountFrameDecoder(video: HTMLVideoElement): () => void {
     host.remove();
   };
 }
+
+export const frameRetryMs = [4, 12, 32, 64] as const;
+
+// A seeked event may precede the new picture. Check and paint a single
+// immutable snapshot, then release it before the next seek or retry.
+export function drawDecodedFrame(
+  video: HTMLVideoElement,
+  context: CanvasRenderingContext2D,
+  targetUs: number,
+  attempt: number,
+  rect = { x: 0, y: 0, width: context.canvas.width, height: context.canvas.height },
+) {
+  if (video.readyState < 2 || video.seeking) return false;
+  const { x, y, width, height } = rect;
+  const paint = (source: HTMLVideoElement | VideoFrame) => {
+    context.drawImage(source, x, y, width, height);
+    // An empty read would flatten to black in JPEG. Real black is opaque.
+    if (context.getImageData(x + width / 2, y + height / 2, 1, 1).data[3]) return true;
+    const pixels = context.getImageData(x, y, Math.max(1, width), Math.max(1, height)).data;
+    for (let i = 3; i < pixels.length; i += 4) if (pixels[i]) return true;
+    return false;
+  };
+  if (typeof VideoFrame === "function") {
+    let frame: VideoFrame | undefined;
+    try {
+      frame = new VideoFrame(video);
+      if (frame.duration && frame.timestamp + frame.duration < targetUs - 200) return false;
+      // WebKit may omit duration. Allow genuinely held frames to settle.
+      if (!frame.duration && frame.timestamp + 50_000 < targetUs && attempt < 3) return false;
+      return paint(frame);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "InvalidStateError") return false;
+      // Some browser versions expose VideoFrame but cannot construct it
+      // from a video element or use it as a canvas source.
+      const unsupported =
+        error instanceof TypeError ||
+        (error instanceof DOMException && error.name === "NotSupportedError");
+      if (!unsupported) throw error;
+    } finally {
+      frame?.close();
+    }
+  }
+  return attempt >= 2 && paint(video);
+}
