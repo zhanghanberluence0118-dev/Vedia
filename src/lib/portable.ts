@@ -142,7 +142,7 @@ export async function packPortable(
     bytes += blob.size;
     if (bytes > MAX_ARCHIVE) tooLarge();
     const hint = thumbnail ? url : label;
-    const ext = mediaExtension(hint, blob.type, kind);
+    const ext = mediaExtension(hint, blob.type, kind, url);
     source.path = mediaPath(files.size, label, ext, thumbnail);
     files.set(source.path, blob);
     await job.advance(source.path, 0, true);
@@ -164,7 +164,7 @@ export async function packPortable(
   return writeZip(files, copy.updated_at, job);
 }
 
-function openDocument(text: string, files: ReadonlyMap<string, Blob>): Project {
+function openDocument(text: string, files: ReadonlySet<string>): Project {
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -175,8 +175,7 @@ function openDocument(text: string, files: ReadonlyMap<string, Blob>): Project {
   const used = new Set<string>();
   function attach(path: string, kind: AssetKind) {
     checkPath(path);
-    const file = files.get(path);
-    if (!file) badZip("工程说明引用的「" + path + "」不在包内");
+    if (!files.has(path)) badZip("工程说明引用的「" + path + "」不在包内");
     if (!mediaType(path)?.startsWith(kind + "/")) badZip("「" + path + "」的格式与素材类型不符");
     used.add(path);
   }
@@ -184,8 +183,7 @@ function openDocument(text: string, files: ReadonlyMap<string, Blob>): Project {
     attach(asset.source_path, asset.kind);
     if (asset.thumbnail_path) attach(asset.thumbnail_path, "image");
   }
-  for (const path of files.keys())
-    if (!used.has(path)) badZip("存在工程说明未登记的文件「" + path + "」");
+  for (const path of files) if (!used.has(path)) badZip("存在工程说明未登记的文件「" + path + "」");
   return data;
 }
 

@@ -115,6 +115,9 @@ test("路径不能越出 media、混用分隔符、伪装为系统文件或携�
     "media/a:@.png",
     "media/\u0000@.png",
     "media/\u202e@.png",
+    "media/\ufeff@.png",
+    "media/\u200d..\u200d/@.png",
+    "media/\u200c.hidden/@.png",
     "media/.hidden/@.png",
     "media/dir./@.png",
     "media/@.html",
@@ -138,6 +141,7 @@ test("精确、大小写、Unicode 兼容字形和文件目录冲突均拒绝", 
     ["media/@.png", "media/@.png"],
     ["media/Abc@.png", "media/aBc@.PNG"],
     ["media/oﬃce@.png", "media/office@.png"],
+    ["media/o\u200c@.png", "media/o\u200d@.png"],
   ]) {
     const changed = bytes.slice();
     const { rename, rows } = inspect(changed);
@@ -210,4 +214,49 @@ test("清单校验不接受非法 JSON、未知工程版本、失效编号、错
     edit(doc);
     await expect(unpackPortable(await stored(doc))).rejects.toThrow(pattern);
   }
+});
+
+test("超过 1 MiB 的目录、清单均按块读取，末条记录损坏也能识别", async () => {
+  const doc = project();
+  doc.assets = Array.from({ length: 4200 }, (_, i) => ({
+    ...source(i),
+    source_path: "media/" + i + "-" + "a".repeat(200) + ".png",
+  }));
+  const files = new Map<string, Blob>([[MANIFEST, new Blob([JSON.stringify(doc)])]]);
+  for (const asset of doc.assets) files.set(asset.source_path, new Blob(["sample"]));
+  const zip = await writeZip(files, doc.updated_at, new PortableJob({}));
+  const trailer = new DataView(await zip.slice(-22).arrayBuffer());
+  const limit = 1024 * 1024;
+  expect(trailer.getUint32(12, true)).toBeGreaterThan(limit);
+  expect(files.get(MANIFEST)!.size).toBeGreaterThan(limit);
+  class Chunked extends Blob {
+    override slice(start?: number, end?: number, type?: string) {
+      return new Chunked([super.slice(start, end, type)], { type });
+    }
+    override arrayBuffer() {
+      if (this.size > limit) throw new Error("oversize read");
+      return super.arrayBuffer();
+    }
+  }
+  const read = await unpackPortable(new Chunked([zip]));
+  expect(read.files.size).toBe(doc.assets.length);
+  const last = doc.assets.at(-1)!.source_path;
+  expect(await read.files.get(last)!.text()).toBe("sample");
+  const changed = new Chunked([zip.slice(0, -23), new Uint8Array([0xff]), zip.slice(-22)]);
+  await expect(unpackPortable(changed)).rejects.toThrow(/UTF-8/);
+});
+
+test("最后一份素材校验失败时进度不会提前显示全部通过", async () => {
+  const bytes = await fixture();
+  const last = inspect(bytes).rows.at(-1)!;
+  bytes[last.data] ^= 1;
+  let complete = false;
+  await expect(
+    unpackPortable(new Blob([bytes]), {
+      onProgress: (p) => {
+        if (p.filesDone === p.filesTotal) complete = true;
+      },
+    }),
+  ).rejects.toThrow(/CRC32/);
+  expect(complete).toBe(false);
 });

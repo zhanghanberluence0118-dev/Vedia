@@ -48,6 +48,7 @@ export class PortableJob {
   }
 
   private report() {
+    this.check();
     this.options.onProgress?.({ ...this.progress });
     this.check();
   }

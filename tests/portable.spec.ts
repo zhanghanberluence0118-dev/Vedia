@@ -173,6 +173,24 @@ test("空分镜工程可备份，缺少缩略图时保留原件，缺失或为�
   );
 });
 
+test("读取异步素材期间项目仍可编辑，保留保存开始时的名称和原始格式", async () => {
+  const project = await mediaBin([
+    { ...image(1), file_name: "夜间 👨‍👩‍👦", source_path: "media/night.PNG", thumbnail_path: null },
+  ]);
+  const original = project.name;
+  const pending = packPortable(project, async (path) => {
+    expect(path).toBe("media/night.PNG");
+    return new Blob(["image"]);
+  });
+  project.name = "新版本";
+  project.assets.length = 0;
+  const out = await unpackPortable(await pending);
+  expect(out.project.name).toBe(original);
+  expect(out.project.assets[0].source_path).toMatch(/夜间 👨‍👩‍👦\.png$/);
+  expect(project.name).toBe("新版本");
+  expect(project.assets).toHaveLength(0);
+});
+
 test("打包和打开只分块读取媒体，体积超限时不读原片", async () => {
   let largest = 0;
   class BoundedBlob extends Blob {

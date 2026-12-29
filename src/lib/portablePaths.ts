@@ -41,8 +41,7 @@ const types = new Map(
     caf: "audio/x-caf",
   }),
 );
-const invalid =
-  /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u2215\ud800-\udfff<>:"/\\|?*%#]/u;
+const invalid = /[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}\u200b\u2215\ufeff\ud800-\udfff<>:"/\\|?*%#]/u;
 const device = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9])(?:\s*\.|$)/i;
 const encoder = new TextEncoder();
 
@@ -55,9 +54,13 @@ export function mediaType(path: string) {
   return types.get(extension(path));
 }
 
-export function mediaExtension(file: string, type: string, kind: AssetKind) {
-  const candidate = extension(file);
-  if (types.get(candidate)?.startsWith(kind + "/")) return candidate;
+export function mediaExtension(file: string, type: string, kind: AssetKind, source: string) {
+  // Renamed takes can have descriptive labels without an extension. A
+  // relative source path still identifies the original even for untyped Blobs.
+  for (const hint of [file, source]) {
+    const candidate = extension(hint);
+    if (types.get(candidate)?.startsWith(kind + "/")) return candidate;
+  }
   const mime = type.split(";")[0].trim().toLowerCase();
   for (const [ext, known] of types) if (known === mime && known.startsWith(kind + "/")) return ext;
   if (kind === "audio" && mime === "audio/x-wav") return "wav";
@@ -87,8 +90,13 @@ export function mediaPath(index: number, file: string, ext: string, thumbnail: b
   );
 }
 
-// Validate the spelling used on disk and the forms a different filesystem
-// may fold together. The desktop reader resolves relative paths only in media/.
+// Some filesystems ignore joining characters and variation selectors in
+// comparisons. Keep them in emoji names, but guard their folded form too.
+function folded(path: string) {
+  return path.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "");
+}
+
+// The desktop reader resolves relative paths only inside media/.
 export function checkPath(path: string) {
   if (path === MANIFEST) return;
   if (!path.startsWith("media/") || encoder.encode(path).length > MAX_NAME)
@@ -96,9 +104,10 @@ export function checkPath(path: string) {
   const parts = path.split("/");
   if (parts.length > 8) badZip("素材目录层级过多");
   for (const actual of parts) {
-    const part = actual.normalize("NFKC");
+    const part = folded(actual);
     if (
       !part ||
+      invalid.test(actual) ||
       invalid.test(part) ||
       part.startsWith(".") ||
       /[. ]$/.test(part) ||
@@ -111,5 +120,5 @@ export function checkPath(path: string) {
 }
 
 export function pathKey(path: string) {
-  return path.normalize("NFKC").toUpperCase();
+  return folded(path).toUpperCase();
 }

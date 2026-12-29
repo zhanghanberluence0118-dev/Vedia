@@ -22,6 +22,7 @@ const UTF8 = 0x0800;
 const MAX_DIRECTORY = 16 * 1024 * 1024;
 const BLOCK = 1024 * 1024;
 const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
   for (let i = 0; i < 8; i++) n = (n >>> 1) ^ (n & 1 ? 0xedb88320 : 0);
   return n;
@@ -56,11 +57,12 @@ async function checksum(
     }
     for (let i = 0; i < data.length; i++) crc = (crc >>> 8) ^ crcTable[(crc ^ data[i]) & 255];
     if (document && expected) document.set(data, offset === 0 ? 0 : offset - expected.header.length);
-    await job.advance(name, data.length, offset + length === blob.size);
+    const done = offset + length === blob.size;
+    if (done && expected && (crc ^ 0xffff_ffff) >>> 0 !== expected.crc)
+      badZip("「" + name + "」的 CRC32 校验失败，文件可能已损坏");
+    await job.advance(name, data.length, done);
   }
-  const value = (crc ^ 0xffff_ffff) >>> 0;
-  if (expected && value !== expected.crc) badZip("「" + name + "」的 CRC32 校验失败，文件可能已损坏");
-  return value;
+  return (crc ^ 0xffff_ffff) >>> 0;
 }
 
 function stamp(date: string) {
@@ -88,6 +90,7 @@ export async function writeZip(files: ReadonlyMap<string, Blob>, updated: string
     offset = 0,
     size = 0;
   for (const [name, blob] of files) {
+    if (entries.length % 128 === 0) await job.checkpoint();
     checkPath(name);
     const path = encoder.encode(name);
     if (!blob.size) throw new Error("「" + name + "」没有内容。");
@@ -142,7 +145,7 @@ export async function writeZip(files: ReadonlyMap<string, Blob>, updated: string
 
 function decodeUtf8(bytes: Uint8Array, label: string) {
   try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    return decoder.decode(bytes);
   } catch {
     badZip(label + "不是有效的 UTF-8 文本");
   }
@@ -162,15 +165,26 @@ async function directory(blob: Blob, job: PortableJob) {
     badZip("文件数量异常，不支持分卷或 ZIP64");
   if (start + size !== blob.size - TRAILER) badZip("文件目录越界或不完整");
   directorySize(size, count);
-  const bytes = await job.read(blob, start, size, "ZIP 文件目录");
-  const view = new DataView(bytes.buffer);
+  const windowAt = (n: number) => job.read(blob, start + n, Math.min(BLOCK, size - n), "ZIP 文件目录");
+  let bytes = await windowAt(0);
+  let view = new DataView(bytes.buffer);
   const entries: Entry[] = [];
   const names = new Set<string>();
   const folders = new Set<string>();
-  let p = 0;
+  const media = new Set<string>();
+  let base = 0,
+    p = 0;
   for (let i = 0; i < count; i++) {
     if (i % 128 === 0) await job.checkpoint();
-    if (p + RECORD > size || view.getUint32(p, true) !== CENTRAL) badZip("文件目录损坏");
+    // If the next record could cross a block boundary, slide the window
+    // to that record. Even the largest directory needs only one block live.
+    if (p + RECORD + MAX_NAME > bytes.length && base + bytes.length < size) {
+      base += p;
+      p = 0;
+      bytes = await windowAt(base);
+      view = new DataView(bytes.buffer);
+    }
+    if (p + RECORD > bytes.length || view.getUint32(p, true) !== CENTRAL) badZip("文件目录损坏");
     const version = view.getUint16(p + 6, true);
     const flags = view.getUint16(p + 8, true);
     const method = view.getUint16(p + 10, true);
@@ -182,7 +196,7 @@ async function directory(blob: Blob, job: PortableJob) {
       badZip("仅支持未加密、无压缩的 Vedia 工程包");
     if (!length || view.getUint32(p + 20, true) !== length || length > MAX_ARCHIVE)
       badZip("文件为空或压缩前后大小不一致");
-    if (!nameLength || nameLength > MAX_NAME || p + RECORD + nameLength > size)
+    if (!nameLength || nameLength > MAX_NAME || p + RECORD + nameLength > bytes.length)
       badZip("文件名过长或目录不完整");
     if (view.getUint32(p + 30, true) || view.getUint16(p + 34, true))
       badZip("不支持扩展字段、分卷或单项注释");
@@ -194,6 +208,7 @@ async function directory(blob: Blob, job: PortableJob) {
     const name = decodeUtf8(path, "文件名");
     checkPath(name);
     if (name === MANIFEST) checkManifestSize(length);
+    else media.add(name);
     const key = pathKey(name);
     if (names.has(key) || folders.has(key)) badZip("存在重复文件或名称冲突");
     for (let j = key.indexOf("/"); j >= 0; j = key.indexOf("/", j + 1)) {
@@ -215,7 +230,7 @@ async function directory(blob: Blob, job: PortableJob) {
     });
     p += RECORD + nameLength;
   }
-  if (p !== size) badZip("目录中的文件数量与实际不一致");
+  if (base + p !== size) badZip("目录中的文件数量与实际不一致");
   // No hidden prefix, unlisted gaps, overlapping entries or data descriptors.
   entries.sort((a, b) => a.offset - b.offset);
   let next = 0,
@@ -226,15 +241,15 @@ async function directory(blob: Blob, job: PortableJob) {
     total += entry.size;
   }
   if (next !== start) badZip("文件大小越界或目录位置异常");
-  return { entries, total };
+  return { entries, total, media };
 }
 
 export async function readZip<T>(
   blob: Blob,
   job: PortableJob,
-  validate: (text: string, files: ReadonlyMap<string, Blob>) => T,
+  validate: (text: string, files: ReadonlySet<string>) => T,
 ) {
-  const { entries, total } = await directory(blob, job);
+  const { entries, total, media } = await directory(blob, job);
   const manifest = entries.find((entry) => entry.name === MANIFEST);
   if (!manifest) badZip("缺少根目录下的 " + MANIFEST);
   job.start("unpack", total, entries.length);
@@ -244,15 +259,13 @@ export async function readZip<T>(
   await checksum(record(manifest), manifest.name, job, manifest, document);
 
   // Reject missing and orphaned references before scanning large videos.
+  const project = validate(decodeUtf8(document, "工程说明"), media);
   const files = new Map<string, Blob>();
   for (const entry of entries) {
     if (entry === manifest) continue;
+    await checksum(record(entry), entry.name, job, entry);
     const start = entry.offset + entry.header.length;
     files.set(entry.name, blob.slice(start, start + entry.size, mediaType(entry.name)));
-  }
-  const project = validate(decodeUtf8(document, "工程说明"), files);
-  for (const entry of entries) {
-    if (entry !== manifest) await checksum(record(entry), entry.name, job, entry);
   }
   job.check();
   return { project, files };
