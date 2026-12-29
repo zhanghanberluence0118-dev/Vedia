@@ -96,3 +96,33 @@ test("过期目标、同值编辑不产生假历史或清除重做", () => {
   get().redo();
   expect(sceneOf(get().project).shots[1].title).toBe("改名");
 });
+
+test("读入、另存与恢复只发布一致的保存状态，已过期的保存不能标净新修改", () => {
+  populated(8);
+  const first = get().project;
+  const opened = structuredClone(first);
+  const states: Array<[string | null, boolean]> = [];
+  const stop = useWorkbenchStore.subscribe((state) => {
+    states.push([state.projectPath, state.savedProject === state.project]);
+  });
+  try {
+    get().loadProject(opened, "/project/edit.vedia.json");
+    expect(states).toEqual([["/project/edit.vedia.json", true]]);
+    get().updateProjectMeta({ name: "成片" });
+    const snapshot = get().project;
+    get().markSaved(snapshot, "/project/final.vedia.json");
+    get().updateProjectMeta({ name: "成片 2" });
+    const n = states.length;
+    get().markSaved(first, "/project/old.vedia.json");
+    expect(states).toHaveLength(n);
+    expect(states.at(-1)).toEqual(["/project/final.vedia.json", false]);
+    get().undo();
+    expect(get().project).toBe(snapshot);
+    expect(states.at(-1)).toEqual(["/project/final.vedia.json", true]);
+    get().loadProject(structuredClone(snapshot), null, true);
+    expect(states.at(-1)).toEqual([null, false]);
+    expect(get().savedProject).toBeNull();
+  } finally {
+    stop();
+  }
+});

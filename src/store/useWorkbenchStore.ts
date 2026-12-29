@@ -213,6 +213,9 @@ export interface BusyAction {
 interface WorkbenchState extends ShotSelection {
   project: Project;
   projectPath: string | null;
+  // Publish the save point in the same revision as the opened document.
+  // Undo/redo compares identity against this snapshot, not the file name.
+  savedProject: Project | null;
   playheadUs: number;
   isPlaying: boolean;
   /** Audition a new take with up to one second from each neighbor. */
@@ -252,8 +255,8 @@ interface WorkbenchState extends ShotSelection {
   duplicateShots: (ids: string[]) => void;
   deleteShots: (ids: string[]) => void;
 
-  loadProject: (project: Project, path: string | null) => void;
-  setProjectPath: (path: string | null) => void;
+  loadProject: (project: Project, path: string | null, restored?: boolean) => void;
+  markSaved: (snapshot: Project, path: string | null) => void;
   updateProjectMeta: (patch: { name?: string; aspect?: string; fps?: string }) => void;
 
   undo: () => void;
@@ -466,6 +469,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   editGroup: null,
   finishEditing: () => set((s) => (s.editGroup ? { editGroup: null } : s)),
   projectPath: null,
+  savedProject: initialProject,
   ...singleShot(initialShotId),
   playheadUs: 0,
   isPlaying: false,
@@ -600,16 +604,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return selected.selectedShotId ? { ...selected, editGroup: null, loopRange: null } : state;
     }),
 
-  loadProject: (project, path) => {
+  loadProject: (project, path, restored = false) => {
     set({
       ...restoreSelection(freeze(project, true), null),
       projectPath: path,
+      savedProject: restored ? null : project,
+      toast: null,
       undoStack: [],
       redoStack: [],
     });
   },
 
-  setProjectPath: (projectPath) => set({ projectPath }),
+  markSaved: (snapshot, projectPath) =>
+    set((state) =>
+      state.project === snapshot ? { savedProject: snapshot, projectPath, editGroup: null } : state,
+    ),
 
   updateProjectMeta: (patch) =>
     set((state) =>

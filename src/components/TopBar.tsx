@@ -40,7 +40,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   const [review, setReview] = useState<DeliveryFormat | null>(null);
   const web = useReviewDelivery();
   const project = useWorkbenchStore((s) => s.project);
-  const [saved, setSaved] = useState<Project | null>(project);
+  const saved = useWorkbenchStore((s) => s.savedProject);
   const [menu, setMenu] = useState(false);
   const dirty = saved !== project;
   const transfer = useBrowserTransfer();
@@ -75,7 +75,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   const busyLabel = useWorkbenchStore((s) => s.busyLabel);
 
   const loadProject = useWorkbenchStore((s) => s.loadProject);
-  const setProjectPath = useWorkbenchStore((s) => s.setProjectPath);
+  const markSaved = useWorkbenchStore((s) => s.markSaved);
   const showToast = useWorkbenchStore((s) => s.showToast);
   const setBusy = useWorkbenchStore((s) => s.setBusy);
 
@@ -95,7 +95,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
         event.preventDefault();
         return;
       }
-      if (state.project === saved) return;
+      if (state.project === state.savedProject) return;
       prompting = true;
       try {
         if (
@@ -117,10 +117,11 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     return () => {
       void subscription.then((stop) => stop());
     };
-  }, [saved, recovery.session]);
+  }, [recovery.session]);
 
   const confirmReplace = async () => {
-    if (!dirty) return true;
+    const state = useWorkbenchStore.getState();
+    if (state.project === state.savedProject) return true;
     const message = "当前工程有未保存的修改。切换后会放弃这些修改。";
     return isTauriEnv()
       ? await confirm(message, { kind: "warning", okLabel: "放弃修改", cancelLabel: "返回编辑" })
@@ -144,11 +145,12 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
       }
       const next = pending?.project ?? blankProject();
       recovery.switchDocument(draft);
-      loadProject(next, null);
+      loadProject(next, null, !!draft);
       pending = null;
-      setSaved(draft ? null : next);
       setMenu(false);
-      showToast("success", draft ? "已恢复副本，请保存到文件。" : "已新建空白工程");
+      const missing = draft && !isTauriEnv() ? offlineIds(next).length : 0;
+      if (missing) showToast("info", "已恢复副本，" + missing + " 项素材需要在素材管理中重新连接。");
+      else showToast("success", draft ? "已恢复副本，请保存到文件。" : "已新建空白工程");
     } catch (err) {
       showToast("error", errorMessage(err));
     } finally {
@@ -171,7 +173,6 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
       }
       recovery.switchDocument();
       loadProject(next, null);
-      setSaved(next);
     } catch (err) {
       showToast("error", "示例打开失败。" + errorMessage(err));
     } finally {
@@ -208,7 +209,6 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
           recovery.switchDocument();
           loadProject(next.project, null);
           adopted = true;
-          setSaved(next.project);
           if (offline)
             showToast("info", "已打开工程，" + offline + " 项素材需要在素材管理中重新连接。");
           else showToast("success", "已打开「" + next.project.name + "」");
@@ -228,7 +228,6 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
       }
       recovery.switchDocument();
       loadProject(res.project, res.path);
-      setSaved(res.project);
       showToast("success", "已打开「" + res.project.name + "」");
     } catch (err) {
       showToast("error", "打开失败。" + errorMessage(err));
@@ -256,11 +255,11 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
         showToast(
           "info",
           "已开始下载「" + file + "」",
-          snapshot !== saved
+          snapshot !== state.savedProject
             ? {
                 project: snapshot,
                 label: "已收到文件",
-                run: () => setSaved(snapshot),
+                run: () => markSaved(snapshot, null),
               }
             : undefined,
         );
@@ -273,8 +272,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
           showToast("info", "已保存先前版本，最新修改尚未保存。");
           return;
         }
-        setProjectPath(res.path);
-        setSaved(snapshot);
+        markSaved(snapshot, res.path);
         showToast("success", "已保存到 " + res.path);
       }
     } catch (err) {
