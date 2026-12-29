@@ -5,7 +5,7 @@
 type View = DataView<ArrayBuffer>;
 export type FrameAnchor = (seconds: number) => number;
 
-function box(view: View, at = 0, limit = view.byteLength) {
+export function box(view: View, at = 0, limit = view.byteLength) {
   if (at + 8 > view.byteLength) return;
   const size = view.getUint32(at);
   const start = at + (size === 1 ? 16 : 8);
@@ -17,7 +17,7 @@ function box(view: View, at = 0, limit = view.byteLength) {
   return { type, start, end };
 }
 
-function children(view: View | undefined, type: string) {
+export function children(view: View | undefined, type: string) {
   const found: View[] = [];
   if (!view) return found;
   let at = 0;
@@ -97,7 +97,7 @@ function timing(movie: View): FrameAnchor | undefined {
   }
 }
 
-export async function frameAnchor(file: Blob): Promise<FrameAnchor | undefined> {
+async function movieHeader(file: Blob) {
   if (file.type !== "video/mp4" && file.type !== "video/quicktime") return;
   let at = 0;
   for (let i = 0; i < 16 && at + 8 <= file.size; i++) {
@@ -107,12 +107,59 @@ export async function frameAnchor(file: Blob): Promise<FrameAnchor | undefined> 
     if (b.type === "moov") {
       if (b.end > 2 * 1024 * 1024) return;
       const movie = await file.slice(at + b.start, at + b.end).arrayBuffer();
-      try {
-        return timing(new DataView(movie));
-      } catch {
-        return;
-      }
+      return { movie: new DataView(movie), offset: at + b.start };
     }
     at += b.end;
+  }
+}
+
+export async function frameAnchor(file: Blob): Promise<FrameAnchor | undefined> {
+  const header = await movieHeader(file);
+  try {
+    return header && timing(header.movie);
+  } catch {
+    return;
+  }
+}
+
+/** Some WebKit demuxers never reach loadedmetadata when camera sound
+ * and picture have different starting edits. For stills only, hide audio
+ * tracks in a private copy of the small movie header. All video timestamps,
+ * byte offsets, edit lists and the original media payload stay intact. */
+export async function pictureSource(file: Blob): Promise<Blob> {
+  try {
+    const header = await movieHeader(file);
+    if (!header || children(header.movie, "mvex").length) return file;
+    const { movie, offset } = header;
+    let delayed = false,
+      pictures = 0;
+    const audio: number[] = [];
+    let at = 0;
+    for (let i = 0; at < movie.byteLength && i < 256; i++) {
+      const entry = box(movie, at);
+      if (!entry) return file;
+      if (entry.type === "trak") {
+        const track = new DataView(movie.buffer, entry.start, entry.end - entry.start);
+        const media = children(track, "mdia")[0];
+        const kind = children(media, "hdlr")[0]?.getUint32(8);
+        if (kind === 0x736f756e)
+          audio.push(at + 4); // soun
+        else if (kind === 0x76696465) pictures++; // vide
+        const edits = children(children(track, "edts")[0], "elst")[0];
+        if (
+          edits?.getUint32(4) === 2 &&
+          (edits.getUint8(0) === 1 ? edits.getBigInt64(16) === -1n : edits.getInt32(12) === -1)
+        )
+          delayed = true;
+      }
+      at = entry.end;
+    }
+    if (at !== movie.byteLength || !delayed || pictures !== 1 || !audio.length) return file;
+    for (const type of audio) movie.setUint32(type, 0x66726565); // free
+    return new Blob([file.slice(0, offset), movie, file.slice(offset + movie.byteLength)], {
+      type: file.type,
+    });
+  } catch {
+    return file;
   }
 }
