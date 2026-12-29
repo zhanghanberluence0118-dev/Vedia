@@ -62,7 +62,7 @@ export function useCinema(ref: RefObject<HTMLElement>, playing: boolean) {
     if (!root) return;
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const background = Array.from(
-      root.querySelectorAll<HTMLElement>(":scope > header,.vd-panel,.vd-split-slot"),
+      root.querySelectorAll<HTMLElement>(":scope > header,.vd-panel,.vd-split-slot,.shot-reel"),
     ).filter((item) => !item.inert);
     root.dataset.cinema = "";
     for (const item of background) item.inert = true;

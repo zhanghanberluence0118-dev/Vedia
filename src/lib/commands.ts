@@ -4,6 +4,10 @@ import { useLayoutEffect, useRef } from "react";
 // mounted view. Commands operate on the current selection, never a captured
 // project snapshot or an element found by its translated label.
 export type WorkbenchCommand =
+  | "workspace-cut"
+  | "workspace-select"
+  | "workspace-review"
+  | "workspace-reset"
   | "project-menu"
   | "project-new"
   | "project-example"

@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   defaultLayout,
-  layoutKey,
+  preferenceKey,
+  studioKey,
+  readStudioMode,
+  type StudioMode,
   readLayout,
   resolveLayout,
   resizePanel,
@@ -9,12 +12,17 @@ import {
   type Preferences,
 } from "../lib/layout";
 
-function read() {
+function read(key: string) {
   try {
-    return readLayout(window.localStorage.getItem(layoutKey));
+    return window.localStorage.getItem(key);
   } catch {
-    return defaultLayout();
+    return null;
   }
+}
+
+function initialLayouts() {
+  const settings = (mode: StudioMode) => readLayout(read(preferenceKey(mode)), mode);
+  return { cut: settings("cut"), select: settings("select"), review: settings("review") };
 }
 
 function measure() {
@@ -24,7 +32,20 @@ function measure() {
 export type WorkspaceLayout = ReturnType<typeof useWorkspaceLayout>;
 
 export function useWorkspaceLayout() {
-  const [preferences, save] = useState(read);
+  const [mode, setMode] = useState<StudioMode>(() => readStudioMode(read(studioKey)));
+  const [layouts, setLayouts] = useState(initialLayouts);
+  const preferences = layouts[mode];
+  // Resizing and toggling panels apply only to the active task. Keep the
+  // other layouts intact, including when storage is unavailable.
+  const save = useCallback(
+    (update: (previous: Preferences) => Preferences) => {
+      setLayouts((all) => {
+        const next = update(all[mode]);
+        return next === all[mode] ? all : { ...all, [mode]: next };
+      });
+    },
+    [mode],
+  );
   const [viewport, setViewport] = useState(measure);
   const [overlay, open] = useState<Panel | null>(null);
   const [drag, preview] = useState<{ panel: Panel; size: number } | null>(null);
@@ -44,18 +65,19 @@ export function useWorkspaceLayout() {
   }, [overlay, drawer]);
   useEffect(() => {
     try {
-      localStorage.setItem(layoutKey, JSON.stringify(preferences));
+      localStorage.setItem(preferenceKey(mode), JSON.stringify(preferences));
+      localStorage.setItem(studioKey, mode);
     } catch {
       /* Storage can be unavailable in private or file-based sessions. */
     }
-  }, [preferences]);
+  }, [preferences, mode]);
 
   const resize = useCallback(
     (panel: Panel, size?: number) => {
       preview(null);
       save((old) => resizePanel(old, viewport, panel, size));
     },
-    [viewport],
+    [viewport, save],
   );
   const reveal = useCallback(
     (panel: Panel, visible = true) => {
@@ -68,13 +90,19 @@ export function useWorkspaceLayout() {
         });
       }
     },
-    [preferences, viewport],
+    [preferences, viewport, save],
   );
   const toggle = (panel: Panel) => reveal(panel, !geometry[panel].visible);
   const reset = useCallback(() => {
     open(null);
     preview(null);
-    save(defaultLayout());
+    save(() => defaultLayout(mode));
+  }, [mode, save]);
+  const changeMode = useCallback((value: StudioMode) => {
+    window.dispatchEvent(new Event("vedia:leave-cinema"));
+    open(null);
+    preview(null);
+    setMode(value);
   }, []);
   const dismiss = useCallback(() => open(null), []);
   const style = useMemo(
@@ -87,6 +115,8 @@ export function useWorkspaceLayout() {
     [geometry.sidebar.size, geometry.inspector.size, geometry.timeline.size],
   );
   return {
+    mode,
+    changeMode,
     geometry,
     drawer,
     style,

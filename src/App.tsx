@@ -1,8 +1,9 @@
 import { useDirectorReview, ReviewPanel, ReviewEditor } from "./components/DirectorReview";
 import { useShotDrop } from "./lib/drop";
+import { studioModes } from "./lib/layout";
 import { frameUs } from "./lib/time";
 import { seekTo, seekFrames, seekShot, togglePlayback } from "./lib/monitor";
-import { requestDeleteShots, runWorkbenchCommand } from "./lib/commands";
+import { requestDeleteShots, runWorkbenchCommand, useWorkbenchCommands } from "./lib/commands";
 import { ShotDeletion } from "./components/ShotDeletion";
 import { Notices } from "./components/Notices";
 import { hasBlockingModal } from "./components/Modal";
@@ -10,6 +11,7 @@ import { useEffect, useState } from "react";
 import { ImportScriptModal } from "./components/ImportScriptModal";
 import { PreviewStage } from "./components/PreviewStage";
 import { RoughTimeline } from "./components/RoughTimeline";
+import { ShotReel } from "./components/ShotReel";
 import { ScriptSidebar } from "./components/ScriptSidebar";
 import { TopBar } from "./components/TopBar";
 import { TranscriptPanel } from "./components/TranscriptPanel";
@@ -36,6 +38,20 @@ export default function App() {
     setTranscriptOpen((value) => !value);
   };
   const addReview = review.add;
+  useWorkbenchCommands({
+    "workspace-cut": () => layout.changeMode("cut"),
+    "workspace-select": () => layout.changeMode("select"),
+    "workspace-review": () => layout.changeMode("review"),
+    "workspace-reset": layout.reset,
+  });
+  useEffect(() => {
+    // A fresh workspace starts on its own tool. Detailed notes and transcript
+    // filters remain available when opening the supporting inspector again.
+    if (layout.mode === "select") {
+      review.setOpen(false);
+      setTranscriptOpen(false);
+    }
+  }, [layout.mode]);
   const [importOpen, setImportOpen] = useState(false);
 
   const busyLabel = useWorkbenchStore((s) => s.busyLabel);
@@ -66,6 +82,24 @@ export default function App() {
         document.querySelector('[role="menu"]')
       )
         return;
+      if (
+        !e.repeat &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        e.shiftKey &&
+        !(
+          e.target instanceof Element &&
+          e.target.closest("textarea,input,select,[contenteditable=true]")
+        )
+      ) {
+        const workspace = studioModes[["Digit1", "Digit2", "Digit3"].indexOf(e.code)];
+        if (workspace) {
+          e.preventDefault();
+          layout.changeMode(workspace);
+          return;
+        }
+      }
       if (!(e.ctrlKey || e.metaKey) || e.shiftKey) return;
       if (!e.altKey && (e.code === "KeyE" || e.code === "KeyO")) {
         e.preventDefault();
@@ -225,6 +259,7 @@ export default function App() {
       onBlurCapture={useWorkbenchStore.getState().finishEditing}
       onPointerUpCapture={useWorkbenchStore.getState().finishEditing}
       className="vd-workspace"
+      data-mode={layout.mode}
       style={layout.style}
     >
       <TopBar
@@ -239,7 +274,11 @@ export default function App() {
         </WorkspacePanel>
         <SplitHandle panel="sidebar" layout={layout} />
         <main aria-label="画面预览" className="vd-viewer">
-          <PreviewStage revealShot={() => showSidebar("locate-shot")} />
+          <PreviewStage
+            review={layout.mode === "review"}
+            fullTimeline={layout.geometry.timeline.visible}
+            revealShot={() => showSidebar("locate-shot")}
+          />
         </main>
         <SplitHandle panel="inspector" layout={layout} />
         <WorkspacePanel panel="inspector" layout={layout}>
@@ -260,6 +299,9 @@ export default function App() {
           toggleTranscript={toggleTranscript}
         />
       </WorkspacePanel>
+      {layout.mode === "select" && !layout.geometry.timeline.visible && (
+        <ShotReel tools={() => layout.reveal("timeline")} />
+      )}
       {layout.drawer && <div aria-hidden="true" className="vd-drawer-shade" onClick={layout.dismiss} />}
       {review.editing && <ReviewEditor item={review.editing} review={review} />}
       <ImportScriptModal open={importOpen} onClose={() => setImportOpen(false)} />

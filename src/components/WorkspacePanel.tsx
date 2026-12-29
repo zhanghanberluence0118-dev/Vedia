@@ -27,8 +27,9 @@ export function WorkspacePanel({
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const root = el.closest(".vd-workspace");
     const inactive = Array.from(
-      root?.querySelectorAll<HTMLElement>(":scope > header, .vd-panel, .vd-viewer, .vd-split-slot") ??
-        [],
+      root?.querySelectorAll<HTMLElement>(
+        ":scope > header, .vd-panel, .vd-viewer, .vd-split-slot,.shot-reel",
+      ) ?? [],
     ).filter((node) => node !== el && !node.inert);
     inactive.forEach((node) => {
       node.inert = true;

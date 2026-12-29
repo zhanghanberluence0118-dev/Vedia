@@ -83,7 +83,15 @@ function ShotTitle({ shot, locate }: { shot: AssembledShot | null; locate: () =>
   );
 }
 
-export function PreviewStage({ revealShot }: { revealShot: () => void }) {
+export function PreviewStage({
+  revealShot,
+  review,
+  fullTimeline,
+}: {
+  revealShot: () => void;
+  review: boolean;
+  fullTimeline: boolean;
+}) {
   const project = useStore((s) => s.project);
   const episode =
     project.episodes.find((ep) => ep.id === project.active_episode_id) ?? project.episodes[0];
@@ -177,13 +185,19 @@ export function PreviewStage({ revealShot }: { revealShot: () => void }) {
       aria-label="节目监视器"
       className="viewer-stage"
       data-cinema={cinema || undefined}
+      data-timeline={fullTimeline || undefined}
       data-idle={(idle && !menu) || undefined}
       onPointerMove={wake}
       onPointerDown={wake}
       onFocus={wake}
       onKeyDown={wake}
     >
-      <div className="viewer-heading">
+      <div
+        className="viewer-heading"
+        data-persistent={
+          !!solo || preview.status === "preparing" || preview.status === "error" || undefined
+        }
+      >
         <ShotTitle shot={shot} locate={locate} />
         {preview.canPrepare && preview.status !== "original" && (
           <button
@@ -242,6 +256,9 @@ export function PreviewStage({ revealShot }: { revealShot: () => void }) {
         />
       </div>
       <MonitorCanvas
+        adjacent={
+          review && !cinema ? { previous: shots[index - 1], next: shots[index + 1] } : undefined
+        }
         shot={shot}
         preview={preview}
         gain={channel("picture")}

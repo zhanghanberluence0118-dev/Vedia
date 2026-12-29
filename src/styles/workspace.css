@@ -30,6 +30,17 @@
   min-height: 0;
   background: var(--panel);
 }
+.vd-panel[data-mode="docked"]:not([data-panel="timeline"]) {
+  background: var(--canvas);
+}
+.vd-workspace[data-mode="select"] .vd-panel[data-panel="inspector"][data-mode="docked"] {
+  padding: 5px 14px 6px 0;
+}
+.vd-workspace[data-mode="select"] [data-panel="inspector"][data-mode="docked"] .vd-panel-content {
+  background: var(--panel);
+  border-radius: 15px;
+  overflow: hidden;
+}
 .vd-panel[hidden] {
   display: none;
 }
@@ -125,7 +136,7 @@
 .vd-split-slot {
   position: relative;
   flex: 0 0 1px;
-  background: var(--divider);
+  background: transparent;
   z-index: 5;
 }
 .vd-split-slot > [role="separator"] {

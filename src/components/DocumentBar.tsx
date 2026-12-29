@@ -5,7 +5,9 @@ import {
   FileText,
   Film,
   FolderOpen,
-  MoreHorizontal,
+  GalleryHorizontal,
+  MessageSquareText,
+  PanelsTopLeft,
   PanelBottom,
   PanelLeft,
   PanelRight,
@@ -19,7 +21,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import icon from "../assets/mark.svg?inline";
-import { panelNames, type Panel } from "../lib/layout";
+import { panelNames, studioModes, studioModeNames, type StudioMode, type Panel } from "../lib/layout";
 import { projectRate } from "../lib/time";
 import { useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
 import { LibraryMenu, menuBelow, type MenuAction, type MenuPosition } from "./LibraryControls";
@@ -89,7 +91,17 @@ function FormatSelect({
   );
 }
 
-function DocumentTitle({ dirty }: { dirty: boolean }) {
+function DocumentTitle({
+  dirty,
+  busy,
+  menu,
+  more,
+}: {
+  dirty: boolean;
+  busy: boolean;
+  menu: boolean;
+  more: (button: HTMLButtonElement) => void;
+}) {
   const project = useStore((s) => s.project);
   const path = useStore((s) => s.projectPath);
   const update = useStore((s) => s.updateProjectMeta);
@@ -126,6 +138,17 @@ function DocumentTitle({ dirty }: { dirty: boolean }) {
         />
         {dirty && <span title="尚未保存" className="doc-unsaved" aria-label="尚未保存" role="img" />}
       </div>
+      <button
+        className="vd-icon doc-more"
+        disabled={busy}
+        aria-haspopup="menu"
+        aria-label="更多操作"
+        title="工程操作"
+        aria-expanded={menu}
+        onClick={(e) => more(e.currentTarget)}
+      >
+        <ChevronDown size={15} />
+      </button>
       <div className="doc-format-row">
         <FormatSelect
           value={project.settings.aspect}
@@ -169,6 +192,73 @@ function PanelToggle({
     >
       <Icon size={17} />
     </button>
+  );
+}
+
+const modeIcons: Record<StudioMode, LucideIcon> = {
+  cut: PanelsTopLeft,
+  select: GalleryHorizontal,
+  review: MessageSquareText,
+};
+
+function WorkspaceModes({ layout, disabled }: { layout: WorkspaceLayout; disabled: boolean }) {
+  const group = useRef<HTMLDivElement>(null);
+  return (
+    <div
+      className="doc-modes"
+      role="radiogroup"
+      aria-label="工作区"
+      ref={group}
+      onKeyDown={(event) => {
+        const delta =
+          event.key === "ArrowLeft" || event.key === "ArrowUp"
+            ? -1
+            : event.key === "ArrowRight" || event.key === "ArrowDown"
+              ? 1
+              : 0;
+        if (!delta && event.key !== "Home" && event.key !== "End" && event.code !== "Space") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (disabled) return;
+        const index =
+          event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? studioModes.length - 1
+              : (studioModes.indexOf(layout.mode) + studioModes.length + delta) % studioModes.length;
+        if (delta || studioModes[index] !== layout.mode) {
+          layout.changeMode(studioModes[index]);
+          group.current?.querySelectorAll("button")[index]?.focus();
+        }
+      }}
+    >
+      {studioModes.map((mode, i) => {
+        const Icon = modeIcons[mode];
+        const selected = layout.mode === mode;
+        const label = studioModeNames[mode];
+        return (
+          <button
+            key={mode}
+            role="radio"
+            aria-checked={selected}
+            aria-label={label}
+            title={label + "工作区 (⇧" + (i + 1) + ")"}
+            aria-keyshortcuts={"Shift+" + (i + 1)}
+            tabIndex={selected ? 0 : -1}
+            onClick={(e) => {
+              layout.changeMode(mode);
+              // Keep roving focus for keyboard users. After a pointer click,
+              // space and arrows should act on the media again.
+              if (e.detail > 0) e.currentTarget.blur();
+            }}
+            disabled={disabled}
+          >
+            <Icon size={16} />
+            <span>{label}</span>
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -223,32 +313,19 @@ export function DocumentBar({
           title="工程管理 · 新建、另存为与恢复草稿"
           className="doc-project"
         >
-          <img src={icon} width="32" height="32" alt="Vedia" />
-          <ChevronDown size={12} />
+          <img src={icon} width="27" height="27" alt="Vedia" />
           {recovery && <i />}
         </button>
-        <PanelToggle layout={layout} panel="sidebar" number={1} />
-        <span className="doc-divider doc-wide" />
-        <div className="doc-group doc-wide">
-          <button
-            disabled={busy}
-            onClick={open}
-            className="vd-icon"
-            aria-label="打开工程"
-            title="打开工程"
-          >
-            <FolderOpen size={17} />
-          </button>
-          <button
-            disabled={busy}
-            onClick={save}
-            className="vd-icon"
-            aria-label="保存工程"
-            title="保存工程 (Cmd+S)"
-          >
-            <Save size={16} />
-          </button>
-        </div>
+        <span className="doc-divider" />
+      </div>
+      <DocumentTitle
+        dirty={dirty}
+        busy={busy}
+        menu={menu?.kind === "tools"}
+        more={(button) => setMenu({ at: menuBelow(button), kind: "tools" })}
+      />
+      <WorkspaceModes layout={layout} disabled={busy} />
+      <div className="doc-right">
         <div className="doc-group doc-history">
           <button
             onClick={undo}
@@ -271,33 +348,10 @@ export function DocumentBar({
             <Redo2 size={17} />
           </button>
         </div>
-        <button
-          onClick={importScript}
-          disabled={busy}
-          title="批量导分镜"
-          aria-label="批量导分镜"
-          className="vd-button is-quiet doc-import"
-        >
-          <FileSpreadsheet size={16} />
-          <span>批量导分镜</span>
-        </button>
-      </div>
-      <DocumentTitle dirty={dirty} />
-      <div className="doc-right">
-        <button
-          className="vd-icon doc-more"
-          disabled={busy}
-          aria-haspopup="menu"
-          aria-label="更多操作"
-          title="更多操作"
-          aria-expanded={menu?.kind === "tools"}
-          onClick={(e) => setMenu({ at: menuBelow(e.currentTarget), kind: "tools" })}
-        >
-          <MoreHorizontal size={18} />
-        </button>
+        <span className="doc-divider" />
+        <PanelToggle layout={layout} panel="sidebar" number={1} />
         <PanelToggle layout={layout} panel="timeline" number={3} />
         <PanelToggle layout={layout} panel="inspector" number={2} />
-        <span className="doc-divider" />
         <div className="doc-export">
           <button
             aria-label="导出 MP4"
@@ -306,7 +360,7 @@ export function DocumentBar({
             onClick={() => check("mp4")}
           >
             <Share size={16} />
-            <span>导出 MP4</span>
+            <span>导出</span>
           </button>
           <button
             disabled={busy}

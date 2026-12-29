@@ -14,6 +14,7 @@ import type { usePreviewMedia } from "../lib/preview";
 import { frameUs } from "../lib/time";
 import { assembleEpisode, useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
 import type { AssembledShot } from "../types/vedia";
+import { ShotStill } from "./ShotReel";
 import { syncMedia } from "./AudioClip";
 
 type Preview = ReturnType<typeof usePreviewMedia>;
@@ -76,15 +77,25 @@ function EmptyFrame({ shot, example }: { shot: Shot | null; example: boolean }) 
         </>
       )}
       {example && (
-        <button
-          disabled={busy}
-          className="viewer-try"
-          aria-label="打开示例《末班车》"
-          onClick={() => runWorkbenchCommand("project-example")}
-        >
-          <FileVideo size={15} />
-          <span>试剪《末班车》</span>
-        </button>
+        <div className="viewer-onboard">
+          <button
+            className="viewer-try"
+            disabled={busy}
+            onClick={() => runWorkbenchCommand("import-script")}
+          >
+            <Film size={15} />
+            批量导分镜
+          </button>
+          <button
+            disabled={busy}
+            className="viewer-try"
+            aria-label="打开示例《末班车》"
+            onClick={() => runWorkbenchCommand("project-example")}
+          >
+            <FileVideo size={15} />
+            <span>试剪《末班车》</span>
+          </button>
+        </div>
       )}
     </div>
   );
@@ -169,8 +180,25 @@ function viewport(value: number) {
   return Math.max(-1, Math.min(1, value));
 }
 
+function Neighbor({ shot, previous = false }: { shot: Shot; previous?: boolean }) {
+  const name = (previous ? "上一镜" : "下一镜") + " · " + shot.title;
+  return (
+    <button
+      className="viewer-neighbor"
+      data-place={previous ? "before" : "after"}
+      title={name}
+      aria-label={name}
+      onClick={() => useStore.getState().selectShot(shot.shot_id, true)}
+    >
+      <ShotStill shot={shot} />
+      <span>{shot.title}</span>
+    </button>
+  );
+}
+
 export function MonitorCanvas({
   shot,
+  adjacent,
   preview,
   gain,
   scale,
@@ -180,6 +208,7 @@ export function MonitorCanvas({
   large,
 }: {
   shot: Shot | null;
+  adjacent?: { previous?: Shot; next?: Shot };
   preview: Preview;
   gain: number;
   scale: ViewScale;
@@ -240,10 +269,15 @@ export function MonitorCanvas({
   const offset = (scale - 1) * 50;
   const style = { "--viewer-ratio": ratio } as CSSProperties;
   return (
-    <div className="viewer-bounds">
+    <div
+      className="viewer-bounds"
+      data-neighbors={!!(adjacent?.previous || adjacent?.next) || undefined}
+      style={style}
+    >
+      {adjacent?.previous && <Neighbor shot={adjacent.previous} previous />}
+      {adjacent?.next && <Neighbor shot={adjacent.next} />}
       <div
         className="viewer-canvas"
-        style={style}
         data-shot-drop={shot?.shot_id}
         data-scale={canPan ? scale : 1}
         onPointerDown={down}

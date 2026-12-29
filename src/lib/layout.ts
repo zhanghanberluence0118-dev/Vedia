@@ -5,6 +5,17 @@
  */
 export const panelNames = { sidebar: "分镜列表", inspector: "检查器", timeline: "时间线" } as const;
 export type Panel = keyof typeof panelNames;
+export const studioModes = ["cut", "select", "review"] as const;
+export type StudioMode = (typeof studioModes)[number];
+export const studioModeNames: Record<StudioMode, string> = {
+  cut: "剪辑",
+  select: "选片",
+  review: "审片",
+};
+export const studioKey = "vedia.workspace.mode.v1";
+export function readStudioMode(value: string | null): StudioMode {
+  return studioModes.find((mode) => mode === value) ?? "cut";
+}
 export type Side = Exclude<Panel, "timeline">;
 export type Preferences = Record<Panel, { size?: number; hidden?: boolean }>;
 export type WindowSize = { width: number; height: number };
@@ -22,15 +33,23 @@ const bounds = {
   timeline: [216, 440],
 } as const;
 
-export function defaultLayout(): Preferences {
+export function defaultLayout(mode: StudioMode = "cut"): Preferences {
+  if (mode === "review")
+    return { sidebar: { hidden: true }, inspector: { hidden: true }, timeline: {} };
+  if (mode === "select")
+    return { sidebar: { hidden: true }, inspector: { size: 292 }, timeline: { hidden: true } };
   return { sidebar: {}, inspector: {}, timeline: {} };
 }
 
 export const layoutKey = "vedia.workspace.layout.v1";
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(n)));
 
-export function readLayout(data: string | null) {
-  const layout = defaultLayout();
+export function preferenceKey(mode: StudioMode) {
+  return mode === "cut" ? layoutKey : layoutKey + "." + mode;
+}
+
+export function readLayout(data: string | null, mode: StudioMode = "cut") {
+  const layout = defaultLayout(mode);
   if (!data) return layout;
   try {
     const parsed = JSON.parse(data);

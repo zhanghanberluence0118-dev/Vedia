@@ -1,156 +1,162 @@
 .doc-toolbar {
+  --leading: 53px;
+  --middle: 282px;
   display: grid;
   flex: none;
-  grid-template-columns: minmax(0, 1fr) min(300px, 27vw) minmax(0, 1fr);
+  grid-template-columns:
+    var(--leading) calc((100% - var(--middle)) / 2 - var(--leading)) var(--middle)
+    minmax(0, 1fr);
   align-items: center;
-  column-gap: 8px;
-  padding: 0 14px 0 10px;
-  height: 52px;
+  padding: 0 18px;
+  height: 64px;
   color: var(--secondary);
-  background: #262629;
-  border-bottom: 1px solid var(--divider);
+  background: var(--canvas);
   white-space: nowrap;
 }
 .doc-left,
 .doc-right,
 .doc-group,
 .doc-project,
+.doc-modes,
+.doc-modes button,
 .doc-export,
-.doc-export button {
+.doc-export button,
+.doc-title,
+.doc-name,
+.doc-format-row,
+.doc-format {
   display: flex;
   align-items: center;
-  flex-shrink: 0;
 }
 .doc-left,
-.doc-right {
-  gap: 4px;
+.doc-right,
+.doc-group,
+.doc-title {
   min-width: 0;
+  gap: 4px;
 }
 .doc-right {
   justify-content: flex-end;
 }
-.doc-toolbar :is(.vd-icon, .vd-button.is-quiet) {
-  color: #ceced3;
+.doc-toolbar .vd-icon {
+  color: var(--secondary);
+  width: 32px;
+  height: 32px;
 }
 .doc-toolbar .vd-icon:disabled {
   opacity: 0.34;
 }
 .doc-project {
   position: relative;
-  padding: 0 4px 0 0;
-  gap: 0;
-  color: var(--secondary);
-  border-radius: 9px;
+  width: 36px;
+  height: 36px;
+  justify-content: center;
+  flex: none;
+  border-radius: 10px;
 }
 .doc-project img {
-  width: 34px;
-  height: 34px;
+  width: 27px;
+  height: 27px;
 }
 .doc-project:hover {
   background: var(--hover);
-  color: var(--ink);
 }
 .doc-project i {
-  display: block;
   position: absolute;
   width: 8px;
   height: 8px;
-  top: 2px;
-  left: 26px;
-  background: var(--warning);
-  box-shadow: 0 0 0 2px #262629;
+  top: 1px;
+  right: 1px;
   border-radius: 50%;
+  background: var(--warning);
+  box-shadow: 0 0 0 2px var(--canvas);
 }
 .doc-divider {
   width: 1px;
-  height: 17px;
+  height: 16px;
   background: var(--line);
-  margin-inline: 6px;
+  margin-inline: 9px;
   flex: none;
 }
 .doc-title {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  align-items: center;
-  text-align: center;
+  gap: 0;
+  padding-right: 18px;
 }
 .doc-name {
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
   position: relative;
-  min-width: 68px;
+  min-width: 42px;
   width: fit-content;
   max-width: 100%;
-  height: 22px;
-  font-size: 14px;
-  font-weight: 600;
+  height: 31px;
+  font-size: 15px;
+  font-weight: 550;
+  line-height: 21px;
 }
 .doc-name::before {
   content: attr(data-name);
   display: block;
+  padding: 0 7px;
   visibility: hidden;
-  overflow: hidden;
   white-space: pre;
-  padding-inline: 17px;
+  overflow: hidden;
 }
 .doc-name:focus-within {
-  width: 100%;
+  flex-grow: 1;
 }
-.doc-name > input {
+.doc-name input {
   position: absolute;
   inset: 0;
   width: 100%;
-  height: 22px;
-  background: transparent;
-  font-weight: 600;
-  text-align: center;
-  font-size: 14px;
-  line-height: 20px;
-  padding-inline: 15px;
-  text-overflow: ellipsis;
+  height: 100%;
   color: var(--ink);
-  border-radius: 5px;
+  background: transparent;
+  padding-inline: 7px;
+  font: inherit;
+  text-overflow: ellipsis;
 }
 .doc-name input:hover,
 .doc-name input:focus {
   background: var(--hover);
 }
 .doc-unsaved {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--warning);
   position: absolute;
-  inset-inline-end: 6px;
+  top: 2px;
+  right: 0;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ink);
   pointer-events: none;
 }
+.doc-title .doc-more {
+  margin-left: -3px;
+  width: 24px;
+  flex: none;
+}
 .doc-format-row {
-  display: flex;
-  gap: 2px;
-  align-items: center;
+  gap: 4px;
+  flex: none;
   font-size: 12px;
-  line-height: 15px;
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
+  margin-left: 8px;
 }
 .doc-format {
-  display: flex;
   position: relative;
-  align-items: center;
-  justify-content: center;
-  height: 18px;
-  gap: 1px;
-  padding: 0 4px;
-  border-radius: 4px;
+  padding: 3px 5px;
+  height: 28px;
+  border-radius: 7px;
 }
-.doc-format:hover,
-.doc-format:focus-within {
+.doc-format > svg {
+  display: none;
+}
+.doc-format:is(:hover, :focus-within) {
   color: var(--ink);
   background: var(--hover);
 }
 .doc-format:focus-within {
-  box-shadow: inset 0 0 0 1px var(--focus);
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
 }
 .doc-format select {
   position: absolute;
@@ -158,65 +164,86 @@
   width: 100%;
   height: 100%;
   opacity: 0;
-  font-size: 13px;
+  cursor: pointer;
 }
-.doc-toggle[aria-pressed="true"] {
+.doc-modes {
+  height: 36px;
+  padding: 3px;
+  gap: 2px;
+  background: var(--layer);
+  border-radius: 11px;
+}
+.doc-modes button {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  gap: 8px;
+  justify-content: center;
+  color: var(--muted);
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 480;
+}
+.doc-modes button:hover {
   color: var(--ink);
-  background-color: transparent;
+}
+.doc-modes [aria-checked="true"] {
+  color: var(--ink);
+  background: var(--control);
+  box-shadow:
+    inset 0 1px 0 #ffffff0d,
+    0 1px 4px #0003;
+}
+.doc-toolbar .doc-toggle[aria-pressed="true"] {
+  color: var(--ink);
+  background: none;
+}
+.doc-toolbar .doc-toggle[aria-pressed="true"]:hover {
+  background: var(--hover);
 }
 .doc-toggle[aria-pressed="true"] svg rect {
   fill: var(--pressed);
 }
-.doc-toggle[aria-pressed="true"] svg path {
-  stroke: var(--ink);
-}
 .doc-toggle[aria-pressed="false"] svg {
   color: var(--muted);
 }
-.doc-import {
-  padding-inline: 8px;
-}
-.doc-more {
-  display: none;
-}
 .doc-export {
-  padding: 0;
-  height: 30px;
-  border-radius: 7px;
-  color: white;
+  margin-left: 13px;
+  height: 32px;
+  flex: none;
+  border-radius: 18px;
+  color: var(--on-action);
   background: var(--action);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 1px 2px rgba(0, 0, 0, 0.15);
-  font-size: 13px;
-  font-weight: 500;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 60%);
 }
 .doc-export button {
   height: 100%;
-  padding: 0 12px;
-  border-radius: 7px 0 0 7px;
+  padding: 0 7px 0 15px;
+  font-weight: 540;
+  border-radius: 18px 0 0 18px;
   justify-content: center;
-  gap: 6px;
-}
-.doc-export button + button {
-  padding: 0;
-  width: 27px;
-  border-radius: 0 7px 7px 0;
-  border-left: 1px solid rgba(255, 255, 255, 0.24);
-}
-.doc-export button:hover:enabled,
-.doc-export button[aria-expanded="true"] {
-  background-color: var(--hover);
-}
-.doc-export button:active:enabled {
-  background-color: rgba(0, 0, 0, 0.14);
-}
-.doc-export button:focus-visible {
-  outline-color: white;
-  outline-offset: -3px;
+  gap: 7px;
 }
 .doc-export button:first-child svg {
   margin-top: -2px;
+  stroke-width: 1.95;
+}
+.doc-export button + button {
+  padding: 0 8px 0 3px;
+  width: 26px;
+  border-radius: 0 18px 18px 0;
+}
+.doc-export button:hover:enabled,
+.doc-export button[aria-expanded="true"] {
+  background-color: rgb(0 0 0 / 8%);
+}
+.doc-export button:active:enabled {
+  background-color: rgb(0 0 0 / 16%);
+}
+.doc-export button:focus-visible {
+  outline-color: var(--on-action);
+  outline-offset: -3px;
 }
 .doc-history button {
   position: relative;
@@ -226,104 +253,147 @@
   content: attr(data-label);
   position: absolute;
   z-index: 65;
-  top: calc(100% + 5px);
-  left: 0;
-  padding: 4px 7px;
-  border: 1px solid var(--line);
-  background: var(--raised);
-  color: var(--ink);
-  font-weight: 400;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
   font-size: 12px;
-  border-radius: 6px;
-  box-shadow: var(--float-shadow);
-  opacity: 0;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 5px 9px;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   pointer-events: none;
-  animation: doc-hint 0.14s 0.48s var(--ease) forwards;
+  box-shadow: var(--float-shadow);
+  animation: vd-fade var(--quick) var(--ease) 0.58s both;
 }
-@keyframes doc-hint {
-  to {
-    opacity: 1;
-  }
-}
-@media (max-width: 980px) {
+@media (max-width: 1020px) {
   .doc-toolbar {
-    padding-inline: 8px 12px;
+    --middle: 234px;
+    --leading: 48px;
+    padding: 0 12px;
   }
-  .doc-import span {
-    display: none;
+  .doc-left {
+    gap: 1px;
   }
-  .doc-import {
-    padding-inline: 6px;
+  .doc-right,
+  .doc-group {
+    gap: 1px;
   }
-  .doc-left,
-  .doc-right {
-    gap: 2px;
+  .doc-modes button {
+    gap: 5px;
   }
-  .doc-divider {
-    margin-inline: 4px;
-  }
-}
-@media (max-width: 798px) {
-  .doc-left .doc-wide,
-  .doc-import {
-    display: none;
-  }
-  .doc-more {
-    display: inline-flex;
-  }
-  .doc-export button:first-child span {
-    display: none;
-  }
-  .doc-export button:first-child {
-    padding: 0 10px;
-  }
-}
-@media (max-width: 600px) {
-  .doc-toolbar {
-    padding-inline: 5px 8px;
-    column-gap: 4px;
-    grid-template-columns: minmax(0, 1fr) minmax(125px, 32vw) minmax(0, 1fr);
-  }
-  .doc-history,
-  .doc-divider,
-  .doc-toggle.is-timeline {
-    display: none;
-  }
-  .doc-project svg {
-    display: none;
-  }
-  .doc-project {
-    padding: 0;
-  }
-  .doc-export button:first-child {
-    padding: 0 8px;
-  }
-  .doc-export button + button {
-    width: 22px;
-  }
-  .doc-left,
-  .doc-right {
-    gap: 0;
-  }
-}
-@media (max-width: 380px) {
-  .doc-toolbar {
-    grid-template-columns: 68px minmax(0, 1fr) 110px;
-  }
-  .doc-name,
-  .doc-name > input {
-    font-size: 13px;
+  .doc-export {
+    margin-left: 8px;
   }
   .doc-format-row {
-    gap: 0;
+    margin-left: 3px;
   }
-  .doc-format {
-    padding-inline: 2px;
+  .doc-divider {
+    margin-inline: 5px;
   }
-  .doc-export button + button {
-    width: 20px;
+}
+@media (max-width: 864px) {
+  .doc-toolbar {
+    --middle: 202px;
+    --leading: 44px;
+    height: 55px;
+    padding: 0 9px;
+  }
+  .doc-format-row,
+  .doc-modes svg {
+    display: none;
+  }
+  .doc-right .vd-icon {
+    width: 30px;
+  }
+  .doc-right .is-timeline {
+    display: none;
+  }
+  .doc-title {
+    padding-right: 10px;
+  }
+}
+@media (max-width: 734px) {
+  .doc-toolbar {
+    --middle: 184px;
+  }
+  .doc-history,
+  .doc-right > .doc-divider {
+    display: none;
+  }
+}
+@media (max-width: 592px) {
+  .doc-toolbar {
+    --middle: 129px;
+    --leading: 40px;
+    padding-inline: 7px;
+  }
+  .doc-left .doc-divider {
+    display: none;
+  }
+  .doc-modes button svg {
+    display: block;
+  }
+  .doc-modes button span,
+  .doc-export span {
+    display: none;
   }
   .doc-export button:first-child {
-    padding: 0 6px;
+    padding: 0 4px 0 11px;
+  }
+  .doc-export button + button {
+    width: 23px;
+    padding: 0 7px 0 2px;
+  }
+  .doc-name {
+    font-size: 14px;
+  }
+  .doc-title {
+    padding-right: 4px;
+  }
+}
+@media (max-width: 436px) {
+  .doc-toolbar {
+    grid-template-columns: 38px minmax(0, 1fr) auto;
+    grid-template-rows: 48px 38px;
+    height: 92px;
+  }
+  .doc-left {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .doc-title {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .doc-right {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .doc-modes {
+    grid-column: 1/-1;
+    grid-row: 2;
+    width: min(100%, 354px);
+    justify-self: center;
+  }
+  .doc-modes button span {
+    display: inline;
+  }
+  .doc-right .is-timeline {
+    display: inline-flex;
+  }
+}
+@media (max-height: 520px) {
+  .doc-toolbar {
+    height: 46px;
+  }
+}
+@media (max-height: 520px) and (max-width: 436px) {
+  .doc-toolbar {
+    height: 84px;
+    grid-template-rows: 44px 36px;
   }
 }
