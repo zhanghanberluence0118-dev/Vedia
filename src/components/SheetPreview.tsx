@@ -34,7 +34,11 @@ export function SheetPreview({
   const box =
     selected === undefined ? { x: 0, y: 0, width: image.width, height: image.height } : boxes[index];
   const cell = plan.cells[index];
-  const title = "第 " + cell.number + " 镜 · " + (cell.shot.title.trim() || "未命名镜头");
+  const caption = (i: number) => {
+    const { number, shot } = plan.cells[i];
+    return "第 " + number + " 镜 · " + (shot.title.trim() || "未命名镜头");
+  };
+  const title = caption(index);
   const fit =
     Math.min(width / box.width, height / box.height) *
     (selected !== undefined && image.boxes ? 0.94 : 1);
@@ -42,19 +46,6 @@ export function SheetPreview({
   const alt =
     selected === undefined ? "分镜图预览 · " + description : title + " " + cell.shot.dialogue_text;
   const next = (i: number) => focus(Math.min(last, Math.max(0, i)));
-
-  // Hit-test in PNG coordinates, including the letterboxing, header and
-  // gutters. An empty tile at the end of a page never opens a different shot.
-  function inspect(clientX: number, clientY: number) {
-    const { left, top } = area.current!.getBoundingClientRect();
-    const x = (clientX - left - width / 2) / fit + image.width / 2;
-    const y = (clientY - top - height / 2) / fit + image.height / 2;
-    const i = boxes.findIndex((b) => x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height);
-    if (i >= 0) {
-      area.current?.focus({ preventScroll: true });
-      focus(i);
-    }
-  }
 
   if (!last) return <img className="sheet-single" src={url} alt={alt} draggable={false} />;
   return (
@@ -91,13 +82,18 @@ export function SheetPreview({
         type="button"
         className="sheet-inspect"
         aria-label={label}
-        title={label}
+        title={selected === undefined ? undefined : label}
         aria-expanded={selected !== undefined}
         onClick={(event) => {
           if (swiped.current && event.detail) return;
           if (selected !== undefined) focus(undefined);
           else if (!event.detail) focus(0);
-          else inspect(event.clientX, event.clientY);
+          else {
+            const tile = (event.target as HTMLElement).dataset.sheetCell;
+            if (tile === undefined) return;
+            event.currentTarget.focus({ preventScroll: true });
+            focus(Number(tile));
+          }
         }}
         onPointerDown={(event) => {
           swiped.current = false;
@@ -129,6 +125,24 @@ export function SheetPreview({
               top: -box.y * fit,
             }}
           />
+          {/* The same boxes draw the zoom cursor and receive clicks. This leaves
+              gutters, captions outside the cells and the last blank tile inert. */}
+          {selected === undefined &&
+            boxes.map((b, i) => (
+              <span
+                key={i}
+                aria-hidden="true"
+                data-sheet-cell={i}
+                className="sheet-cell"
+                title={"放大" + caption(i)}
+                style={{
+                  left: b.x * fit,
+                  top: b.y * fit,
+                  width: b.width * fit,
+                  height: b.height * fit,
+                }}
+              />
+            ))}
         </span>
       </button>
       {selected !== undefined && (
