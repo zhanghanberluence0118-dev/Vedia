@@ -18,7 +18,7 @@ import {
   Undo2,
   type LucideIcon,
 } from "lucide-react";
-import icon from "../assets/vedia.svg?inline";
+import icon from "../assets/mark.svg?inline";
 import { panelNames, type Panel } from "../lib/layout";
 import { projectRate } from "../lib/time";
 import { useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
