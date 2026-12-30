@@ -2,40 +2,274 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Latin numerals and labels fall back to local Inter outside Apple platforms.
+   Inter variable Latin from @fontsource-variable/inter 6.0.1, SIL OFL 1.1. */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/inter-latin.woff2") format("woff2");
+}
+
 @layer base {
-  * {
+  :root {
+    color-scheme: dark;
+    --canvas: #09090a;
+    --panel: #111113;
+    --layer: #171719;
+    --raised: #1e1e21;
+    --control: #2b2b2f;
+    --line: rgb(255 255 255 / 11%);
+    --hairline: rgb(255 255 255 / 6%);
+    --divider: #242426;
+    --ink: #f5f5f6;
+    --secondary: #babac0;
+    --muted: #93939c;
+    --accent: #eeeeef;
+    --accent-ink: #fafafa;
+    --action: #efeff0;
+    --action-hover: #fff;
+    --on-action: #161618;
+    --tint: rgb(255 255 255 / 10%);
+    --focus: #c0d5f5;
+    --danger: #ff8178;
+    --success: #79c7a0;
+    --warning: #f3bd78;
+    --hover: rgb(255 255 255 / 6%);
+    --pressed: rgb(255 255 255 / 13%);
+    --media-matte: #000;
+    --media-ink: #fff;
+    --media-scrim: rgb(4 4 6 / 64%);
+    --playhead: #ff9468;
+    --ease: cubic-bezier(0.22, 0.75, 0.2, 1);
+    --quick: 125ms;
+    --settle: 210ms;
+    --glass: rgb(31 31 34 / 84%);
+    --float-shadow: 0 12px 32px rgb(0 0 0 / 38%), 0 1px 4px rgb(0 0 0 / 24%);
+    --modal-shadow: 0 24px 68px rgb(0 0 0 / 55%), 0 0 0 1px rgb(0 0 0 / 36%);
+    --space-1: 4px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-5: 20px;
+    --space-6: 24px;
+    --radius-field: 8px;
+    --radius-popover: 14px;
+    --radius-sheet: 18px;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --ui-font:
+      -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC",
+      sans-serif;
+    --time-font: "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+    -webkit-text-size-adjust: 100%;
+  }
+  *,
+  ::before,
+  ::after {
     box-sizing: border-box;
-    border-color: rgb(39 46 64 / 0.7);
+    border-color: var(--line);
+  }
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: var(--canvas);
+    color: var(--ink);
+  }
+  body {
+    font-family: var(--ui-font);
+    font-size: 13px;
+    font-optical-sizing: auto;
+    line-height: 1.46;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  ::selection {
+    color: #fff;
+    background-color: #505463;
+  }
+  input,
+  textarea,
+  [contenteditable="true"],
+  [data-selectable] {
+    -webkit-user-select: text;
+    user-select: text;
+    caret-color: var(--accent-ink);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--muted);
+    opacity: 1;
+  }
+  input[type="number"],
+  output,
+  time,
+  kbd {
+    font-variant-numeric: tabular-nums;
+  }
+  img,
+  video {
+    -webkit-user-drag: none;
+  }
+  :where(button, input, select, textarea, a, [tabindex], [role="button"]) {
+    outline-offset: 2px;
+    border-radius: var(--radius-field);
+  }
+  :where(button, [role="button"], a, select) {
+    transition-property: color, background-color, border-color, box-shadow;
+    transition-duration: var(--quick);
+    transition-timing-function: var(--ease);
+    touch-action: manipulation;
+  }
+  :where(button, select, input[type="checkbox"], input[type="radio"]):enabled {
+    cursor: pointer;
+  }
+  :where(button, select, input):disabled,
+  [aria-disabled="true"] {
+    cursor: default;
+  }
+  :where(button, select, input):disabled {
+    opacity: 0.46;
+  }
+  :where(button):active:enabled {
+    background-color: var(--pressed);
+  }
+  :where(input[type="range"], input[type="checkbox"], input[type="radio"]) {
+    accent-color: var(--accent);
+  }
+  :where(input[type="range"]):enabled {
+    cursor: ew-resize;
+    touch-action: pan-y;
+  }
+  :where(input[type="text"], input[type="search"], input[type="number"], select, textarea) {
+    color: var(--ink);
+    background: var(--canvas);
+  }
+  select option {
+    color: var(--ink);
+    background: var(--raised);
+  }
+  :where(button, label, a) svg {
+    flex-shrink: 0;
+  }
+  :where(svg.lucide) {
+    stroke-width: 1.7;
   }
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 8px;
+    height: 8px;
   }
-  ::-webkit-scrollbar-track {
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(148, 163, 184, 0.22);
-    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.22);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    border-radius: 10px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(148, 163, 184, 0.4);
+    background-color: rgba(255, 255, 255, 0.39);
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 255, 255, 0.26) transparent;
+    }
+  }
+  dialog {
+    color: var(--ink);
+    background: var(--panel);
+    max-width: calc(100vw - 24px);
+    max-height: calc(100% - 32px);
+    max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 32px);
+    overscroll-behavior: contain;
   }
 }
 
-.drop-target {
-  outline: 2px solid #a5b4fc;
-  outline-offset: -3px;
-  box-shadow: inset 0 0 32px #6366f166;
-}
-button:focus-visible {
-  outline: 2px solid #a5b4fc;
+/* Focus must stay visible even inside scroll containers and selected cards. */
+:where(button, [tabindex], label:has(input.sr-only:focus-visible), a):focus-visible {
+  outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
-header > div { white-space: nowrap; }
-@media (max-width: 1260px) {
-  header { gap: 6px !important; }
-  header > div { gap: 4px !important; }
-  header > div:first-child input { min-width: 60px; width: 10vw; }
-  header button { padding-inline: 6px !important; }
+:where(input:not([type="range"]), select, textarea, [contenteditable]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+:where(input[type="range"]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.drop-target {
+  outline: 2px solid var(--accent-ink) !important;
+  outline-offset: -3px;
+  box-shadow: inset 0 0 0 999px var(--tint) !important;
+}
+:is(dialog[open]):not([data-workbench-drawer]) {
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: var(--radius-sheet);
+  box-shadow: var(--modal-shadow);
+  animation: vd-arrive var(--settle) var(--ease);
+}
+dialog[open]::backdrop {
+  background: rgba(0, 0, 0, 0.48);
+  animation: vd-fade var(--quick) var(--ease);
+}
+@keyframes vd-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.99);
+  }
+}
+@keyframes vd-fade {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-contrast: more) {
+  :root {
+    --line: rgba(255, 255, 255, 0.33);
+    --hairline: rgba(255, 255, 255, 0.22);
+    --secondary: #e7e7eb;
+    --muted: #d1d1d6;
+    --focus: #9adaff;
+    --accent-ink: #fff;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --quick: 0ms;
+    --settle: 0ms;
+  }
+  *,
+  ::before,
+  ::after,
+  dialog[open]::backdrop {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (forced-colors: active) {
+  button,
+  select,
+  [role="button"] {
+    border: 1px solid ButtonText;
+  }
+  [aria-pressed="true"],
+  [aria-selected="true"],
+  [aria-current="true"] {
+    outline: 2px solid Highlight;
+  }
 }

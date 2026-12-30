@@ -1,412 +1,450 @@
-import { TakeNote } from "./TakeNote";
-import { Check, FileText, Mic, Plus, Star, Trash2, Video, Volume2, XCircle } from "lucide-react";
-import { useState } from "react";
-import { errorMessage, pickAndProbeMedia, toPlayableUrl } from "../lib/api";
-import { formatSec } from "../lib/time";
-import { TakeComparison } from "./TakeComparison";
-import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
-import type { Shot, Take, TakeRating } from "../types/vedia";
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  AudioLines,
+  ChevronDown,
+  FileText,
+  LayoutGrid,
+  List,
+  ListFilter,
+  Plus,
+  Search,
+  Video,
+  X,
+} from "lucide-react";
+import { importShotMedia } from "../lib/drop";
+import { useWorkbenchCommand } from "../lib/commands";
+import { selectedShot } from "../lib/shotSelection";
+import { assembleEpisode, indexAssets, useWorkbenchStore } from "../store/useWorkbenchStore";
+import type { Shot, Take } from "../types/vedia";
+import { hasBlockingModal } from "./Modal";
+import { DeferredDialog } from "./DeferredDialog";
+import type { Session } from "./TakeDialog";
+import { TakeControls } from "./TakeControls";
+import { TakeShelf, type TakeAction, type TakeSlot } from "./TakeShelf";
+import "./versionPool.css";
+import { isStarter } from "../lib/formats";
+import { SetupFormat } from "./SetupFormat";
 
-export function VersionPool() {
-  const [comparison, setComparison] = useState<{ id: string; offset: number } | null>(null);
-  const [tab, setTab] = useState<"picture" | "voice" | "script">("picture");
+const tabs = ["picture", "voice", "script"] as const;
+type Tab = (typeof tabs)[number];
+const loadTakeDialog = () => import("./TakeDialog");
+
+function ShotText({ shot }: { shot: Shot }) {
+  const { updateShotText } = useWorkbenchStore.getState();
+  return (
+    <div className="take-script">
+      <label>
+        镜头标题
+        <input
+          type="text"
+          data-shot-title
+          value={shot.title}
+          onChange={(e) => updateShotText(shot.id, { title: e.target.value })}
+        />
+      </label>
+      <label>
+        画面描述
+        <textarea
+          rows={4}
+          placeholder="景别、动作或画面提示词"
+          value={shot.picture_description}
+          onChange={(e) => updateShotText(shot.id, { picture_description: e.target.value })}
+        />
+      </label>
+      <div>
+        <div className="take-script-caption">
+          <label htmlFor="take-dialogue">台词与旁白</label>
+          <label>
+            <input
+              type="checkbox"
+              checked={shot.subtitle_enabled}
+              onChange={(e) => updateShotText(shot.id, { subtitle_enabled: e.target.checked })}
+            />
+            显示字幕
+          </label>
+        </div>
+        <textarea
+          id="take-dialogue"
+          rows={5}
+          placeholder="输入本镜台词"
+          value={shot.dialogue_text}
+          onChange={(e) => updateShotText(shot.id, { dialogue_text: e.target.value })}
+        />
+      </div>
+    </div>
+  );
+}
+
+const normalize = (v: string) => v.trim().normalize("NFKC").toLocaleLowerCase();
+const noTakes: Take[] = [];
+
+export function VersionPool({
+  selecting = false,
+  onChoose,
+}: {
+  selecting?: boolean;
+  onChoose?: () => void;
+}) {
   const project = useWorkbenchStore((s) => s.project);
-  const selectedShotId = useWorkbenchStore((s) => s.selectedShotId);
+  const id = useWorkbenchStore((s) => s.selectedShotId);
+  const busy = useWorkbenchStore((s) => !!s.busyLabel);
+  const { showToast, updateTake, activateTake } = useWorkbenchStore.getState();
+  const shot = useMemo(() => selectedShot(project, id), [project, id]);
+  const assets = indexAssets(project.assets);
+  const [tab, setTab] = useState<Tab>("picture");
+  const [session, setSession] = useState<Session | null>(null);
+  const [list, setList] = useState(false);
+  const [opened, setExpanded] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [filter, setFilter] = useState("all");
+  const [query, setQuery] = useState("");
+  const [locate, setLocate] = useState(0);
+  const panel = useRef<HTMLElement>(null);
+  const slot = tab === "voice" ? "voice" : "picture";
+  const takes = (slot === "picture" ? shot?.picture_takes : shot?.voice_takes) ?? noTakes;
+  const activeId = slot === "picture" ? shot?.active_picture_id : shot?.active_voice_id;
+  const active = takes.find((t) => t.id === activeId);
+  const asset = active && assets.get(active.asset_id);
+  const keyword = normalize(query);
+  const matches = useMemo(() => {
+    if (!keyword && filter === "all") return takes;
+    return takes.filter((t) => {
+      if (
+        filter === "noted"
+          ? !t.note
+          : filter === "kept"
+            ? t.rating === "rejected"
+            : filter !== "all" && filter !== t.rating
+      )
+        return false;
+      return (
+        !keyword ||
+        [t.label, t.note, assets.get(t.asset_id)?.file_name ?? ""].some((s) =>
+          normalize(s).includes(keyword),
+        )
+      );
+    });
+  }, [keyword, takes, filter, assets]);
 
-  const attachAssetsToShot = useWorkbenchStore((s) => s.attachAssetsToShot);
-  const activateTake = useWorkbenchStore((s) => s.activateTake);
-  const updateTake = useWorkbenchStore((s) => s.updateTake);
-  const deleteTake = useWorkbenchStore((s) => s.deleteTake);
-  const updateShotText = useWorkbenchStore((s) => s.updateShotText);
-  const showToast = useWorkbenchStore((s) => s.showToast);
-  const setBusy = useWorkbenchStore((s) => s.setBusy);
-
-  const activeEp =
-    project.episodes.find((e) => e.id === project.active_episode_id) ?? project.episodes[0];
-  let shot: Shot | null = null;
-  if (activeEp && selectedShotId) {
-    for (const sc of activeEp.scenes) {
-      const found = sc.shots.find((s) => s.id === selectedShotId);
-      if (found) {
-        shot = found;
-        break;
-      }
-    }
+  function clearFilter() {
+    setSearching(false);
+    setQuery("");
+    setFilter("all");
   }
-  const assetMap = new Map(project.assets.map((a) => [a.id, a]));
+  useLayoutEffect(clearFilter, [project.id, shot?.id, tab]);
+  const previous = useRef(activeId);
+  useLayoutEffect(() => {
+    // A numeric shortcut can activate an item outside the current filter.
+    if (previous.current !== activeId && active && !matches.includes(active)) clearFilter();
+    previous.current = activeId;
+  }, [activeId, active, matches]);
 
-  if (!shot) {
-    return (
-      <aside className="w-80 bg-surface-900 border-l border-surface-700/80 flex items-center justify-center text-xs text-slate-500">
-        请在左侧选择一个镜头
-      </aside>
+  async function add(target: Shot, slot: TakeSlot) {
+    if (await importShotMedia(target.id, slot)) clearFilter();
+  }
+
+  function act(action: TakeAction, take: Take, kind: TakeSlot = slot) {
+    const state = useWorkbenchStore.getState();
+    if (
+      !shot ||
+      state.busyLabel ||
+      hasBlockingModal() ||
+      state.project !== project ||
+      state.selectedShotId !== shot.id
+    )
+      return;
+    if (action === "starred" || action === "rejected") {
+      updateTake(shot.id, kind, take.id, { rating: take.rating === action ? "normal" : action });
+      return;
+    }
+    const asset = assets.get(take.asset_id);
+    if (!asset && action !== "note" && action !== "remove") {
+      showToast("info", "找不到素材，请在素材管理中重新连接。");
+      return;
+    }
+    if (action === "choose") {
+      activateTake(shot.id, kind, take.id);
+      onChoose?.();
+      return;
+    }
+    const current =
+      kind === "picture" ? shot.picture_takes.find((t) => t.id === shot.active_picture_id) : active;
+    let offset = 0;
+    if (action === "compare") {
+      if (!current || !assets.has(current.asset_id)) {
+        showToast("info", "请先在素材管理中重新连接当前画面。");
+        return;
+      }
+      const source = assembleEpisode(project).find((s) => s.shot_id === shot.id);
+      if (
+        source &&
+        state.playheadUs >= source.timeline_start_us &&
+        state.playheadUs < source.timeline_start_us + source.duration_us
+      )
+        offset = state.playheadUs - source.timeline_start_us;
+    }
+    state.setIsPlaying(false);
+    setSession({ kind: action, shot, project, take, current, asset, slot: kind, offset });
+  }
+
+  function inspect(kind: "source" | "note") {
+    if (active) return act(kind, active);
+    const other = slot === "picture" ? "voice" : "picture";
+    const choice =
+      other === "voice"
+        ? shot?.voice_takes.find((t) => t.id === shot.active_voice_id)
+        : shot?.picture_takes.find((t) => t.id === shot.active_picture_id);
+    if (choice) {
+      setTab(other);
+      act(kind, choice, other);
+    } else showToast("info", "本镜还未选用画面或配音。");
+  }
+  function compare() {
+    const candidates = shot?.picture_takes.filter(
+      (t) => t.id !== shot.active_picture_id && assets.has(t.asset_id),
     );
+    const candidate = candidates?.find((t) => t.rating !== "rejected") ?? candidates?.[0];
+    if (!candidate || !shot?.active_picture_id) {
+      showToast("info", "请先选用画面，并添加另一个版本。");
+      return;
+    }
+    setTab("picture");
+    act("compare", candidate, "picture");
+  }
+  function reveal(tab: Tab) {
+    setTab(tab);
+    requestAnimationFrame(() => {
+      const root = panel.current;
+      if (!root || hasBlockingModal()) return;
+      const target =
+        root.querySelector<HTMLElement>("[data-shot-title],[data-take-import]") ??
+        root.querySelector<HTMLElement>(`[data-tab="${tab}"]`);
+      target?.focus({ preventScroll: true });
+    });
+  }
+  useWorkbenchCommand("picture", () => reveal("picture"));
+  useWorkbenchCommand("voice", () => reveal("voice"));
+  useWorkbenchCommand("script", () => reveal("script"));
+  useWorkbenchCommand("source", () => inspect("source"));
+  useWorkbenchCommand("note", () => inspect("note"));
+  useWorkbenchCommand("compare", compare);
+
+  function switchTab(e: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (e.altKey || e.ctrlKey || e.metaKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+    e.preventDefault();
+    const next = tabs[(index + tabs.length + (e.key === "ArrowLeft" ? -1 : 1)) % tabs.length];
+    setTab(next);
+    panel.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)?.focus();
   }
 
-  const handleImport = async (slot: "picture" | "voice") => {
-    try {
-      setBusy("正在零拷贝探测本地素材...");
-      const assets = await pickAndProbeMedia(slot === "picture" ? "video" : "audio");
-      if (assets.length > 0) {
-        attachAssetsToShot(shot.id, slot, assets);
-        showToast("success", `已零拷贝导入 ${assets.length} 个抽卡版本`);
-      }
-    } catch (err) {
-      showToast("error", `导入失败：${errorMessage(err)}`);
-    } finally {
-      setBusy(null);
-    }
-  };
+  function closeDialog() {
+    setSession(null);
+    // Deleting a take (or editing it out of a filter) can remove the button
+    // the native dialog would normally restore. Keep focus in this pane.
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body || hasBlockingModal()) return;
+      panel.current
+        ?.querySelector<HTMLElement>('.take-choice[tabindex="0"],[data-take-import],.lib-search input')
+        ?.focus({ preventScroll: true });
+    });
+  }
 
-  const toggleRating = (slot: "picture" | "voice", take: Take, target: TakeRating) => {
-    const next: TakeRating = take.rating === target ? "normal" : target;
-    updateTake(shot.id, slot, take.id, { rating: next });
-  };
-
-  const takes = tab === "picture" ? shot.picture_takes : shot.voice_takes;
-  const activeTakeId = tab === "picture" ? shot.active_picture_id : shot.active_voice_id;
-  const activeTake = takes.find((t) => t.id === activeTakeId) ?? null;
-  const candidate = takes.find((t) => t.id === comparison?.id);
-  const candidateAsset = candidate && assetMap.get(candidate.asset_id);
-  const activeAsset = activeTake ? (assetMap.get(activeTake.asset_id) ?? null) : null;
-
+  const setup = tab === "picture" && isStarter(project);
+  const addLabel = tab === "voice" ? "导入配音版本" : "导入视频或图片";
   return (
     <aside
-      data-shot-drop={shot.id}
-      className="w-80 bg-surface-900 border-l border-surface-700/80 flex flex-col shrink-0 select-none"
+      ref={panel}
+      className="lib-panel take-inspector"
+      aria-label="版本池"
+      data-selecting={selecting || undefined}
+      data-shot-drop={shot?.id}
     >
-      {comparison && candidate && candidateAsset && activeTake && activeAsset && (
-        <TakeComparison
-          current={{ take: activeTake, asset: activeAsset }}
-          candidate={{ take: candidate, asset: candidateAsset }}
-          fps={project.settings.fps}
-          initialOffset={comparison.offset}
-          close={() => setComparison(null)}
-          choose={() => {
-            setComparison(null);
-            activateTake(shot.id, "picture", candidate.id);
-          }}
+      {session && (
+        <DeferredDialog
+          load={loadTakeDialog}
+          props={{ session, close: closeDialog, onChoose }}
+          close={closeDialog}
         />
       )}
-      {/* Header & Tabs */}
-      <div className="p-2.5 border-b border-surface-700/80">
-        <div className="flex items-center justify-between mb-2">
-          <span className="truncate text-xs font-semibold text-slate-100">
-            {shot.title} · 抽卡版本池
-          </span>
-          <span className="text-[10px] text-slate-400">拖入素材添加版本</span>
-        </div>
-        <div className="grid grid-cols-3 gap-1 bg-surface-950 p-1 rounded-lg">
-          <button
-            onClick={() => setTab("picture")}
-            className={`py-1 rounded text-xs font-medium flex items-center justify-center gap-1 transition ${
-              tab === "picture" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Video className="w-3.5 h-3.5" />
-            画面 ({shot.picture_takes.length})
-          </button>
-          <button
-            onClick={() => setTab("voice")}
-            className={`py-1 rounded text-xs font-medium flex items-center justify-center gap-1 transition ${
-              tab === "voice" ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Mic className="w-3.5 h-3.5" />
-            配音 ({shot.voice_takes.length})
-          </button>
-          <button
-            onClick={() => setTab("script")}
-            className={`py-1 rounded text-xs font-medium flex items-center justify-center gap-1 transition ${
-              tab === "script" ? "bg-surface-700 text-white" : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <FileText className="w-3.5 h-3.5" />
-            台词
-          </button>
-        </div>
-      </div>
-
-      {/* Body */}
-      {tab === "script" ? (
-        <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">镜头标题</label>
-            <input
-              value={shot.title}
-              onChange={(e) => updateShotText(shot.id, { title: e.target.value })}
-              className="w-full bg-surface-950 border border-surface-700 rounded px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500"
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">画面 Prompt / 分镜描述</label>
-            <textarea
-              rows={3}
-              value={shot.picture_description}
-              onChange={(e) => updateShotText(shot.id, { picture_description: e.target.value })}
-              className="w-full bg-surface-950 border border-surface-700 rounded px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500 resize-none"
-              placeholder="记录 AI 抽卡画面提示词或景别..."
-            />
-          </div>
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="text-[11px] text-slate-400">台词 / 旁白（自动生成字幕）</label>
-              <label className="flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={shot.subtitle_enabled}
-                  onChange={(e) => updateShotText(shot.id, { subtitle_enabled: e.target.checked })}
-                  className="accent-indigo-500"
-                />
-                显示字幕
-              </label>
-            </div>
-            <textarea
-              rows={4}
-              value={shot.dialogue_text}
-              onChange={(e) => updateShotText(shot.id, { dialogue_text: e.target.value })}
-              className="w-full bg-surface-950 border border-surface-700 rounded px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-500 resize-none"
-              placeholder="输入这镜的台词，导出 MP4 / 剪映草稿会自动带上字幕..."
-            />
-          </div>
-        </div>
+      {!shot ? (
+        <div className="lib-empty">请在左侧选择一个镜头</div>
       ) : (
-        <div className="flex-1 flex flex-col min-h-0">
-          {/* Import button */}
-          <div className="p-2.5 pb-1">
-            <button
-              onClick={() => handleImport(tab)}
-              className="w-full py-2 rounded-lg border border-dashed border-indigo-500/50 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-300 text-xs font-medium flex items-center justify-center gap-1.5 transition"
-            >
-              <Plus className="w-4 h-4" />
-              {tab === "picture" ? "导入视频或图片" : "导入配音版本（可多选）"}
-            </button>
-          </div>
-
-          {/* Takes grid */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2">
-            {takes.length === 0 ? (
-              <div className="text-center py-10 text-xs text-slate-500">
-                拖到这里或左侧镜头卡片，可一次添加多个版本
-              </div>
-            ) : (
-              <div className={tab === "picture" ? "grid grid-cols-2 gap-2" : "space-y-2"}>
-                {takes.map((take) => {
-                  const asset = assetMap.get(take.asset_id);
-                  const isActive = take.id === activeTakeId;
-                  const thumb = toPlayableUrl(asset?.thumbnail_path);
-                  const dur = take.trim_out_us - take.trim_in_us;
-
-                  return (
-                    <div
-                      key={take.id}
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.target === e.currentTarget && e.key === "Enter")
-                          activateTake(shot.id, tab, take.id);
-                      }}
-                      onClick={() => activateTake(shot.id, tab, take.id)}
-                      className={`group rounded-lg overflow-hidden border cursor-pointer transition ${
-                        isActive
-                          ? "border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/50"
-                          : take.rating === "rejected"
-                            ? "border-surface-800 bg-surface-950/60 opacity-50 hover:opacity-80"
-                            : "border-surface-700/80 bg-surface-850 hover:border-slate-500"
-                      }`}
-                    >
-                      {tab === "picture" && (
-                        <div className="relative h-16 min-[1300px]:h-24 bg-black flex items-center justify-center overflow-hidden">
-                          {thumb ? (
-                            <img
-                              loading="lazy"
-                              src={thumb}
-                              alt=""
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <Video className="w-5 h-5 text-slate-600" />
-                          )}
-                          <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-bold text-white">
-                            {take.label}
-                          </span>
-                          {!isActive && activeAsset && asset && (
-                            <button
-                              title={`与当前版本对照 ${take.label}`}
-                              className="absolute top-1 right-1 px-2 py-0.5 rounded bg-black/80 hover:bg-indigo-600 text-[11px] text-white"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const state = useWorkbenchStore.getState();
-                                state.setIsPlaying(false);
-                                const s = assembleEpisode(project).find(
-                                  (s) => s.shot_id === shot.id,
-                                );
-                                const offset = state.playheadUs - (s?.timeline_start_us ?? 0);
-                                setComparison({
-                                  id: take.id,
-                                  offset: s && offset < s.duration_us ? offset : 0,
-                                });
-                              }}
-                            >
-                              对照
-                            </button>
-                          )}
-                          {isActive && (
-                            <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-indigo-500 text-white flex items-center justify-center">
-                              <Check className="w-2.5 h-2.5" />
-                            </span>
-                          )}
-                          <span className="absolute bottom-1 right-1 px-1 py-0.2 rounded bg-black/75 text-[10px] font-mono text-slate-200">
-                            {formatSec(dur)}
-                          </span>
-                        </div>
-                      )}
-
-                      <div className="p-1.5 flex items-center justify-between gap-1">
-                        <span
-                          className="text-[11px] text-slate-300 truncate"
-                          title={asset?.file_name}
-                        >
-                          {tab === "voice" ? `${take.label} · ` : ""}
-                          {asset?.file_name ?? "未知文件"}
-                        </span>
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          <TakeNote
-                            take={take}
-                            file={asset?.file_name ?? ""}
-                            save={(note) => updateTake(shot.id, tab, take.id, { note })}
-                          />
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleRating(tab, take, "starred");
-                            }}
-                            className={`p-0.5 rounded hover:bg-surface-700 ${
-                              take.rating === "starred" ? "text-amber-400" : "text-slate-500"
-                            }`}
-                            title="星标候选"
-                          >
-                            <Star
-                              className={`w-3 h-3 ${take.rating === "starred" ? "fill-amber-400" : ""}`}
-                            />
-                          </button>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleRating(tab, take, "rejected");
-                            }}
-                            className={`p-0.5 rounded hover:bg-surface-700 ${
-                              take.rating === "rejected" ? "text-rose-400" : "text-slate-500"
-                            }`}
-                            title="标记淘汰"
-                          >
-                            <XCircle className="w-3 h-3" />
-                          </button>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              deleteTake(shot.id, tab, take.id);
-                            }}
-                            className="p-0.5 rounded hover:bg-rose-500/20 text-slate-500 hover:text-rose-400"
-                            title="移除此版本"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </div>
-                      {take.note && (
-                        <p
-                          title={take.note}
-                          className="truncate text-[11px] text-sky-200 px-2 pb-1.5"
-                        >
-                          {take.note}
-                        </p>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+        <>
+          <div className="lib-heading">
+            <h2 className="truncate" title={shot.title}>
+              {shot.title || "未命名镜头"}
+            </h2>
+            {setup && (
+              <button
+                className="lib-action"
+                data-take-import
+                title={addLabel}
+                aria-label={addLabel}
+                onClick={() => add(shot, "picture")}
+                disabled={busy}
+              >
+                <Plus size={17} />
+              </button>
+            )}
+            {tab !== "script" && takes.length > 0 && (
+              <>
+                {tab === "picture" && (
+                  <button
+                    className="lib-action"
+                    title={list ? "切换为缩略图" : "切换为列表"}
+                    onClick={() => setList(!list)}
+                  >
+                    {list ? <LayoutGrid size={16} /> : <List size={17} />}
+                  </button>
+                )}
+                <button
+                  className="lib-action"
+                  aria-label="筛选版本"
+                  aria-expanded={searching}
+                  title="搜索与筛选版本"
+                  onClick={() => (searching ? clearFilter() : setSearching(true))}
+                >
+                  <ListFilter size={16} />
+                </button>
+                <button
+                  className="lib-action"
+                  title={addLabel}
+                  disabled={busy}
+                  onClick={() => add(shot, slot)}
+                >
+                  <Plus size={17} />
+                </button>
+              </>
             )}
           </div>
-
-          {/* Active Take quick trim & single-clip volume */}
-          {activeTake && activeAsset && (
-            <div className="p-2 border-t border-surface-700/80 bg-surface-950/70 space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-medium text-slate-200">
-                  当前 {activeTake.label} 粗剪与音量
-                </span>
-                <span className="font-mono text-indigo-300">
-                  {formatSec(activeTake.trim_out_us - activeTake.trim_in_us)}
-                </span>
-              </div>
-
-              {/* In / Out sliders */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[10px] text-slate-400">
-                  <span>头裁剪 (入点)</span>
-                  <span className="font-mono">{formatSec(activeTake.trim_in_us)}</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={Math.max(0, activeTake.trim_out_us - 100_000)}
-                  step={1000}
-                  value={activeTake.trim_in_us}
-                  onChange={(e) =>
-                    updateTake(shot.id, tab, activeTake.id, {
-                      trim_in_us: Number(e.target.value),
-                    })
-                  }
-                  className="w-full accent-indigo-500 h-1"
-                />
-
-                <div className="flex items-center justify-between text-[10px] text-slate-400">
-                  <span>尾裁剪 (出点)</span>
-                  <span className="font-mono">{formatSec(activeTake.trim_out_us)}</span>
-                </div>
-                <input
-                  type="range"
-                  min={Math.min(activeAsset.duration_us, activeTake.trim_in_us + 100_000)}
-                  max={activeAsset.duration_us}
-                  step={1000}
-                  value={activeTake.trim_out_us}
-                  onChange={(e) =>
-                    updateTake(shot.id, tab, activeTake.id, {
-                      trim_out_us: Number(e.target.value),
-                    })
-                  }
-                  className="w-full accent-indigo-500 h-1"
-                />
-              </div>
-
-              {/* Single-clip volume */}
-              <div className="pt-1 border-t border-surface-800">
-                <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
-                  <span className="flex items-center gap-1">
-                    <Volume2 className="w-3 h-3 text-emerald-400" />
-                    单段音量{activeTake.volume > 1 ? "（预览最高 100%）" : ""}
-                  </span>
-                  <span className="font-mono text-slate-200">
-                    {Math.round(activeTake.volume * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={2}
-                  step={0.05}
-                  value={activeTake.volume}
-                  onChange={(e) =>
-                    updateTake(shot.id, tab, activeTake.id, {
-                      volume: Number(e.target.value),
-                    })
-                  }
-                  className="w-full accent-emerald-500 h-1"
-                />
-              </div>
+          <div className="take-tabs" role="group" aria-label="版本与台词">
+            {tabs.map((key, i) => (
+              <button
+                key={key}
+                data-tab={key}
+                aria-label={
+                  key === "picture"
+                    ? "画面 (" + shot.picture_takes.length + ")"
+                    : key === "voice"
+                      ? "配音 (" + shot.voice_takes.length + ")"
+                      : "台词"
+                }
+                aria-pressed={key === tab}
+                onClick={() => setTab(key)}
+                onKeyDown={(e) => switchTab(e, i)}
+              >
+                {key === "picture" ? (
+                  <Video size={15} />
+                ) : key === "voice" ? (
+                  <AudioLines size={15} />
+                ) : (
+                  <FileText size={15} />
+                )}
+                {key === "picture" ? "画面" : key === "voice" ? "配音" : "台词"}
+                {key !== "script" &&
+                  (key === "picture" ? shot.picture_takes : shot.voice_takes).length > 0 && (
+                    <span>{(key === "picture" ? shot.picture_takes : shot.voice_takes).length}</span>
+                  )}
+              </button>
+            ))}
+          </div>
+          {tab === "script" ? (
+            <ShotText key={shot.id} shot={shot} />
+          ) : setup ? (
+            <SetupFormat />
+          ) : !takes.length ? (
+            <div className="lib-empty take-empty">
+              {slot === "picture" ? <Video size={28} /> : <AudioLines size={28} />}
+              <p>将{slot === "picture" ? "视频或图片" : "配音文件"}拖到这里</p>
+              <button
+                className="vd-button"
+                data-take-import
+                onClick={() => add(shot, slot)}
+                disabled={busy}
+              >
+                <Plus size={16} />
+                {addLabel}
+              </button>
             </div>
+          ) : (
+            <>
+              {searching && (
+                <div
+                  className="lib-search-row"
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      clearFilter();
+                      reveal(tab);
+                    }
+                  }}
+                >
+                  <div className="lib-search">
+                    <Search size={15} />
+                    <input
+                      autoFocus
+                      type="text"
+                      aria-label="查找版本"
+                      placeholder="版本、文件、备注"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                    />
+                    {query && (
+                      <button className="lib-action" title="清空版本搜索" onClick={() => setQuery("")}>
+                        <X size={14} />
+                      </button>
+                    )}
+                  </div>
+                  <div className="lib-filter" data-active={filter !== "all" || undefined}>
+                    <select
+                      aria-label="版本状态"
+                      value={filter}
+                      onChange={(e) => setFilter(e.target.value)}
+                    >
+                      <option value="all">全部</option>
+                      <option value="starred">有星标</option>
+                      <option value="noted">有备注</option>
+                      <option value="kept">未淘汰</option>
+                      <option value="rejected">已淘汰</option>
+                    </select>
+                    <ChevronDown size={14} />
+                  </div>
+                </div>
+              )}
+              <TakeShelf
+                key={shot.id + tab}
+                slot={slot}
+                takes={matches}
+                assets={assets}
+                list={list}
+                selecting={selecting && !searching}
+                active={active}
+                locate={locate}
+                clearFilter={clearFilter}
+                onAction={act}
+              />
+              {active && asset && (
+                <TakeControls
+                  key={active.id}
+                  session={{ shotId: shot.id, slot, project, take: active, asset, active: true }}
+                  expanded={opened}
+                  toggle={() => setExpanded(!opened)}
+                  locate={() => {
+                    clearFilter();
+                    setLocate((v) => v + 1);
+                  }}
+                />
+              )}
+              {selecting && (
+                <button className="vd-button take-new" onClick={() => add(shot, slot)} disabled={busy}>
+                  <Plus size={15} />
+                  添加版本
+                </button>
+              )}
+            </>
           )}
-        </div>
+        </>
       )}
     </aside>
   );

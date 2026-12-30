@@ -31,8 +31,8 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Generate Tauri icon set
-        run: npx tauri icon src-tauri/icons/icon.png
+      - name: Build Vedia app and web icons from the editor mark
+        run: npm run build:identity
 
       - name: Check out FFmpeg 7.1.6
         uses: actions/checkout@v4
@@ -97,8 +97,13 @@ jobs:
       - name: Verify macOS bundle
         run: |
           test -f "$(find src-tauri/target/release/bundle/dmg -name '*.dmg' -print -quit)"
+          bundle="src-tauri/target/release/bundle/macos/Vedia.app/Contents"
+          icon="$(plutil -extract CFBundleIconFile raw -o - "$bundle/Info.plist")"
+          test -n "$icon"
+          if [[ "$icon" != *.icns ]]; then icon="$icon.icns"; fi
+          cmp src-tauri/icons/icon.icns "$bundle/Resources/$icon"
           for tool in ffmpeg ffprobe; do
-            "src-tauri/target/release/bundle/macos/Vedia.app/Contents/MacOS/$tool" -version
+            "$bundle/MacOS/$tool" -version
           done
 
       - name: Upload macOS DMG artifact

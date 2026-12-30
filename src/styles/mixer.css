@@ -1,0 +1,308 @@
+.viewer-mix,
+.mix-solo,
+.mix-head,
+.mix-track,
+.mix-fader,
+.mix-action,
+.mix-check-head,
+.mix-peak-side,
+.mix-places,
+.mix-locate {
+  display: flex;
+  align-items: center;
+}
+.viewer-mix {
+  position: relative;
+  flex: none;
+  gap: 5px;
+}
+.viewer-mix-open > span {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.mix-solo {
+  min-height: 28px;
+  gap: 5px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: var(--warning);
+  background: var(--media-scrim);
+}
+.viewer-mix-panel {
+  --secondary: #cdccd0;
+  --muted: #a2a2aa;
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(324px, 100cqw - 32px);
+  max-height: min(602px, calc(100vh - 136px));
+  max-height: min(602px, calc(100dvh - var(--mix-top, 139px) - 16px - var(--safe-bottom)));
+  padding: 12px 16px 14px;
+  font-size: 13px;
+  line-height: 19px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  white-space: normal;
+  outline: none;
+  animation: vd-arrive var(--quick) var(--ease);
+}
+.mix-head {
+  margin-right: -6px;
+  gap: 6px;
+}
+.mix-head h2 {
+  font-size: 14px;
+  font-weight: 600;
+  flex: none;
+}
+.mix-head > span,
+.mix-track > span:nth-child(2) {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+.mix-head > span {
+  margin: 0 4px;
+}
+.mix-action,
+.mix-locate,
+.mix-level,
+.mix-tabs button {
+  white-space: nowrap;
+  justify-content: center;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  gap: 5px;
+  color: var(--secondary);
+  font-size: 12px;
+}
+.mix-action {
+  background: var(--tint);
+  color: var(--ink);
+}
+.mix-unit {
+  min-width: 34px;
+  background: var(--hover);
+  font-variant-numeric: tabular-nums;
+}
+.mix-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 2px;
+  background: rgb(0 0 0/32%);
+  padding: 3px;
+  border-radius: 10px;
+  margin: 12px 0 6px;
+}
+.mix-tabs button[aria-pressed="true"] {
+  color: var(--ink);
+  background: #424246;
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    0 1px 4px rgb(0 0 0/15%);
+}
+.mix-tabs button[aria-pressed="true"]:not(:first-child) {
+  color: var(--warning);
+}
+.mix-missing {
+  margin: 0;
+  color: var(--muted);
+  padding: 8px 0;
+  font-size: 12px;
+}
+.mix-channel {
+  padding: 5px 0 7px;
+}
+.mix-channels > * + * {
+  border-top: 1px solid var(--line);
+}
+.mix-track {
+  gap: 8px;
+  min-height: 26px;
+  margin-right: -6px;
+}
+.mix-track > span:first-child {
+  font-weight: 550;
+  flex: none;
+  color: var(--muted);
+}
+.mix-channel[data-live] .mix-track > span:first-child {
+  color: var(--ink);
+}
+.mix-track .vd-icon[aria-pressed="true"] {
+  color: var(--warning);
+  background: none;
+}
+.mix-fader {
+  gap: 10px;
+  height: 27px;
+  margin-right: -6px;
+}
+.mix-level {
+  font: 500 12px/18px var(--time-font);
+  font-variant-numeric: tabular-nums;
+  min-width: 63px;
+  text-align: right;
+  padding: 4px 6px;
+  color: var(--ink);
+}
+.viewer-mix-slider {
+  min-width: 0;
+  flex: 1;
+  background: transparent;
+  appearance: none;
+  -webkit-appearance: none;
+  height: 26px;
+  margin: 0;
+  border-radius: 5px;
+  padding: 0;
+  --rail: linear-gradient(to right, var(--ink) var(--fill), rgb(255 255 255/19%) var(--fill));
+}
+.viewer-mix-slider::-webkit-slider-runnable-track {
+  background: var(--rail);
+  height: 4px;
+  border-radius: 4px;
+}
+.viewer-mix-slider::-moz-range-track {
+  background: var(--rail);
+  height: 4px;
+  border-radius: 4px;
+}
+.viewer-mix-slider::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgb(0 0 0/50%);
+  margin-top: -5px;
+}
+.viewer-mix-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgb(0 0 0/50%);
+}
+.viewer-mix-slider:active::-webkit-slider-thumb {
+  transform: scale(1.1);
+}
+.viewer-mix-slider:active::-moz-range-thumb {
+  transform: scale(1.1);
+}
+.mix-check {
+  border-top: 1px solid var(--line);
+  padding-top: 13px;
+  scroll-margin-bottom: 14px;
+}
+.mix-check-head {
+  gap: 5px;
+  justify-content: space-between;
+}
+.mix-check strong {
+  font-weight: 500;
+  font-size: 13px;
+}
+.mix-check-head p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font: 11px/16px var(--time-font);
+}
+.mix-reading {
+  margin-top: 12px;
+}
+.mix-peak-side {
+  gap: 7px;
+  font: 12px/21px var(--time-font);
+  color: var(--secondary);
+}
+.mix-peak-scale {
+  position: relative;
+  flex: 1;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--tint);
+  height: 6px;
+}
+.mix-peak-scale i {
+  display: block;
+  height: 100%;
+  background: var(--success);
+}
+.mix-peak-scale::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 calc(100% * 60 / 72);
+  background: rgb(255 148 104 / 12%);
+  border-left: 1px solid var(--panel);
+}
+.mix-peak-side > span:last-child {
+  min-width: 83px;
+  text-align: right;
+}
+.mix-peak-side[data-over] .mix-peak-scale i {
+  background: var(--warning);
+}
+.mix-peak-side[data-over] > span:last-child,
+.mix-over,
+.mix-error {
+  color: var(--warning);
+}
+.mix-places {
+  font-size: 12px;
+  justify-content: space-between;
+  gap: 3px;
+  flex-wrap: wrap;
+  min-height: 27px;
+}
+.mix-places:not(.mix-over) {
+  color: var(--secondary);
+  margin-top: 3px;
+}
+.mix-locate {
+  padding: 3px 5px;
+  margin-right: -5px;
+  color: inherit;
+}
+.mix-locate time {
+  font: 12px/17px var(--time-font);
+}
+.mix-error,
+.mix-hint {
+  margin-top: 9px;
+  line-height: 17px;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.mix-hint {
+  color: var(--muted);
+}
+@container viewer (width<350px) {
+  .mix-solo {
+    padding-inline: 5px;
+    gap: 3px;
+  }
+  .mix-solo svg:first-child {
+    display: none;
+  }
+  .viewer-mix-panel {
+    padding-inline: 12px;
+  }
+}
+@media (prefers-contrast: more) {
+  .viewer-mix-panel {
+    --muted: var(--ink);
+    --secondary: var(--ink);
+  }
+}

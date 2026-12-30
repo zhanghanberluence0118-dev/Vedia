@@ -54,6 +54,7 @@ fn render_preserves_late_audio_and_cuts_voice_at_picture_boundary() {
         trim_in_us: 0,
         trim_out_us: end,
         volume: 1.0,
+        muted: false,
         rating: TakeRating::Normal,
         note: String::new(),
         created_at: String::new(),
@@ -80,6 +81,8 @@ fn render_preserves_late_audio_and_cuts_voice_at_picture_boundary() {
         trim_out_us: 2_000_000,
         volume: 0.5,
         muted: false,
+        fade_in_us: 0,
+        fade_out_us: 0,
     });
     project.assets = vec![picture, audio, image];
     let path = tmp.0.join("工程.json");
@@ -237,6 +240,7 @@ fn mixed_sources_follow_absolute_cut_positions() {
                 trim_in_us: 100_000,
                 trim_out_us: 750_000,
                 volume: 1.0,
+                muted: false,
                 rating: TakeRating::Normal,
                 note: String::new(),
                 created_at: String::new(),
@@ -296,4 +300,66 @@ fn mixed_sources_follow_absolute_cut_positions() {
         }
         assert_eq!(raw.stdout.len(), offset, "{rate}");
     }
+}
+
+#[test]
+fn marked_render_clamps_both_subtitles_and_rejects_empty_ranges() {
+    use std::sync::atomic::AtomicBool;
+    use vedia_lib::media::{render_mp4_range, RenderRange};
+    let tmp = Temp(std::env::temp_dir().join(format!("vedia-range-{}", new_id())));
+    fs::create_dir_all(&tmp.0).unwrap();
+    let out = tmp.0.join("切点.mp4");
+    let mut project = Project::new("跨镜检查", "16:9", "25/1");
+    project.settings.width = 320;
+    project.settings.height = 180;
+    project.episodes[0].scenes[0].shots = (1..=4)
+        .map(|i| {
+            let mut shot = Shot::new(i, format!("镜头 {i}"));
+            shot.fallback_duration_us = 1_000_000;
+            shot.dialogue_text = shot.title.clone();
+            shot.subtitle_enabled = true;
+            shot
+        })
+        .collect();
+    let render = |start_us, end_us| {
+        render_mp4_range(
+            &project,
+            &out,
+            Some(RenderRange { start_us, end_us }),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+    };
+    fs::write(&out, b"original").unwrap();
+    for (start, end) in [
+        (-1, 500_000),
+        (0, 4_000_001),
+        (500_000, 500_000),
+        (0, 1_000),
+    ] {
+        assert_eq!(render(start, end).unwrap_err().code, "bad_range");
+    }
+    assert_eq!(fs::read(&out).unwrap(), b"original");
+    let result = render(1_600_000, 2_480_000).unwrap();
+    assert_eq!(result.duration_us, 880_000);
+    let text = fs::read_to_string(result.srt_path.unwrap()).unwrap();
+    assert!(text.contains("00:00:00,000 --> 00:00:00,400\n镜头 2"));
+    assert!(text.contains("00:00:00,400 --> 00:00:00,880\n镜头 3"));
+    assert_eq!(text.matches("-->").count(), 2);
+    let probe = Command::new(resolve_binary("ffprobe").unwrap())
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=nb_frames",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(out)
+        .output()
+        .unwrap();
+    assert!(probe.status.success());
+    assert_eq!(String::from_utf8(probe.stdout).unwrap().trim(), "22");
 }

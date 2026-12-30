@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Vedia — AI 短剧导演组装台",
+        "title": "Vedia",
         "width": 1440,
         "height": 900,
         "minWidth": 1100,
@@ -32,6 +32,9 @@
   "bundle": {
     "active": true,
     "targets": ["dmg", "app"],
+    "category": "Video",
+    "shortDescription": "本地短剧剪辑工作台",
+    "longDescription": "按分镜整理多版画面和配音，逐镜对照、调整切点、校对台词和导出成片。",
     "externalBin": [
       "binaries/ffmpeg",
       "binaries/ffprobe"

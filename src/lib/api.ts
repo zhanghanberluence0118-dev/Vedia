@@ -1,4 +1,7 @@
 import { uid } from "./time";
+import { downloadBlob, safeStem } from "./browserFiles";
+import type { OpenedProject } from "./nativeArchive";
+import { pickBrowserMedia } from "./browserMedia";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
@@ -16,7 +19,7 @@ export function isTauriEnv(): boolean {
 }
 
 export function toPlayableUrl(localPath: string | null | undefined): string | null {
-  if (!localPath) return null;
+  if (!localPath || localPath.startsWith("offline://")) return null;
   if (localPath.startsWith("blob:")) {
     return localPath;
   }
@@ -39,21 +42,31 @@ export async function getToolchainStatus(): Promise<ToolchainStatus> {
   return invoke<ToolchainStatus>("get_toolchain_status");
 }
 
-export async function createProjectRemote(
-  name: string,
-  aspect: string,
-  fps: string,
-): Promise<Project> {
+export async function createProjectRemote(name: string, aspect: string, fps: string): Promise<Project> {
   return invoke<Project>("create_project", { name, aspect, fps });
 }
 
-export async function openProjectDialog(): Promise<{ path: string; project: Project } | null> {
-  const selected = await open({
-    title: "打开 Vedia 工程",
-    multiple: false,
-    filters: [{ name: "Vedia 工程", extensions: ["vedia", "json"] }],
-  });
+export async function openProjectDialog(
+  unpack: (path: string, parent: string) => Promise<OpenedProject>,
+  path?: string,
+): Promise<OpenedProject | null> {
+  const selected =
+    path ??
+    (await open({
+      title: "打开 Vedia 工程",
+      multiple: false,
+      filters: [{ name: "Vedia 工程与便携工程包", extensions: ["vedia", "json", "zip"] }],
+    }));
   if (!selected || typeof selected !== "string") return null;
+  if (/\.zip$/i.test(selected)) {
+    const parent = await open({
+      title: "选择存放位置，将新建独立工程文件夹",
+      directory: true,
+      multiple: false,
+      canCreateDirectories: true,
+    });
+    return parent && typeof parent === "string" ? unpack(selected, parent) : null;
+  }
   const project = await invoke<Project>("open_project", { path: selected });
   return { path: selected, project };
 }
@@ -74,10 +87,8 @@ export async function saveProjectDialog(
   return { path, project: saved };
 }
 
-export async function pickAndProbeMedia(
-  mode: "video" | "audio",
-  multiple = true,
-): Promise<Asset[]> {
+export async function pickAndProbeMedia(mode: "video" | "audio", multiple = true): Promise<Asset[]> {
+  if (!isTauriEnv()) return pickBrowserMedia(mode, multiple);
   const filters =
     mode === "video"
       ? [
@@ -103,13 +114,17 @@ export function errorMessage(err: unknown): string {
   return err && typeof err === "object" && "message" in err ? String(err.message) : String(err);
 }
 
-export async function probePaths(paths: string[]): Promise<Asset[]> {
-  return invoke<Asset[]>("probe_local_files", { paths });
+export async function probePaths(
+  paths: string[],
+  options?: { metadataOnly?: boolean },
+): Promise<Asset[]> {
+  return invoke<Asset[]>("probe_local_files", { ...options, paths });
 }
 
 export async function parseStoryboardScript(text: string): Promise<Scene[]> {
   if (!isTauriEnv()) {
-    return [];
+    const { parseBrowserStoryboard } = await import("./browserDocuments");
+    return parseBrowserStoryboard(text);
   }
   return invoke<Scene[]>("parse_storyboard_script", { text });
 }
@@ -117,10 +132,11 @@ export async function parseStoryboardScript(text: string): Promise<Scene[]> {
 export async function exportMp4Dialog(
   project: Project,
   report: (job: { id: string; percent: number }) => void,
+  range?: { startUs: number; endUs: number },
 ): Promise<Mp4ExportResult | null> {
   const outputPath = await save({
     title: "导出 H.264 MP4 成片",
-    defaultPath: `${project.name}.mp4`,
+    defaultPath: `${project.name}${range ? "-选段" : ""}.mp4`,
     filters: [{ name: "MP4 视频", extensions: ["mp4"] }],
   });
   if (!outputPath) return null;
@@ -136,6 +152,7 @@ export async function exportMp4Dialog(
       project,
       outputPath,
       jobId,
+      range,
       progress,
     });
   } finally {
@@ -155,7 +172,7 @@ export async function exportJianyingDialog(project: Project): Promise<JianyingEx
 
 export async function exportFcpxmlDialog(project: Project): Promise<FcpxmlExportResult | null> {
   const outputPath = await save({
-    title: "导出 FCPXML（达芬奇 / Final Cut Pro / Premiere）",
+    title: "导出 FCPXML 1.10（Final Cut Pro / DaVinci Resolve）",
     defaultPath: `${project.name}.fcpxml`,
     filters: [{ name: "FCPXML", extensions: ["fcpxml"] }],
   });
@@ -168,6 +185,12 @@ export async function exportDocumentDialog(project: Project, kind: "csv" | "srt"
   const name = `${project.name} - ${episode?.title ?? "本集"}`.replace(/[\\/:*?"<>|]/g, "_");
   const title = kind === "csv" ? "分镜清单" : kind === "retakes" ? "补镜清单" : "字幕";
   const ext = kind === "retakes" ? "csv" : kind;
+  if (!isTauriEnv()) {
+    const { renderBrowserDocument } = await import("./browserDocuments");
+    const fileName = safeStem(name) + " - " + title + "." + ext;
+    downloadBlob(renderBrowserDocument(project, kind), fileName);
+    return fileName;
+  }
   const outputPath = await save({
     title: "导出" + title,
     defaultPath: `${name} - ${title}.${ext}`,

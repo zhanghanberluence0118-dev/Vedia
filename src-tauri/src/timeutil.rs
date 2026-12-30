@@ -6,24 +6,32 @@ pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-pub fn parse_fps(fps: &str) -> (i64, i64) {
-    match fps.trim() {
-        "24/1" | "24" => (24, 1),
-        "25/1" | "25" => (25, 1),
-        "30/1" | "30" => (30, 1),
-        "30000/1001" | "29.97" => (30000, 1001),
-        "60/1" | "60" => (60, 1),
-        other => {
-            if let Some((n, d)) = other.split_once('/') {
-                if let (Ok(n), Ok(d)) = (n.trim().parse::<i64>(), d.trim().parse::<i64>()) {
-                    if n > 0 && d > 0 {
-                        return (n, d);
-                    }
-                }
-            }
-            (25, 1)
-        }
+/// Match the browser's integer, rational and legacy NTSC rate spellings.
+/// Frame boundaries are represented in integer microseconds. The components
+/// must fit the v2 settings and even one frame must span at least one tick.
+pub(crate) fn checked_fps(fps: &str) -> Option<(i64, i64)> {
+    let rate = fps.trim();
+    match rate {
+        "23.976" => return Some((24000, 1001)),
+        "29.97" => return Some((30000, 1001)),
+        "59.94" => return Some((60000, 1001)),
+        _ => {}
     }
+    let (num, den) = rate.split_once('/').unwrap_or((rate, "1"));
+    let part = |text: &str| {
+        let text = text.trim();
+        if !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        text.parse::<u32>().ok().filter(|&v| v > 0).map(i64::from)
+    };
+    let (num, den) = (part(num)?, part(den)?);
+    (num <= 1_000_000 * den).then_some((num, den))
+}
+
+/// Retain the historical default for callers that don't validate documents.
+pub fn parse_fps(fps: &str) -> (i64, i64) {
+    checked_fps(fps).unwrap_or((25, 1))
 }
 
 pub fn ffmpeg_rate(fps: &str) -> String {
@@ -60,5 +68,54 @@ pub fn linear_to_db(vol: f32) -> f32 {
         -96.0
     } else {
         20.0 * vol.log10()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_rate_consumer_uses_the_same_fraction() {
+        for (input, num, den) in [
+            ("12", 12, 1),
+            (" 48 ", 48, 1),
+            ("48/1", 48, 1),
+            ("120", 120, 1),
+            (" 30000 / 1001 ", 30000, 1001),
+            ("23.976", 24000, 1001),
+            ("29.97", 30000, 1001),
+            ("59.94", 60000, 1001),
+            ("125 / 4", 125, 4),
+        ] {
+            assert_eq!(checked_fps(input), Some((num, den)));
+            assert_eq!(parse_fps(input), (num, den));
+            assert_eq!(
+                ffmpeg_rate(input),
+                if den == 1 {
+                    num.to_string()
+                } else {
+                    format!("{num}/{den}")
+                }
+            );
+        }
+        for input in [
+            "",
+            "0",
+            "0/1",
+            "24/0",
+            "/1",
+            "25/",
+            "1/2/3",
+            "-30",
+            "1.2",
+            "NaN",
+            "1000001",
+            "4294967296/5000",
+            "1/4294967296",
+        ] {
+            assert_eq!(checked_fps(input), None);
+            assert_eq!(parse_fps(input), (25, 1));
+        }
     }
 }

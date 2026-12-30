@@ -7,16 +7,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub fn protect_sources(project: &Project, path: &Path) -> Result<(), VediaError> {
-    if path.canonicalize().is_ok_and(|dest| {
-        project.assets.iter().any(|a| {
-            Path::new(&a.source_path)
-                .canonicalize()
-                .is_ok_and(|src| src == dest)
-        })
-    }) {
+    if crate::project_io::references(project, path, path.metadata().ok().as_ref()) {
         return Err(VediaError::new(
             "source_conflict",
-            "写入位置与原素材相同，请更换文件名。",
+            "写入位置与原素材或缩略图相同，请更换文件名。",
         ));
     }
     Ok(())
@@ -66,37 +60,84 @@ fn subtitles(shots: &[AssembledShot]) -> String {
 /// A user may have edited the matching .srt outside Vedia. Only the movie path
 /// was confirmed in the save dialog, so never replace an existing sidecar.
 pub fn sidecar(movie: &Path, shots: &[AssembledShot]) -> Result<Option<String>, VediaError> {
+    with_sidecar(movie, shots, None, || Ok(()))
+}
+
+// Sync a new SRT before committing the MP4. On cancellation or a lost race,
+// remove only the file created by this call, never a user's subsequent edit.
+pub(crate) fn with_sidecar(
+    movie: &Path,
+    shots: &[AssembledShot],
+    project: Option<&Project>,
+    publish: impl FnOnce() -> Result<(), VediaError>,
+) -> Result<Option<String>, VediaError> {
     let data = subtitles(shots);
     if data.is_empty() {
+        publish()?;
         return Ok(None);
     }
-    let stem = movie.file_stem().unwrap_or_default().to_string_lossy();
-    for i in 0..10000 {
-        let path = if i == 0 {
-            movie.with_extension("srt")
-        } else {
-            movie.with_file_name(format!("{stem} ({i}).srt"))
-        };
-        match fs::File::create_new(&path) {
-            Ok(mut file) => {
-                if let Err(e) = file
-                    .write_all(data.as_bytes())
-                    .and_then(|_| file.sync_all())
-                {
-                    drop(file);
-                    let _ = fs::remove_file(&path);
-                    return Err(VediaError::io("视频已导出，写入字幕", e));
-                }
-                return Ok(Some(path.to_string_lossy().into_owned()));
+    let failed = || {
+        VediaError::new(
+            "subtitle_write",
+            "无法完整保存字幕，原成片已保留。请检查可用空间、文件名和目录权限。",
+        )
+    };
+    let stage = movie.with_file_name(format!(".vedia-{}.srt", new_id()));
+    let mut file = fs::File::create_new(&stage).map_err(|_| failed())?;
+    let mut pending = true;
+    let result = (|| {
+        file.write_all(data.as_bytes())
+            .and_then(|_| file.sync_all())
+            .map_err(|_| failed())?;
+        let stem = movie.file_stem().unwrap_or_default().to_string_lossy();
+        for i in 0..10000 {
+            let path = if i == 0 {
+                movie.with_extension("srt")
+            } else {
+                let suffix = format!(" ({i}).srt");
+                let title = &stem[..stem.floor_char_boundary(255 - suffix.len())];
+                movie.with_file_name(format!("{title}{suffix}"))
+            };
+            if path.exists()
+                || project.is_some_and(|p| crate::project_io::references(p, &path, None))
+            {
+                continue;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(VediaError::io("视频已导出，创建字幕文件", e)),
+            match crate::media::publish_new(&stage, &path) {
+                Ok(()) => pending = false,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return Err(failed()),
+            }
+            let stamp = file
+                .metadata()
+                .and_then(|meta| crate::media::source_stamp(&path, &meta))
+                .map_err(|_| failed())?;
+            let untouched = || {
+                fs::symlink_metadata(&path).is_ok_and(|m| {
+                    m.is_file() && crate::media::source_stamp(&path, &m).ok() == Some(stamp)
+                })
+            };
+            if !untouched() {
+                return Err(failed());
+            }
+            if let Err(error) = publish() {
+                if untouched() {
+                    let _ = fs::remove_file(&path);
+                }
+                return Err(error);
+            }
+            return Ok(Some(path.to_string_lossy().into_owned()));
         }
+        Err(VediaError::new(
+            "subtitle_exists",
+            "同名字幕文件过多，原成片已保留。请换一个导出文件名。",
+        ))
+    })();
+    drop(file);
+    if pending {
+        let _ = fs::remove_file(&stage);
     }
-    Err(VediaError::new(
-        "subtitle_exists",
-        "视频已导出，字幕文件重名过多，请单独导出字幕。",
-    ))
+    result
 }
 
 fn csv_cell(input: &str) -> String {
@@ -322,6 +363,57 @@ mod tests {
         for f in [existing, PathBuf::from(generated), standalone] {
             fs::remove_file(f).unwrap();
         }
+    }
+
+    #[test]
+    fn rollback_removes_only_the_srt_we_created_and_keeps_external_edits() {
+        let root = std::env::temp_dir().join(format!("vedia-sub-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let movie = root.join("下一站.mp4");
+        let mut p = Project::new("字幕", "16:9", "25");
+        let shot = &mut p.episodes[0].scenes[0].shots[0];
+        shot.dialogue_text = "初稿".into();
+        shot.subtitle_enabled = true;
+        let shots = p.assemble_active_episode();
+        let subtitle = movie.with_extension("srt");
+        for edit in [false, true] {
+            let err = with_sidecar(&movie, &shots, None, || {
+                assert!(fs::read_to_string(&subtitle).unwrap().contains("初稿"));
+                if edit {
+                    fs::write(&subtitle, "现场校对版").unwrap();
+                }
+                Err(VediaError::new("cancelled", "已取消"))
+            })
+            .unwrap_err();
+            assert_eq!(err.code, "cancelled");
+            if edit {
+                assert_eq!(fs::read_to_string(&subtitle).unwrap(), "现场校对版");
+            } else {
+                assert!(!subtitle.exists());
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn numbering_an_existing_subtitle_respects_long_multibyte_filenames() {
+        let root = std::env::temp_dir().join(format!("vedia-title-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let movie = root.join(format!("{}ab.mp4", "雨".repeat(83)));
+        let old = movie.with_extension("srt");
+        fs::write(&old, "已有字幕").unwrap();
+        let mut p = Project::new("长标题", "16:9", "25");
+        let shot = &mut p.episodes[0].scenes[0].shots[0];
+        shot.dialogue_text = "新字幕".into();
+        shot.subtitle_enabled = true;
+        let path = sidecar(&movie, &p.assemble_active_episode())
+            .unwrap()
+            .unwrap();
+        assert!(path.ends_with(" (1).srt"));
+        assert!(fs::read_to_string(path).unwrap().contains("新字幕"));
+        assert_eq!(fs::read_to_string(old).unwrap(), "已有字幕");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

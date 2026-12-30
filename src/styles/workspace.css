@@ -1,0 +1,215 @@
+.vd-workspace {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  isolation: isolate;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+  min-height: 0;
+  overflow: hidden;
+  background: var(--canvas);
+  color: var(--ink);
+}
+.vd-upper,
+.vd-monitor-area,
+.vd-viewer {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex: 1 1 0;
+}
+.vd-viewer {
+  position: relative;
+  flex-direction: column;
+}
+.vd-panel {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+}
+.vd-panel[data-mode="docked"]:not([data-panel="timeline"]) {
+  background: var(--canvas);
+}
+.vd-workspace[data-mode="select"] .vd-panel[data-panel="inspector"][data-mode="docked"] {
+  padding: 5px 14px 6px 0;
+}
+.vd-workspace[data-mode="select"] [data-panel="inspector"][data-mode="docked"] .vd-panel-content {
+  background: var(--panel);
+  border-radius: 15px;
+  overflow: hidden;
+}
+.vd-panel[hidden] {
+  display: none;
+}
+.vd-panel[data-panel="sidebar"] {
+  width: var(--sidebar-width);
+}
+.vd-panel[data-panel="inspector"] {
+  width: var(--inspector-width);
+}
+.vd-panel[data-panel="timeline"] {
+  height: var(--timeline-height);
+}
+.vd-panel-content {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 0;
+  flex-direction: column;
+}
+.vd-panel-content > aside {
+  width: 100%;
+  height: 100%;
+  border-left: none;
+  border-right: none;
+}
+.vd-panel[data-panel="timeline"] > .vd-panel-content > section {
+  width: 100%;
+  max-height: 100%;
+  border-top: none;
+}
+.vd-panel[data-mode="overlay"] {
+  position: absolute;
+  z-index: 60;
+  top: 0;
+  bottom: 0;
+  padding: var(--safe-top) 0 var(--safe-bottom);
+  overflow: hidden;
+  box-shadow: var(--modal-shadow);
+  animation: vd-sheet var(--settle) var(--ease);
+}
+.vd-panel[data-mode="overlay"][data-panel="sidebar"] {
+  --draw-x: -16px;
+  left: 0;
+  padding-left: var(--safe-left);
+  border-right: 1px solid var(--line);
+  border-radius: 0 14px 14px 0;
+}
+.vd-panel[data-mode="overlay"][data-panel="inspector"] {
+  --draw-x: 16px;
+  right: 0;
+  padding-right: var(--safe-right);
+  border-left: 1px solid var(--line);
+  border-radius: 14px 0 0 14px;
+}
+.vd-panel[data-mode="overlay"][data-panel="timeline"] {
+  --draw-y: 16px;
+  top: auto;
+  left: 0;
+  width: 100%;
+  padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left);
+  height: calc(var(--timeline-height) + 40px);
+  border-radius: 14px 14px 0 0;
+  border-top: 1px solid var(--line);
+}
+.vd-panel[data-panel="timeline"] .vd-panel-content {
+  overflow-y: auto;
+}
+.vd-drawer-shade {
+  position: absolute;
+  z-index: 59;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  animation: vd-fade var(--quick) var(--ease);
+}
+@keyframes vd-sheet {
+  from {
+    opacity: 0;
+    transform: translate(var(--draw-x, 0), var(--draw-y, 0));
+  }
+}
+.vd-drawer-heading {
+  order: -1;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--raised);
+  padding: 0 8px 0 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 600;
+}
+.vd-split-slot {
+  position: relative;
+  flex: 0 0 1px;
+  background: transparent;
+  z-index: 5;
+}
+.vd-split-slot > [role="separator"] {
+  position: absolute;
+  top: 0;
+  left: -4px;
+  right: -4px;
+  bottom: 0;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+  border-radius: 0;
+}
+/* Keyboard users reach all three resize handles in the preview landmark.
+   The horizontal handle still spans the full working width. */
+.vd-split-slot[data-divider="timeline"] {
+  position: absolute;
+  left: var(--safe-left);
+  right: var(--safe-right);
+  bottom: calc(var(--timeline-height) + var(--safe-bottom));
+  height: 1px;
+}
+.vd-split-slot[data-divider="timeline"] > [role="separator"] {
+  top: -4px;
+  bottom: -4px;
+  left: 0;
+  right: 0;
+  cursor: row-resize;
+}
+.vd-split-slot > [role="separator"]::after {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+  opacity: 0;
+  transition: opacity var(--quick) var(--ease);
+  background: var(--focus);
+}
+.vd-split-slot[data-divider="timeline"] > [role="separator"]::after {
+  inset: 3px 0;
+}
+.vd-split-slot > [role="separator"]:hover::after {
+  opacity: 0.55;
+  transition-delay: 150ms;
+}
+.vd-split-slot > [role="separator"]:is(:focus-visible, :active)::after {
+  opacity: 1;
+  transition-delay: 0ms;
+}
+html[data-resizing="column"] * {
+  cursor: col-resize !important;
+}
+html[data-resizing="row"] * {
+  cursor: row-resize !important;
+}
+html[data-resizing] iframe,
+html[data-resizing] video {
+  pointer-events: none;
+}
+@media (pointer: coarse) {
+  .vd-split-slot:not([data-divider="timeline"]) > [role="separator"] {
+    left: -7px;
+    right: -7px;
+  }
+  .vd-split-slot:not([data-divider="timeline"]) > [role="separator"]::after {
+    inset-inline: 6px;
+  }
+  .vd-split-slot[data-divider="timeline"] > [role="separator"] {
+    top: -7px;
+    bottom: -7px;
+  }
+  .vd-split-slot[data-divider="timeline"] > [role="separator"]::after {
+    inset-block: 6px;
+  }
+}

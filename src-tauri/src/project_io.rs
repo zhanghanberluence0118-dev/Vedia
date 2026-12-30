@@ -1,39 +1,14 @@
-use crate::error::VediaError;
-use crate::model::{Project, Scene, Shot, SCHEMA_VERSION};
-use crate::timeutil::{new_id, now_iso};
-use std::fs;
-use std::path::Path;
+mod paths;
+mod storage;
+mod validate;
+mod write;
 
-pub fn save_project_file(path: &Path, project: &mut Project) -> Result<(), VediaError> {
-    crate::documents::protect_sources(project, path)?;
-    project.updated_at = now_iso();
-    let json = serde_json::to_string_pretty(project)
-        .map_err(|e| VediaError::new("serialize_error", format!("序列化项目失败：{e}")))?;
-    crate::documents::write_document(path, json.as_bytes())
-}
-
-pub fn load_project_file(path: &Path) -> Result<Project, VediaError> {
-    let text = fs::read_to_string(path).map_err(|e| VediaError::io("读取项目文件", e))?;
-    let project: Project = serde_json::from_str(&text)
-        .map_err(|e| VediaError::new("invalid_project", format!("项目文件格式错误：{e}")))?;
-    if project.schema_version != SCHEMA_VERSION {
-        return Err(VediaError::new(
-            "unsupported_schema",
-            format!(
-                "工程版本为 {}，当前支持版本 {}。请保留原文件并使用匹配的 Vedia 打开。",
-                project.schema_version, SCHEMA_VERSION
-            ),
-        ));
-    }
-    if !project
-        .episodes
-        .iter()
-        .any(|ep| ep.id == project.active_episode_id)
-    {
-        return Err(VediaError::new("invalid_episode", "工程没有有效的当前集。"));
-    }
-    Ok(project)
-}
+use crate::model::{Scene, Shot};
+use crate::timeutil::new_id;
+pub(crate) use storage::{decode as decode_project, remember_import};
+pub use storage::{load_project_file, save_project_file};
+pub(crate) use validate::project as validate_project;
+pub(crate) use write::references;
 
 /// Parse pasted storyboard script text (TSV, CSV, Markdown table, or plain lines)
 /// into a list of Scenes & Shots.
@@ -198,6 +173,8 @@ pub fn parse_script_into_scenes(raw: &str) -> Vec<Scene> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Project;
+    use std::fs;
 
     #[test]
     fn refuses_newer_project_without_changing_it() {

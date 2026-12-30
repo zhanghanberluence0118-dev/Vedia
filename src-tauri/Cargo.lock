@@ -3472,7 +3472,12 @@ name = "vedia"
 version = "0.2.0"
 dependencies = [
  "chrono",
+ "crc32fast",
  "csv",
+ "icu_normalizer",
+ "icu_properties",
+ "libc",
+ "png",
  "serde",
  "serde_json",
  "tauri",

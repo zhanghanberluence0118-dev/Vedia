@@ -1,0 +1,255 @@
+/* Solid chrome by default. Translucency is confined to small, elevated tools. */
+.vd-glass {
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.055) inset,
+    var(--float-shadow);
+  border-radius: var(--radius-popover);
+}
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .vd-glass {
+    background: var(--glass);
+    -webkit-backdrop-filter: saturate(135%) blur(24px);
+    backdrop-filter: saturate(135%) blur(24px);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .vd-glass {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--raised);
+    border-color: var(--line);
+  }
+}
+.vd-button,
+.vd-icon {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  border-radius: var(--radius-field);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  line-height: 18px;
+}
+.vd-button {
+  min-height: 30px;
+  padding: 6px 12px;
+  background-color: var(--control);
+  color: var(--ink);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.075) inset,
+    0 1px 2px rgba(0, 0, 0, 0.17);
+}
+.vd-icon {
+  width: 30px;
+  height: 30px;
+  color: var(--secondary);
+}
+.vd-icon[aria-expanded="true"],
+.vd-icon[aria-pressed="true"] {
+  color: var(--accent-ink);
+  background-color: var(--tint);
+}
+.vd-button.is-primary {
+  background-color: var(--action);
+  color: var(--on-action);
+}
+.vd-button.is-danger {
+  background-color: #c83028;
+  color: white;
+}
+.vd-button.is-quiet {
+  box-shadow: none;
+  color: var(--secondary);
+  background-color: transparent;
+}
+@media (hover: hover) {
+  .vd-button:hover:enabled {
+    background-color: #37373b;
+  }
+  .vd-icon:hover:enabled,
+  .vd-button.is-quiet:hover:enabled {
+    color: var(--ink);
+    background-color: var(--hover);
+  }
+  .vd-button.is-primary:hover:enabled {
+    background-color: var(--action-hover);
+  }
+  .vd-button.is-danger:hover:enabled {
+    background-color: #d33730;
+  }
+}
+.vd-button:active:enabled,
+.vd-icon:active:enabled {
+  box-shadow: inset 0 0 0 200px rgba(0, 0, 0, 0.2);
+}
+.vd-button:focus-visible {
+  outline-offset: 2px;
+}
+.vd-modal {
+  padding: 20px;
+}
+.vd-modal h2 {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 21px;
+}
+.vd-confirm {
+  width: 384px;
+}
+.vd-confirm-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.vd-confirm-heading h2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.vd-confirm-heading svg {
+  margin-top: 1px;
+  flex: none;
+  color: var(--danger);
+}
+.vd-confirm p {
+  margin-top: 10px;
+  color: var(--secondary);
+  line-height: 1.65;
+}
+.vd-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+.vd-modal-actions .vd-button {
+  min-width: 76px;
+}
+.vd-notice,
+.vd-busy {
+  position: fixed;
+  z-index: 75;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(436px, calc(100% - 28px));
+  font-size: 13px;
+  line-height: 19px;
+  animation: vd-arrive var(--settle) var(--ease);
+}
+/* The monitor owns feedback. Its top row is reserved for the viewer controls.
+   Never put a dismiss button over a panel's next import or menu action. */
+.vd-notice {
+  position: absolute;
+  width: max-content;
+  top: 58px;
+  inset-inline: 0;
+  margin-inline: auto;
+  padding: 6px 7px 6px 13px;
+  border-radius: 13px;
+}
+.vd-viewer:has(.viewer-starter) .vd-notice {
+  top: 8px;
+}
+.vd-workspace[data-cinema] .vd-notice {
+  position: fixed;
+  top: calc(78px + var(--safe-top));
+  animation: none;
+  transition: opacity var(--quick) var(--ease);
+}
+/* Let playback go completely clear. An actionable prompt (e.g. confirming
+   a download), an error and a focused or hovered control must stay usable. */
+.viewer-stage[data-cinema][data-idle]:not(:has(:focus-visible, .viewer-mix-panel))
+  ~ .vd-notice:not(.is-error, [data-action], :hover, :focus-within) {
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity var(--quick) var(--ease),
+    visibility 0s linear var(--quick);
+}
+[data-workbench-drawer] > .vd-notice {
+  position: static;
+  flex: none;
+  width: calc(100% - 20px);
+  margin-block: 6px 10px;
+  gap: 6px;
+  padding: 5px 6px 5px 10px;
+  font-size: 12px;
+}
+[data-workbench-drawer] > .vd-notice > div {
+  max-height: min(22vh, 64px);
+}
+.vd-notice > .vd-icon {
+  width: 27px;
+  height: 27px;
+}
+.vd-notice-action {
+  border-radius: 6px;
+}
+.vd-notice:not(.is-error, :has(.vd-notice-action)) {
+  pointer-events: none;
+}
+.vd-notice > button {
+  pointer-events: auto;
+}
+
+.vd-notice > div {
+  -webkit-user-select: text;
+  user-select: text;
+  overflow-wrap: anywhere;
+  max-height: min(25vh, 132px);
+  overflow: auto;
+}
+.vd-notice-icon,
+.vd-busy svg {
+  flex: none;
+  color: var(--accent-ink);
+}
+.vd-notice.is-error .vd-notice-icon {
+  color: var(--danger);
+}
+.vd-notice.is-success .vd-notice-icon {
+  color: var(--success);
+}
+.vd-notice-action {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-weight: 500;
+  color: var(--accent-ink);
+  padding: 5px 6px;
+}
+.vd-notice-action:hover {
+  background: var(--tint);
+}
+.vd-busy-percent {
+  font-variant-numeric: tabular-nums;
+  min-width: 3.2em;
+  text-align: right;
+  color: var(--secondary);
+}
+.vd-busy .vd-notice-action {
+  pointer-events: auto;
+  margin: -4px -5px -4px 0;
+  border-radius: 14px;
+}
+.vd-busy {
+  width: max-content;
+  bottom: calc(20px + var(--safe-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 24px;
+  padding: 10px 16px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  animation-name: vd-fade;
+}

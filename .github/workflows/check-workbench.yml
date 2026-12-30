@@ -15,7 +15,9 @@ jobs:
       - name: Install media tools
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
+      - run: npm run build:identity -- --check
       - run: npm run build
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
       - run: npx playwright install --with-deps chromium
       - run: npm test
+      - run: npm run test:example

@@ -1,20 +1,25 @@
+import type { Panel as ProjectPanel } from "./ProjectMenu";
+import type { WorkspaceLayout } from "./useWorkspaceLayout";
+import { openArchive } from "./openArchive";
+import { isArchiveCancel } from "../lib/nativeArchive";
+import { finishDocumentInput, useDocumentInput } from "../lib/documentInput";
+import { menuOwnsKey } from "../lib/menuKeys";
+import { useIncomingDocument } from "./useIncomingDocument";
+import type { DocumentSource } from "../lib/documentDrop";
+import { useBrowserTransfer } from "./useBrowserTransfer";
+import { offlineIds } from "../lib/projectMedia";
+import { PicturePaste } from "./PicturePaste";
+import { DocumentBar } from "./DocumentBar";
+import { useWorkbenchCommands } from "../lib/commands";
 import type { ReviewItem } from "../lib/director";
 import { RenderProgress } from "./RenderProgress";
-import { useState, useEffect } from "react";
-import { ExportReview } from "./ExportReview";
+import { useState, useEffect, useRef } from "react";
+import { openExampleProject, initialExample, exampleNames, type ExampleId } from "../lib/example";
+import type { DeliveryFormat, Deliver } from "../lib/delivery";
+import { useReviewDelivery } from "./useReviewDelivery";
+import { DeferredDialog } from "./DeferredDialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import {
-  Clapperboard,
-  Download,
-  FileSpreadsheet,
-  Film,
-  FolderOpen,
-  Redo2,
-  Save,
-  Scissors,
-  Undo2,
-} from "lucide-react";
 import {
   errorMessage,
   isTauriEnv,
@@ -25,45 +30,69 @@ import {
   openProjectDialog,
   saveProjectDialog,
 } from "../lib/api";
-import { ProjectMenu } from "./ProjectMenu";
-import { useRecovery, type Draft } from "../lib/recovery";
+import { flushSync } from "react-dom";
+import type { Draft } from "../lib/recovery";
+import { useProjectSession } from "./ProjectSession";
+import { isStarter } from "../lib/formats";
 import type { Project } from "../types/vedia";
-import { blankProject, useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useWorkbenchStore } from "../store/useWorkbenchStore";
+
+const loadReview = () => import("./ExportReview");
+const loadSheet = () => import("./ContactSheet");
+const loadHome = () => import("./ProjectMenu");
 
 interface TopBarProps {
+  layout: WorkspaceLayout;
   inspect: (item: ReviewItem) => void;
   onOpenImportModal: () => void;
 }
 
-export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
+export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   const [job, setJob] = useState<{ id: string; percent: number } | null>(null);
-  const [review, setReview] = useState<"mp4" | "jianying" | "fcpxml" | null>(null);
+  const [sheet, setSheet] = useState<{ project: Project; documentSerial: number } | null>(null);
+  const closeSheet = () => setSheet(null);
+  const [review, setReview] = useState<DeliveryFormat | null>(null);
+  const web = useReviewDelivery();
   const project = useWorkbenchStore((s) => s.project);
-  const [saved, setSaved] = useState<Project | null>(project);
-  const [menu, setMenu] = useState(false);
+  const saved = useWorkbenchStore((s) => s.savedProject);
+  const [menu, setMenu] = useState<boolean | ProjectPanel>(false);
   const dirty = saved !== project;
-  const recovery = useRecovery(project, dirty);
+  const transfer = useBrowserTransfer();
+  useDocumentInput(!isTauriEnv());
+  const { recovery, confirmReplace, replace: replaceDocument } = useProjectSession();
   const hasRecovery = recovery.drafts.length > 0;
-  const showMenu = () => {
-    useWorkbenchStore.getState().setIsPlaying(false);
-    setMenu(true);
+  const showPanel = (panel: true | ProjectPanel) => {
+    const state = useWorkbenchStore.getState();
+    if (state.busyLabel) return;
+    state.setIsPlaying(false);
+    if (state.toast?.type === "error") state.clearToast();
+    setMenu(panel);
   };
+  const showMenu = () => showPanel(true);
+  const closeHome = () => setMenu(false);
+  useEffect(() => {
+    const title = project.name.trim() || "未命名工程";
+    document.title = (dirty ? "● " : "") + title + " · Vedia";
+    if (!isTauriEnv()) return;
+    const timer = window.setTimeout(() => {
+      void getCurrentWindow()
+        .setTitle(title + (dirty ? " — 已编辑" : ""))
+        .catch(() => {});
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [project.name, dirty]);
+
   const projectPath = useWorkbenchStore((s) => s.projectPath);
-  const undoStack = useWorkbenchStore((s) => s.undoStack);
-  const redoStack = useWorkbenchStore((s) => s.redoStack);
-  const toolchain = useWorkbenchStore((s) => s.toolchain);
   const busyLabel = useWorkbenchStore((s) => s.busyLabel);
 
-  const updateProjectMeta = useWorkbenchStore((s) => s.updateProjectMeta);
   const loadProject = useWorkbenchStore((s) => s.loadProject);
-  const setProjectPath = useWorkbenchStore((s) => s.setProjectPath);
-  const undo = useWorkbenchStore((s) => s.undo);
-  const redo = useWorkbenchStore((s) => s.redo);
+  const markSaved = useWorkbenchStore((s) => s.markSaved);
   const showToast = useWorkbenchStore((s) => s.showToast);
   const setBusy = useWorkbenchStore((s) => s.setBusy);
 
   useEffect(() => {
-    if (hasRecovery) showToast("info", "有未保存的本机草稿，点击左上角 VEDIA 恢复。");
+    if (hasRecovery && !isStarter(useWorkbenchStore.getState().project))
+      showToast("info", "有未保存的本机草稿，可从左上角的工程菜单恢复。");
   }, [hasRecovery, showToast]);
   useEffect(() => {
     if (recovery.failed) showToast("error", "本机恢复草稿不可用，请及时手动保存。");
@@ -72,13 +101,14 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
   useEffect(() => {
     if (!isTauriEnv()) return;
     let prompting = false;
+    let current = true;
     const subscription = getCurrentWindow().onCloseRequested(async (event) => {
-      const state = useWorkbenchStore.getState();
-      if (state.busyLabel || prompting) {
+      const state = current && !prompting ? finishDocumentInput() : undefined;
+      if (!state) {
         event.preventDefault();
         return;
       }
-      if (state.project === saved) return;
+      if (state.project === state.savedProject) return;
       prompting = true;
       try {
         if (
@@ -90,7 +120,16 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
           }))
         )
           event.preventDefault();
-        else await recovery.discard();
+        else if (
+          !current ||
+          useWorkbenchStore.getState().project !== state.project ||
+          useWorkbenchStore.getState().busyLabel
+        )
+          event.preventDefault();
+        else {
+          await recovery.discard();
+          if (useWorkbenchStore.getState().project !== state.project) event.preventDefault();
+        }
       } catch {
         event.preventDefault();
       } finally {
@@ -98,83 +137,161 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
       }
     });
     return () => {
+      current = false;
       void subscription.then((stop) => stop());
     };
-  }, [saved, recovery.session]);
+  }, [recovery.session]);
 
   const replace = async (draft?: Draft) => {
-    try {
-      if (dirty) {
-        const message = "当前未保存的修改将被放弃，确认切换工程吗？";
-        const ok = isTauriEnv()
-          ? await confirm(message, {
-              kind: "warning",
-              okLabel: "放弃修改",
-              cancelLabel: "返回编辑",
-            })
-          : window.confirm(message);
-        if (!ok) return;
-      }
-      const next = draft?.project ?? blankProject();
-      recovery.switchDocument(draft);
-      loadProject(next, null);
-      setSaved(draft ? null : next);
-      setMenu(false);
-      showToast("success", draft ? "已恢复副本，请保存到文件。" : "已新建空白工程");
-    } catch (err) {
-      showToast("error", errorMessage(err));
-    }
+    if (await replaceDocument(draft)) setMenu(false);
   };
-
-  const handleOpen = async () => {
+  const openExample = async (id: ExampleId = "last-train") => {
+    const state = finishDocumentInput();
+    if (!state) return;
+    state.setIsPlaying(false);
     try {
-      if (
-        dirty &&
-        !(await confirm("打开其他工程会丢失未保存的修改。", {
-          title: "打开工程",
-          kind: "warning",
-          okLabel: "继续打开",
-          cancelLabel: "返回编辑",
-        }))
-      )
+      if (!(await confirmReplace())) return;
+      setMenu(false);
+      setBusy("正在打开《" + exampleNames[id] + "》…");
+      const next = await openExampleProject(id);
+      if (useWorkbenchStore.getState().project !== state.project) {
+        showToast("info", "工程有新修改，已停止打开示例。");
         return;
-      setBusy("正在打开工程…");
-      const res = await openProjectDialog();
-      if (res) {
-        recovery.switchDocument();
-        loadProject(res.project, res.path);
-        setSaved(res.project);
-        showToast("success", `已打开工程：${res.project.name}`);
       }
+      recovery.switchDocument();
+      loadProject(next, null);
     } catch (err) {
-      showToast("error", `打开失败：${errorMessage(err)}`);
+      showToast("error", "示例打开失败。" + errorMessage(err));
     } finally {
       setBusy(null);
     }
   };
+  const began = useRef(false);
+  useEffect(() => {
+    if (began.current) return;
+    began.current = true;
+    const sample = initialExample();
+    if (!isTauriEnv() && sample) void openExample(sample);
+  }, []);
+  const handleOpen = async (source?: DocumentSource) => {
+    const state = finishDocumentInput();
+    if (!state) return;
+    const changed = () => {
+      const now = useWorkbenchStore.getState();
+      return state.project !== now.project || state.documentSerial !== now.documentSerial;
+    };
+    state.setIsPlaying(false);
+    let nativePicker = false;
+    try {
+      if (!isTauriEnv()) {
+        // Open the file picker in the originating gesture. Only ask about
+        // replacing an edit once a valid package is ready to be adopted.
+        if (typeof source === "string") return;
+        const next = await transfer.open(source);
+        if (!next) return;
+        let adopted = false;
+        try {
+          if (changed()) {
+            showToast("info", "工程有新修改，已停止打开文件。");
+            return;
+          }
+          if (!(await confirmReplace())) return;
+          if (changed()) return;
+          const offline = offlineIds(next.project).length;
+          recovery.switchDocument();
+          loadProject(next.project, null);
+          adopted = true;
+          if (offline)
+            showToast("info", "已打开工程，" + offline + " 项素材需要在素材管理中重新连接。");
+          else showToast("success", "已打开「" + next.project.name + "」");
+        } finally {
+          if (!adopted) next.release();
+        }
+        return;
+      }
+      if (source !== undefined && typeof source !== "string") return;
+      if (!(await confirmReplace())) return;
+      if (changed()) {
+        showToast("info", "工程有新修改，已停止打开文件。");
+        return;
+      }
+      nativePicker = true;
+      setBusy("正在打开工程…");
+      const res = await openProjectDialog(openArchive, source);
+      if (!res) return;
+      if (changed()) {
+        showToast("info", "工程有新修改，已停止打开文件。");
+        return;
+      }
+      recovery.switchDocument();
+      loadProject(res.project, res.path);
+      showToast("success", "已打开「" + res.project.name + "」");
+    } catch (err) {
+      if (isArchiveCancel(err)) showToast("info", "已取消打开，当前工程保持不变。");
+      else showToast("error", "打开失败。" + errorMessage(err));
+    } finally {
+      if (nativePicker) setBusy(null);
+    }
+  };
+
+  useIncomingDocument(handleOpen);
 
   const handleSave = async (asCopy = false) => {
+    const state = finishDocumentInput();
+    if (!state) return;
+    const snapshot = state.project;
+    const native = isTauriEnv();
     try {
-      useWorkbenchStore.getState().finishEditing();
+      if (!native) {
+        const file = await transfer.save(snapshot);
+        if (!file) return;
+        if (useWorkbenchStore.getState().project !== snapshot) {
+          showToast("info", "已开始下载先前版本，最新修改尚未保存。");
+          return;
+        }
+        // A browser download has no completion callback. Keep recovery and
+        // the dirty flag until the editor confirms they received this copy.
+        showToast(
+          "info",
+          "已开始下载「" + file + "」",
+          snapshot !== state.savedProject
+            ? {
+                project: snapshot,
+                label: "已收到文件",
+                run: () => markSaved(snapshot, null),
+              }
+            : undefined,
+        );
+        return;
+      }
       setBusy("正在保存工程…");
-      const res = await saveProjectDialog(project, asCopy ? null : projectPath);
+      const res = await saveProjectDialog(snapshot, asCopy ? null : state.projectPath);
       if (res) {
-        setProjectPath(res.path);
-        setSaved(project);
-        showToast("success", `已保存到 ${res.path}`);
+        if (useWorkbenchStore.getState().project !== snapshot) {
+          showToast("info", "已保存先前版本，最新修改尚未保存。");
+          return;
+        }
+        markSaved(snapshot, res.path);
+        showToast("success", "已保存到 " + res.path);
       }
     } catch (err) {
-      showToast("error", `保存失败：${errorMessage(err)}`);
+      showToast("error", "保存失败。" + errorMessage(err));
     } finally {
-      setBusy(null);
+      if (native) setBusy(null);
     }
   };
 
   useEffect(() => {
     function save(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.code === "KeyS") {
+      if (!menuOwnsKey(e) && (e.metaKey || e.ctrlKey) && e.code === "KeyS") {
         e.preventDefault();
-        if (!busyLabel && !review && !e.repeat && !document.querySelector("dialog[open]"))
+        if (
+          !e.isComposing &&
+          !busyLabel &&
+          !review &&
+          !e.repeat &&
+          !document.querySelector("dialog[open]:not([data-workbench-drawer])")
+        )
           void handleSave(e.shiftKey);
       }
     }
@@ -183,10 +300,12 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
   });
 
   const deliver = async (kind: "csv" | "srt") => {
+    const state = finishDocumentInput();
+    if (!state) return;
     setMenu(false);
     setBusy("正在导出本集文档…");
     try {
-      const path = await exportDocumentDialog(project, kind);
+      const path = await exportDocumentDialog(state.project, kind);
       if (path) showToast("success", "已导出到 " + path);
     } catch (err) {
       showToast("error", "导出失败：" + errorMessage(err));
@@ -195,10 +314,10 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
     }
   };
 
-  const handleExportMp4 = async () => {
+  const handleExportMp4 = async (output: Project, range?: { startUs: number; endUs: number }) => {
     try {
       setBusy("正在导出 H.264 MP4...");
-      const res = await exportMp4Dialog(project, setJob);
+      const res = await exportMp4Dialog(output, setJob, range);
       if (res) {
         showToast(
           "success",
@@ -260,190 +379,112 @@ export function TopBar({ onOpenImportModal, inspect }: TopBarProps) {
     }
   };
 
-  const check = (kind: typeof review) => {
-    useWorkbenchStore.getState().setIsPlaying(false);
+  const check = (kind: DeliveryFormat) => {
+    const state = finishDocumentInput();
+    if (!state || review) return;
+    state.setIsPlaying(false);
     setReview(kind);
   };
+  const closeReview = () => setReview(null);
+  const proceed: Deliver = (output, range, subtitle, encoding) => {
+    if (!review) return;
+    closeReview();
+    const render: Record<DeliveryFormat, Deliver> = {
+      mp4: handleExportMp4,
+      webm: web.render,
+      jianying: handleExportJianying,
+      fcpxml: handleExportFcpxml,
+    };
+    render[review](output, range, subtitle, encoding);
+  };
 
+  const importScript = () => {
+    closeHome();
+    useWorkbenchStore.getState().setIsPlaying(false);
+    onOpenImportModal();
+  };
+  useWorkbenchCommands({
+    "project-menu": showMenu,
+    "project-new": () => void replace(),
+    "project-example": () => void openExample("last-train"),
+    "project-tide": () => void openExample("late-tide"),
+    "project-open": handleOpen,
+    "project-save": () => void handleSave(),
+    "project-save-as": () => void handleSave(true),
+    "export-video": () => check(isTauriEnv() ? "mp4" : "webm"),
+    "export-jianying": () => check("jianying"),
+    "export-fcpxml": () => check("fcpxml"),
+    "export-srt": () => deliver("srt"),
+    "export-csv": () => deliver("csv"),
+    "export-board": () => {
+      const state = finishDocumentInput();
+      if (!state || review || sheet) return;
+      state.setIsPlaying(false);
+      setSheet({ project: state.project, documentSerial: state.documentSerial });
+    },
+    "import-script": importScript,
+    "import-board": () => showPanel("board"),
+    "manage-media": () => showPanel("media"),
+    "import-folders": () => {
+      if (isTauriEnv()) showPanel("folders");
+    },
+    "archive-project": () => {
+      if (isTauriEnv()) showPanel("archive");
+    },
+  });
   return (
-    <header className="h-12 bg-surface-900 border-b border-surface-700/80 px-3 flex items-center justify-between gap-3 select-none shrink-0">
+    <header className="doc-toolbar" aria-label="工程工具栏">
+      <h1 className="sr-only">{project.name.trim() || "未命名工程"} · Vedia</h1>
+      <PicturePaste />
       {job && <RenderProgress job={job} />}
+      {web.progress !== null && (
+        <RenderProgress percent={web.progress} format={web.format} cancel={web.cancel} />
+      )}
       {menu && (
-        <ProjectMenu
-          deliver={deliver}
-          {...recovery}
-          path={projectPath}
-          close={() => setMenu(false)}
-          create={() => void replace()}
-          saveAs={() => {
-            setMenu(false);
-            void handleSave(true);
+        <DeferredDialog
+          load={loadHome}
+          close={closeHome}
+          props={{
+            ...recovery,
+            initialPanel: typeof menu === "string" ? menu : undefined,
+            deliver,
+            path: projectPath,
+            close: closeHome,
+            create: () => void replace(),
+            openDocument: () => {
+              // A picker needs a live parent through its async change event.
+              flushSync(closeHome);
+              void handleOpen();
+            },
+            openExample,
+            importScript,
+            saveAs: () => {
+              closeHome();
+              void handleSave(true);
+            },
+            restore: (d) => void replace(d),
           }}
-          restore={(d) => void replace(d)}
         />
       )}
-      {/* Brand + Project Meta */}
-      <div className="flex items-center gap-2.5 min-w-0">
-        <button
-          aria-label="工程管理"
-          disabled={!!busyLabel}
-          onClick={showMenu}
-          title="工程管理 · 新建、另存为与恢复草稿"
-          className="relative flex items-center gap-2 pr-2 border-r border-surface-700/80 hover:text-indigo-300"
-        >
-          {(hasRecovery || recovery.failed) && (
-            <span className="absolute top-0 left-5 w-2 h-2 rounded-full bg-amber-300" />
-          )}
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-sm shadow-indigo-500/30">
-            <Clapperboard className="w-4 h-4 text-white" />
-          </div>
-          <div className="leading-tight">
-            <div className="text-xs font-semibold tracking-wide text-white">VEDIA</div>
-            <div className="text-[10px] text-slate-400">工程管理 ▾</div>
-          </div>
-        </button>
-
-        <input
-          aria-label="工程名称"
-          value={project.name}
-          onChange={(e) => updateProjectMeta({ name: e.target.value })}
-          className="bg-transparent hover:bg-surface-800 focus:bg-surface-800 text-sm font-medium text-slate-100 px-2 py-1 rounded outline-none w-40 transition"
-          placeholder="短剧项目名"
-        />
-
-        <select
-          value={project.settings.aspect}
-          onChange={(e) => updateProjectMeta({ aspect: e.target.value })}
-          className="bg-surface-800 text-xs text-slate-200 px-2 py-1 rounded border border-surface-700 outline-none"
-          title="画幅比例"
-        >
-          <option value="9:16">9:16 竖屏短剧</option>
-          <option value="16:9">16:9 横屏</option>
-          <option value="1:1">1:1 方形</option>
-        </select>
-
-        <select
-          value={project.settings.fps}
-          onChange={(e) => updateProjectMeta({ fps: e.target.value })}
-          className="bg-surface-800 text-xs text-slate-200 px-2 py-1 rounded border border-surface-700 outline-none"
-          title="帧率"
-        >
-          <option value="24/1">24 fps</option>
-          <option value="25/1">25 fps</option>
-          <option value="30/1">30 fps</option>
-        </select>
-
-        {toolchain && (
-          <span
-            className="hidden xl:inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-surface-800 text-slate-400 border border-surface-700"
-            title={toolchain.ffmpeg_path ?? "未检测到 FFmpeg"}
-          >
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                toolchain.ffmpeg_path ? "bg-emerald-400" : "bg-amber-400"
-              }`}
-            />
-            {toolchain.hardware_accelerated ? "VideoToolbox 硬件加速" : toolchain.video_encoder}
-          </span>
-        )}
-      </div>
-
-      {/* Center actions */}
-      <div className="flex items-center gap-1.5">
-        <button
-          onClick={undo}
-          disabled={undoStack.length === 0}
-          className="p-1.5 rounded hover:bg-surface-800 text-slate-300 disabled:opacity-30 transition"
-          title="撤销 (Cmd+Z)"
-        >
-          <Undo2 className="w-4 h-4" />
-        </button>
-        <button
-          onClick={redo}
-          disabled={redoStack.length === 0}
-          className="p-1.5 rounded hover:bg-surface-800 text-slate-300 disabled:opacity-30 transition"
-          title="重做 (Cmd+Shift+Z)"
-        >
-          <Redo2 className="w-4 h-4" />
-        </button>
-
-        <div className="w-px h-4 bg-surface-700 mx-1" />
-
-        <button
-          onClick={() => {
-            useWorkbenchStore.getState().setIsPlaying(false);
-            onOpenImportModal();
-          }}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-surface-800 hover:bg-surface-700 text-slate-200 border border-surface-700 transition"
-        >
-          <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-400" />
-          批量导分镜
-        </button>
-
-        <button
-          disabled={Boolean(busyLabel)}
-          onClick={handleOpen}
-          className="flex items-center gap-1 px-2 py-1.5 rounded text-xs text-slate-300 hover:bg-surface-800 transition"
-          title="打开工程"
-        >
-          <FolderOpen className="w-3.5 h-3.5" />
-          打开
-        </button>
-        <button
-          disabled={Boolean(busyLabel)}
-          onClick={() => void handleSave()}
-          className="flex items-center gap-1 px-2 py-1.5 rounded text-xs text-slate-300 hover:bg-surface-800 transition"
-          title="保存工程 (Cmd+S)"
-        >
-          <Save className="w-3.5 h-3.5" />
-          保存{dirty && <span title="尚未保存" className="h-1.5 w-1.5 rounded-full bg-amber-300" />}
-        </button>
-      </div>
-
-      {/* Right dual-exit export area */}
-      <div className="flex items-center gap-1.5">
-        <button
-          onClick={() => check("jianying")}
-          disabled={Boolean(busyLabel)}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 disabled:opacity-40 transition"
-          title="一键导出剪映草稿文件夹（保留所有轨道、字幕、音量与原片链接）"
-        >
-          <Scissors className="w-3.5 h-3.5" />
-          导出剪映草稿
-        </button>
-
-        <button
-          onClick={() => check("fcpxml")}
-          disabled={Boolean(busyLabel)}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/30 disabled:opacity-40 transition"
-          title="导出标准 FCPXML（达芬奇 / Final Cut Pro / Premiere）"
-        >
-          <Film className="w-3.5 h-3.5" />
-          FCPXML
-        </button>
-
-        <button
-          onClick={() => check("mp4")}
-          disabled={Boolean(busyLabel)}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm shadow-indigo-500/25 disabled:opacity-40 transition"
-          title="导出 H.264 MP4 + SRT 字幕"
-        >
-          <Download className="w-3.5 h-3.5" />
-          导出 MP4
-        </button>
-      </div>
+      <DocumentBar
+        layout={layout}
+        dirty={dirty}
+        recovery={hasRecovery || recovery.failed}
+        projectMenu={showMenu}
+        open={() => void handleOpen()}
+        save={() => void handleSave()}
+        importScript={importScript}
+        check={check}
+        deliver={deliver}
+      />
+      {sheet && (
+        <DeferredDialog load={loadSheet} close={closeSheet} props={{ ...sheet, close: closeSheet }} />
+      )}
       {review && (
-        <ExportReview
-          inspect={inspect}
-          cancel={() => setReview(null)}
-          proceed={() => {
-            setReview(null);
-            void {
-              mp4: handleExportMp4,
-              jianying: handleExportJianying,
-              fcpxml: handleExportFcpxml,
-            }[review]();
-          }}
+        <DeferredDialog
+          load={loadReview}
+          close={closeReview}
+          props={{ format: review, inspect, cancel: closeReview, proceed }}
         />
       )}
     </header>

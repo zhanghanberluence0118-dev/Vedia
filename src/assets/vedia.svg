@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+<defs>
+<linearGradient id="bg" x1=".4" x2=".55" y1="0" y2="1">
+<stop offset="0.0000" stop-color="#2e2e33"/>
+<stop offset="0.2500" stop-color="#232325"/>
+<stop offset="0.5000" stop-color="#141415"/>
+<stop offset="0.7500" stop-color="#101012"/>
+<stop offset="1.0000" stop-color="#08080a"/>
+</linearGradient>
+<linearGradient id="rim" x1=".28" y1="0" x2=".72" y2="1">
+<stop offset="0.0000" stop-color="#fff" stop-opacity=".78"/>
+<stop offset="0.2500" stop-color="#fff" stop-opacity=".12"/>
+<stop offset="0.5000" stop-color="#fff" stop-opacity=".035"/>
+<stop offset="0.7500" stop-color="#fff" stop-opacity=".12"/>
+<stop offset="1.0000" stop-color="#fff" stop-opacity=".21"/>
+</linearGradient>
+<linearGradient id="rim2" x1="0" y1=".8" x2="1" y2=".1">
+<stop offset="0.0000" stop-color="#fff" stop-opacity=".06"/>
+<stop offset="0.2500" stop-color="#fff" stop-opacity=".13"/>
+<stop offset="0.5000" stop-color="#fff" stop-opacity=".04"/>
+<stop offset="0.7500" stop-color="#fff" stop-opacity=".018"/>
+<stop offset="1.0000" stop-color="#fff" stop-opacity=".0"/>
+</linearGradient>
+<linearGradient id="edge" x1="0" y1=".05" x2=".6" y2="1">
+<stop offset="0.0000" stop-color="#fff" stop-opacity=".8"/>
+<stop offset="0.3333" stop-color="#fff" stop-opacity=".25"/>
+<stop offset="0.6667" stop-color="#fff" stop-opacity=".06"/>
+<stop offset="1.0000" stop-color="#dde0e7" stop-opacity=".12"/>
+</linearGradient>
+<radialGradient id="glow" cx=".5" cy=".5" r=".5">
+<stop stop-color="#fff" stop-opacity="0.056"/>
+<stop offset="1" stop-color="#fff" stop-opacity="0"/>
+</radialGradient>
+<linearGradient id="g0" x1="0.2" x2="0.56" y1="-0.11" y2="1.12">
+<stop offset="0.0000" stop-color="#fcfcfd"/>
+<stop offset="0.1667" stop-color="#fafafa"/>
+<stop offset="0.3333" stop-color="#f5f5f7"/>
+<stop offset="0.5000" stop-color="#fff"/>
+<stop offset="0.6667" stop-color="#fefefe"/>
+<stop offset="0.8333" stop-color="#eaeaec"/>
+<stop offset="1.0000" stop-color="#eaeaec"/>
+</linearGradient>
+</defs>
+<path d="M128 24 H163 C186 24 198 24 211 32 C217 36 221 40 225 47 C232 59 232 71 232 94 V162 C232 185 232 197 225 209 C221 216 217 220 211 224 C198 232 186 232 163 232 H93 C70 232 58 232 45 224 C39 220 35 216 31 209 C24 197 24 185 24 162 V94 C24 71 24 59 31 47 C35 40 39 36 45 32 C58 24 70 24 93 24Z" fill="url(#bg)" stroke="url(#rim)" stroke-width="1.6"/>
+<g transform="translate(3.1 3.1) scale(.976)">
+<path d="M128 24 H163 C186 24 198 24 211 32 C217 36 221 40 225 47 C232 59 232 71 232 94 V162 C232 185 232 197 225 209 C221 216 217 220 211 224 C198 232 186 232 163 232 H93 C70 232 58 232 45 224 C39 220 35 216 31 209 C24 197 24 185 24 162 V94 C24 71 24 59 31 47 C35 40 39 36 45 32 C58 24 70 24 93 24Z" fill="none" stroke="url(#rim2)" stroke-width="3.4"/>
+</g>
+<ellipse cx="127" cy="102" rx="102" ry="78" fill="url(#glow)"/>
+<g transform="translate(53.75 55.25) scale(1.485)">
+<g transform="translate(.1 2.3)" fill="#000" opacity="0.27">
+<path d="M5 41 C5 23 13 15 31 15 H55 Q42 29 35 65 C51 39 73 20 95 13 V59 C95 77 87 85 69 85 H31 C13 85 5 77 5 59Z" />
+</g>
+<g transform="translate(0 1)" fill="#747780">
+<path d="M5 41 C5 23 13 15 31 15 H55 Q42 29 35 65 C51 39 73 20 95 13 V59 C95 77 87 85 69 85 H31 C13 85 5 77 5 59Z" />
+</g>
+<path d="M5 41 C5 23 13 15 31 15 H55 Q42 29 35 65 C51 39 73 20 95 13 V59 C95 77 87 85 69 85 H31 C13 85 5 77 5 59Z" fill="url(#g0)" stroke="url(#edge)" stroke-width=".45" stroke-linejoin="round"/>
+</g>
+</svg>

@@ -1,0 +1,582 @@
+.lib-panel.take-inspector {
+  background: transparent;
+}
+.take-inspector .lib-heading {
+  height: 52px;
+  gap: 3px;
+  padding: 0 14px 0 16px;
+}
+.take-inspector .lib-heading .lib-action {
+  height: 29px;
+  min-width: 29px;
+  color: var(--muted);
+}
+.take-inspector .lib-heading .lib-action:is(:hover, [aria-expanded="true"]) {
+  color: var(--ink);
+  background: var(--raised);
+}
+.take-inspector h2 {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 580;
+  line-height: 20px;
+  letter-spacing: 0.01em;
+}
+.take-tabs {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 20px;
+  min-height: 34px;
+  margin: -4px 16px 8px;
+}
+.take-tabs button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+  height: 32px;
+  font-weight: 460;
+  color: var(--muted);
+  white-space: nowrap;
+  font-size: 13px;
+}
+.take-tabs button:hover,
+.take-tabs button[aria-pressed="true"] {
+  color: var(--ink);
+}
+.take-tabs button[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  border-radius: 1px;
+  background: var(--ink);
+}
+.take-tabs svg {
+  display: none;
+}
+.take-tabs span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.take-inspector .lib-search-row {
+  padding-inline: 16px;
+}
+.take-inspector .take-new {
+  margin: 2px 16px 16px;
+  min-height: 36px;
+  border-radius: 9px;
+  background: var(--raised);
+}
+.take-inspector .take-new:hover {
+  background: var(--control);
+}
+.take-empty {
+  overflow-y: auto;
+  max-height: 100%;
+}
+.take-empty > svg {
+  color: var(--muted);
+}
+.take-empty .vd-button {
+  margin-top: 4px;
+}
+
+.take-shelf {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 16px;
+  overflow: hidden auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scroll-padding-block: 8px;
+}
+.take-window {
+  display: grid;
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+.take-item {
+  --media-width: 100%;
+  --media-inset: 0px;
+  --caption-x: 1px;
+  position: relative;
+  min-width: 0;
+  border-radius: 10px;
+  transition: background-color var(--quick) var(--ease);
+}
+.take-shelf[data-layout="list"] .take-item {
+  --media-width: min(92px, 33cqw);
+  --media-inset: 7px;
+  --caption-x: calc(var(--media-width) + 18px);
+}
+.take-shelf[data-layout="list"] .take-item:hover {
+  background: var(--raised);
+}
+.take-shelf[data-layout="list"] .take-item[data-active] {
+  background: var(--tint);
+}
+.take-shelf[data-feature][data-layout="list"] .take-item:first-child {
+  --media-width: 100%;
+  --media-inset: 0px;
+  --caption-x: 1px;
+  --take-media-height: var(--take-hero-height);
+  background: transparent;
+}
+.take-choice {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  padding: var(--media-inset) 0 0 var(--media-inset);
+  border-radius: inherit;
+  color: var(--muted);
+}
+.take-choice:focus-visible {
+  outline-offset: 2px;
+}
+.take-frame,
+.take-tools {
+  width: var(--media-width);
+  height: var(--take-media-height);
+}
+.take-frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--layer);
+  border-radius: 9px;
+}
+.take-frame img {
+  height: 100%;
+  width: 100%;
+  object-fit: cover;
+}
+.take-frame[data-portrait] img {
+  object-fit: contain;
+}
+.take-shelf[data-voice] .take-frame img {
+  object-fit: fill;
+  height: 62%;
+  opacity: 0.75;
+}
+.take-item[data-rejected]:not(:hover) .take-frame img {
+  filter: grayscale(80%);
+  opacity: 0.47;
+}
+.take-item[data-active] .take-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid var(--ink);
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2px rgb(0 0 0 / 35%);
+  pointer-events: none;
+}
+
+.take-skim {
+  cursor: ew-resize;
+  touch-action: pan-y;
+}
+.take-skim canvas {
+  background: var(--media-matte, var(--divider));
+}
+.take-skim[data-time]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: var(--skim-progress);
+  height: 2px;
+  background: var(--accent-ink);
+}
+.take-skim[data-time]::after {
+  content: attr(data-time);
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  border-radius: 4px;
+  color: var(--media-ink, var(--ink));
+  background: var(--media-scrim, var(--glass));
+  padding: 0 4px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.take-duration {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--media-ink, var(--ink));
+  pointer-events: none;
+}
+
+.take-duration {
+  top: 6px;
+  left: 6px;
+  background: var(--media-scrim);
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 11px;
+  opacity: 0;
+}
+.take-item:is(:hover, :focus-within) .take-duration {
+  opacity: 1;
+}
+.take-shelf[data-layout="list"] .take-duration,
+.take-skim[data-time] ~ .take-duration {
+  display: none;
+}
+.take-tools {
+  position: absolute;
+  top: var(--media-inset);
+  left: var(--media-inset);
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 6px;
+  pointer-events: none;
+}
+.take-tools button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  background: var(--media-scrim);
+  border-radius: 7px;
+  color: var(--media-ink);
+  opacity: 0;
+  pointer-events: auto;
+  transition:
+    color var(--quick) var(--ease),
+    background-color var(--quick) var(--ease),
+    opacity var(--quick) var(--ease);
+}
+.take-tools button:hover,
+.take-star[aria-pressed="true"]:hover {
+  background: var(--action);
+  color: var(--on-action);
+}
+.take-tools .take-star {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+.take-star[aria-pressed="true"] {
+  opacity: 1;
+}
+.take-item:is(:hover, :focus-within) .take-tools button {
+  opacity: 1;
+}
+.take-shelf:is([data-layout="list"], :not([data-cols="1"])) .take-tools button span {
+  display: none;
+}
+.take-shelf[data-layout="list"] .take-tools {
+  padding: 2px;
+}
+.take-shelf[data-layout="list"] .take-star {
+  top: 2px;
+  right: 2px;
+}
+.take-shelf[data-layout="list"] .take-tools button {
+  height: 24px;
+  min-width: 24px;
+  padding-inline: 4px;
+}
+.take-caption {
+  position: absolute;
+  left: var(--caption-x);
+  right: 0;
+  bottom: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+.take-caption button {
+  pointer-events: auto;
+}
+.take-label {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin-right: auto;
+  gap: 4px;
+  color: var(--secondary);
+  font-size: 12px;
+  font-weight: 460;
+}
+.take-item[data-active] .take-label,
+.take-item:hover .take-label {
+  color: var(--ink);
+}
+.take-label > svg {
+  color: var(--danger);
+}
+.take-more.lib-action,
+.take-note {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-width: 25px;
+  height: 26px;
+  color: var(--muted);
+}
+.take-more .take-current,
+.take-more .take-current + svg {
+  display: none;
+}
+.take-item:not(:hover, :focus-within) .take-current {
+  display: block;
+  color: var(--secondary);
+}
+.take-item:is(:hover, :focus-within) .take-current + svg {
+  display: block;
+}
+.take-note {
+  order: 1;
+  opacity: 0;
+  text-align: left;
+}
+.take-more {
+  order: 2;
+}
+.take-note span {
+  display: none;
+}
+.take-note:hover,
+.take-note:hover svg {
+  color: var(--ink);
+}
+.take-note svg {
+  color: var(--muted);
+}
+.take-note:hover {
+  background: var(--control);
+}
+.take-item:is(:hover, :focus-within) .take-note {
+  opacity: 1;
+}
+.take-shelf:not([data-cols="1"]) .take-note {
+  position: absolute;
+  right: 27px;
+  background: var(--raised);
+}
+.take-shelf:not([data-cols="1"]) .take-label {
+  font-size: 11px;
+}
+.take-shelf:not([data-cols="1"]) .take-label .truncate {
+  direction: rtl;
+  text-align: left;
+  unicode-bidi: plaintext;
+}
+.take-shelf[data-layout="list"] .take-item:not([data-active]) .take-caption,
+.take-shelf[data-layout="list"]:not([data-feature]) .take-caption {
+  display: grid;
+  right: 4px;
+  bottom: 8px;
+  height: 52px;
+  gap: 2px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 26px 24px;
+}
+.take-shelf[data-layout="list"] .take-item:not([data-active]) .take-note,
+.take-shelf[data-layout="list"]:not([data-feature]) .take-note {
+  grid-column: 1/-1;
+  order: 3;
+  justify-content: flex-start;
+  opacity: 1;
+  gap: 4px;
+  font-size: 11px;
+}
+.take-shelf[data-layout="list"] .take-note span.truncate {
+  display: block;
+}
+.take-shelf[data-feature][data-layout="list"] .take-item[data-active] .take-note span {
+  display: none;
+}
+.take-shelf[data-feature][data-layout="list"]
+  .take-item:not([data-active])
+  .take-note
+  :is(.truncate, svg) {
+  display: none;
+}
+.take-shelf[data-feature][data-layout="list"] .take-item:not([data-active]) .take-note .take-length {
+  display: block;
+}
+.take-shelf[data-layout="list"] .take-skim[data-time]:not([data-dragging])::after {
+  display: none;
+}
+.take-item:has(.take-skim[data-dragging]) .take-tools {
+  visibility: hidden;
+}
+.take-skim[data-dragging]::after {
+  top: auto;
+  bottom: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.take-controls {
+  padding: 8px 16px 14px;
+  flex: none;
+}
+.take-controls-heading,
+.take-locate {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.take-controls-heading {
+  min-height: 34px;
+  line-height: 17px;
+  font-size: 12px;
+}
+.take-controls-heading .lib-action {
+  margin-left: -4px;
+  gap: 8px;
+  font-weight: 480;
+  color: var(--secondary);
+  height: 32px;
+}
+.take-controls-heading .lib-action[aria-expanded="true"] {
+  color: var(--ink);
+}
+.take-controls-heading .lib-action[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+.take-locate {
+  min-width: 0;
+  justify-content: center;
+  height: 28px;
+  width: 28px;
+  margin-left: auto;
+}
+.take-locate .truncate {
+  display: none;
+}
+.take-locate:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.take-controls-heading > span {
+  white-space: nowrap;
+}
+.take-inspector[data-selecting] .take-controls {
+  padding-bottom: 7px;
+}
+.take-scale {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 30px minmax(0, 1fr) 76px;
+  gap: 8px;
+  min-height: 31px;
+  color: var(--secondary);
+  font-size: 12px;
+}
+.take-scale > :last-child {
+  text-align: right;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.take-scale input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 24px;
+  background: linear-gradient(to right, var(--accent) var(--take-fill), var(--control) var(--take-fill))
+    no-repeat center / 100% 4px;
+}
+.take-scale input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  background: var(--ink);
+  border-radius: 50%;
+  box-shadow: 0 1px 2px var(--divider);
+}
+.take-scale input::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  background: var(--ink);
+  border: none;
+  border-radius: 50%;
+}
+.take-scale input:active::-webkit-slider-thumb {
+  background: var(--ink);
+}
+
+.take-script {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px;
+}
+.take-script > label,
+.take-script > div,
+.take-note-dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 16px;
+  color: var(--secondary);
+}
+.take-note-dialog p {
+  margin: 4px 0 16px;
+  color: var(--secondary);
+}
+.take-note-dialog [role="alert"] {
+  color: var(--warning);
+}
+.take-script-caption,
+.take-script-caption label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.take-script-caption label:last-child {
+  cursor: pointer;
+}
+.take-script-caption input {
+  width: 15px;
+  height: 15px;
+}
+:is(.take-script, .take-note-dialog) :is(input[type="text"], textarea) {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  background: var(--canvas);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  line-height: 1.55;
+  resize: vertical;
+}
+:is(.take-script, .take-note-dialog) textarea {
+  min-height: 72px;
+}
+.take-note-dialog {
+  width: 400px;
+}
+
+@media (hover: none) {
+  .take-tools button {
+    opacity: 1;
+  }
+  .take-duration {
+    visibility: hidden;
+  }
+}

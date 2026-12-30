@@ -1,0 +1,345 @@
+.vd-modal.script-sheet {
+  --script-padding: 20px;
+  --script-height: clamp(124px, 24dvh, 186px);
+  width: 688px;
+  padding: 0;
+  overflow: auto;
+}
+.script-sheet form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 36px);
+  min-height: 300px;
+  font-size: 13px;
+}
+.script-sheet header,
+.script-sheet footer,
+.script-tools,
+.script-total,
+.script-choice,
+.script-actions,
+.script-choice label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.script-sheet header {
+  flex: none;
+  gap: 12px;
+  padding: 13px calc(var(--script-padding) - 6px) 12px var(--script-padding);
+  border-bottom: 1px solid var(--hairline);
+}
+.script-sheet h2 {
+  flex: none;
+}
+.script-sheet header span,
+.script-tools span {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.script-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px var(--script-padding) 20px;
+}
+.script-tools {
+  margin-bottom: 10px;
+}
+.script-tools select {
+  height: 30px;
+  flex: none;
+  font-size: 13px;
+  border: 1px solid var(--line);
+  color: var(--secondary);
+  background: var(--layer);
+  padding-inline: 7px 4px;
+}
+.script-tools :first-child {
+  margin-right: auto;
+}
+.script-sheet textarea,
+.script-blank,
+.script-preview {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--canvas);
+  width: 100%;
+}
+.script-sheet textarea {
+  display: block;
+  font-size: 13px;
+  line-height: 22px;
+  tab-size: 8;
+  height: clamp(92px, 17dvh, 158px);
+  padding: 11px 13px;
+  resize: vertical;
+  min-height: 74px;
+  max-height: 33dvh;
+}
+.script-sheet textarea:focus-visible {
+  outline: 1px solid rgb(255 255 255 / 42%);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .script-sheet textarea:focus-visible {
+    outline: 2px solid var(--focus);
+  }
+}
+.script-body p {
+  margin: 8px 2px 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 18px;
+}
+.script-total {
+  margin: 10px 0 5px;
+  min-height: 28px;
+  justify-content: space-between;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.script-total span {
+  font-size: 12px;
+  margin-left: 8px;
+  color: var(--muted);
+}
+.script-total .is-error {
+  color: var(--danger);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.script-preview,
+.script-blank {
+  height: var(--script-height);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--layer);
+  font-size: 12px;
+}
+.script-blank {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  background: var(--panel);
+  text-align: center;
+  padding: 6px;
+}
+.script-preview thead {
+  position: sticky;
+  top: 0;
+  background: var(--raised);
+  color: var(--secondary);
+}
+.script-preview td,
+.script-preview th {
+  padding-inline: 11px;
+  height: 31px;
+  box-shadow: inset 0 -1px var(--hairline);
+  font-weight: 400;
+  text-align: left;
+}
+.script-preview td[colspan] {
+  height: 0;
+  box-shadow: none;
+}
+.script-preview td span {
+  color: var(--muted);
+}
+.script-preview td:nth-child(-n + 2) {
+  color: var(--secondary);
+}
+.script-preview tr:last-child td {
+  box-shadow: none;
+}
+.script-sheet footer {
+  flex: none;
+  padding: 14px var(--script-padding);
+  border-top: 1px solid var(--hairline);
+  background: var(--layer);
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.script-sheet footer p,
+.script-body .script-notices {
+  flex-basis: 100%;
+  color: var(--warning);
+  font-size: 12px;
+  line-height: 18px;
+}
+.script-choice {
+  gap: 18px;
+}
+.script-choice label {
+  min-height: 28px;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+.script-choice label:has(:checked) {
+  color: var(--ink);
+}
+.script-actions {
+  margin-left: auto;
+}
+.script-actions button {
+  min-width: 76px;
+}
+@media (max-width: 560px), (max-height: 580px) {
+  .vd-modal.script-sheet {
+    --script-padding: 14px;
+    --script-height: 133px;
+  }
+  .script-sheet header,
+  .script-sheet footer {
+    padding-block: 9px;
+  }
+  .script-sheet footer {
+    gap: 8px;
+  }
+  .script-sheet textarea {
+    height: 88px;
+    tab-size: 6;
+  }
+  .script-body {
+    padding-block: 10px 12px;
+  }
+  .script-tools {
+    gap: 4px;
+  }
+  .script-tools .vd-button {
+    padding-inline: 8px;
+  }
+  .script-preview td,
+  .script-preview th {
+    padding-inline: 6px;
+  }
+  .script-total {
+    margin-top: 5px;
+  }
+}
+@media (max-width: 365px) {
+  .script-tools {
+    flex-wrap: wrap;
+  }
+  .script-tools .vd-button {
+    font-size: 12px;
+    padding-inline: 6px;
+  }
+  .script-tools .vd-button svg {
+    display: none;
+  }
+  .script-tools select {
+    font-size: 12px;
+    padding-inline: 4px 0;
+  }
+  .script-preview td,
+  .script-preview th {
+    padding-inline: 3px;
+  }
+}
+.script-review {
+  position: relative;
+}
+.script-preview tr[aria-rowindex] {
+  cursor: pointer;
+}
+.script-preview tr[aria-rowindex]:hover {
+  background: var(--hover);
+}
+.script-preview td:last-child {
+  position: relative;
+  padding-right: 23px;
+}
+.script-preview td svg {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  color: var(--muted);
+}
+.script-preview td button {
+  display: block;
+  max-width: 100%;
+  color: inherit;
+}
+.script-detail {
+  height: var(--script-height);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--layer);
+}
+.script-nav {
+  display: flex;
+  align-items: center;
+  background: var(--raised);
+  gap: 3px;
+  padding: 2px;
+}
+.script-nav span {
+  color: var(--secondary);
+  margin: 0 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.script-nav span:first-of-type {
+  margin-right: auto;
+  color: var(--ink);
+}
+.script-nav .vd-button {
+  padding-inline: 4px 8px;
+  gap: 2px;
+  font-size: 12px;
+}
+.script-lines {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 14px;
+  overflow-wrap: anywhere;
+  line-height: 21px;
+  white-space: pre-wrap;
+}
+.script-lines strong {
+  font-weight: 550;
+}
+.script-lines dl {
+  margin-top: 6px;
+  display: grid;
+  grid-template-columns: 32px 1fr;
+  gap: 4px 6px;
+}
+.script-lines dt {
+  font-size: 12px;
+  color: var(--muted);
+}
+.script-lines dd {
+  color: var(--secondary);
+}
+@media (max-width: 420px) {
+  .script-nav {
+    gap: 0;
+  }
+  .script-nav span {
+    font-size: 11px;
+    margin-inline: 3px;
+  }
+  .script-nav .vd-icon {
+    width: 26px;
+  }
+  .script-nav .vd-button {
+    padding-inline: 1px 4px;
+  }
+  .script-preview td:last-child {
+    padding-right: 15px;
+  }
+  .script-preview td svg {
+    right: 2px;
+  }
+}

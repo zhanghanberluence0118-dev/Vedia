@@ -1,0 +1,344 @@
+dialog.archive[open] {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  width: 664px;
+  background: var(--layer);
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.archive > header,
+.archive > footer,
+.archive-row,
+.archive-modes label,
+.archive-destination,
+.archive-step li,
+.archive-entries li,
+.archive-saved {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.archive svg {
+  flex: none;
+}
+.archive > header,
+.archive > footer {
+  flex: none;
+  padding: 16px 20px;
+}
+.archive > header {
+  padding: 15px 17px;
+  border-bottom: 1px solid var(--line);
+}
+.archive > header div,
+.archive-destination > div,
+.archive-step li > span,
+.archive-entries li > div,
+.archive-saved span {
+  min-width: 0;
+  flex: 1;
+}
+.archive > header p,
+.archive-writing .archive-row p,
+.archive-entries li strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.archive > header p {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.archive > footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--line);
+  background: var(--raised);
+}
+.archive > footer button {
+  min-width: 72px;
+}
+.archive > footer span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+  color: var(--secondary);
+}
+.archive-body {
+  min-height: 0;
+  padding: 20px 24px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.archive p,
+.archive li,
+.archive-saved {
+  user-select: text;
+  -webkit-user-select: text;
+  overflow-wrap: anywhere;
+}
+.archive-body p,
+.archive-step li,
+.archive-modes span,
+.archive-entries li span,
+.archive-entries label,
+.archive-offline,
+.archive-stats dt,
+.archive-writing .archive-row span {
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.archive-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0 0 12px;
+}
+.archive-modes label {
+  min-width: 0;
+  padding: 15px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--secondary);
+  cursor: pointer;
+}
+.archive-modes:not(:disabled) label:hover {
+  background: var(--raised);
+}
+.archive-modes label[data-active="true"] {
+  color: var(--ink);
+  border-color: var(--secondary);
+  background: var(--control);
+}
+.archive-modes label > div {
+  flex: 1;
+}
+.archive-modes span,
+.archive-entries li strong,
+.archive-entries li span {
+  display: block;
+}
+.archive-modes span {
+  margin-top: 3px;
+}
+.archive-modes strong,
+.archive h3 {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 20px;
+}
+.archive-step {
+  margin-block: 18px 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.archive-step > p,
+.archive-reminders p {
+  margin-top: 7px;
+}
+.archive-row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.archive-row .vd-button {
+  font-size: 12px;
+  font-weight: 500;
+}
+.archive-step ul,
+.archive p.archive-path,
+.archive-entries ul,
+.archive-saved {
+  margin-top: 12px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--hairline);
+}
+.archive-step ul {
+  max-height: 142px;
+  overflow: auto;
+}
+.archive-step li,
+.archive p.archive-path {
+  padding: 8px 12px;
+  color: var(--ink);
+}
+.archive-step li + li,
+.archive-entries li + li {
+  border-top: 1px solid var(--hairline);
+}
+.archive-step li {
+  padding-block: 5px;
+}
+.archive-step li svg {
+  color: var(--secondary);
+}
+.archive .archive-message {
+  margin: 0 22px 14px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 100px;
+  flex-shrink: 0;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.archive [role="alert"] {
+  color: var(--danger);
+}
+.archive-destination {
+  gap: 14px;
+  margin-bottom: 17px;
+}
+.archive-destination h3 {
+  overflow-wrap: anywhere;
+}
+.archive-destination p {
+  margin-top: 3px;
+}
+.archive-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 12px 0;
+  background: var(--panel);
+  border-radius: 10px;
+}
+.archive-stats > div {
+  padding: 2px 16px;
+  border-left: 1px solid var(--line);
+}
+.archive-stats > div:first-child {
+  border-left: none;
+}
+.archive-stats dd {
+  font-size: 17px;
+  font-weight: 550;
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.archive-reminders {
+  margin-top: 12px;
+}
+.archive-offline,
+.archive-entries label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.archive-offline {
+  color: var(--warning);
+  margin-top: 11px;
+}
+.archive-empty,
+.archive-entries {
+  margin-top: 20px;
+}
+.archive-entries ul {
+  margin-bottom: 6px;
+}
+.archive-entries li {
+  padding: 11px 15px;
+  gap: 13px;
+}
+.archive-entries li > svg {
+  color: var(--muted);
+}
+.archive-entries li strong {
+  font-weight: 500;
+}
+.archive-entries li span {
+  color: var(--muted);
+}
+.archive-entries li > span {
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+.archive-entries li[data-missing="true"] :is(p, svg),
+.archive-entries li[data-missing="true"] > span {
+  color: var(--warning);
+}
+.archive-writing {
+  padding: 26px 2px;
+  font-variant-numeric: tabular-nums;
+}
+.archive-writing progress {
+  width: 100%;
+  height: 5px;
+  display: block;
+  border-radius: 3px;
+  overflow: hidden;
+  margin-block: 12px 10px;
+  accent-color: var(--action);
+  background: var(--control);
+}
+.archive-writing progress::-webkit-progress-bar {
+  background: var(--control);
+}
+.archive-writing progress::-webkit-progress-value {
+  background: var(--action);
+}
+.archive-writing .archive-row {
+  flex-wrap: nowrap;
+}
+.archive-writing .archive-row span {
+  flex: none;
+}
+.archive-writing > p {
+  margin-top: 18px;
+  color: var(--muted);
+}
+.archive-complete {
+  text-align: center;
+  padding: 14px 10px;
+}
+.archive-complete > svg {
+  color: var(--success);
+  margin: 0 auto 12px;
+}
+.archive-complete h3 {
+  font-size: 17px;
+}
+.archive-complete p {
+  margin-top: 8px;
+}
+.archive-saved {
+  text-align: left;
+  margin: 20px 0;
+  padding: 9px 11px 9px 14px;
+  font-size: 12px;
+}
+@media (max-width: 620px) {
+  .archive-body {
+    padding: 14px;
+  }
+  .archive-modes {
+    grid-template-columns: 1fr;
+    gap: 7px;
+  }
+  .archive-modes label {
+    padding: 10px;
+  }
+  .archive-stats > div {
+    padding-inline: 9px;
+  }
+  .archive-stats dd {
+    font-size: 14px;
+  }
+  .archive-entries li {
+    padding: 10px;
+    gap: 8px;
+  }
+  .archive > header,
+  .archive > footer {
+    padding: 11px 13px;
+  }
+  .archive-writing .archive-row {
+    flex-wrap: wrap;
+  }
+}

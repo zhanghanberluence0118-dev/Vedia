@@ -1,227 +1,283 @@
-import { AudioClip, syncMedia } from "./AudioClip";
-import { Pause, Play, Repeat, SkipBack, SkipForward } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
-import { toPlayableUrl } from "../lib/api";
-import { formatTimecode } from "../lib/time";
-import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
+import {
+  Aperture,
+  Captions,
+  Copy,
+  Check,
+  ChevronDown,
+  Expand,
+  Frame,
+  Grid3X3,
+  ImageDown,
+  LoaderCircle,
+  LocateFixed,
+  Scan,
+  ZoomIn,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useWorkbenchCommands } from "../lib/commands";
+import { monitorGain, type Bus } from "../lib/audio";
+import { usePreviewMedia } from "../lib/preview";
+import { episodeLength } from "../lib/transport";
+import { shotAt } from "../lib/timeline";
+import { canCopyPng } from "../lib/picturePaste";
+import { copyCurrentFrame, copyFrameProblem, exportCurrentFrame, stillProblem } from "../lib/still";
+import { assembleEpisode, useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
+import type { AssembledShot } from "../types/vedia";
+import { ProgramAudio } from "./AudioClip";
+import { LibraryMenu, menuBelow, type MenuAction, type MenuPosition } from "./LibraryControls";
+import { Mixer } from "./Mixer";
+import { MonitorCanvas, type ViewScale } from "./MonitorCanvas";
+import { MonitorTransport } from "./MonitorTransport";
+import { useProgramClock } from "./useProgramClock";
+import { useCinema } from "./useCinema";
+import "../styles/viewer.css";
 
-export function PreviewStage() {
-  const project = useWorkbenchStore((s) => s.project);
-  const episode = project.episodes.find((e) => e.id === project.active_episode_id);
-  const playheadUs = useWorkbenchStore((s) => s.playheadUs);
-  const isPlaying = useWorkbenchStore((s) => s.isPlaying);
-  const contextLoopEnabled = useWorkbenchStore((s) => s.contextLoopEnabled);
-
-  const setPlayheadUs = useWorkbenchStore((s) => s.setPlayheadUs);
-  const setIsPlaying = useWorkbenchStore((s) => s.setIsPlaying);
-  const toggleContextLoop = useWorkbenchStore((s) => s.toggleContextLoop);
-  const selectShot = useWorkbenchStore((s) => s.selectShot);
-
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const assembled = useMemo(() => assembleEpisode(project), [project]);
-  const totalDurationUs = useMemo(
-    () => assembled.reduce((acc, s) => acc + s.duration_us, 0),
-    [assembled],
+function ShotTitle({ shot, locate }: { shot: AssembledShot | null; locate: () => void }) {
+  if (!shot) return <span className="viewer-title">节目监视器</span>;
+  const address = [shot.scene_number, shot.shot_number]
+    .map((n) => String(n).padStart(2, "0"))
+    .join(" / ");
+  return (
+    <button
+      className="viewer-title"
+      onClick={locate}
+      title={"在分镜列表中定位「" + shot.title + "」"}
+      aria-label="定位正在预览的镜头"
+    >
+      <LocateFixed size={14} />
+      <span className="viewer-address">{address}</span>
+      <strong>{shot.title || "未命名镜头"}</strong>
+      {shot.picture_take && <span className="viewer-take">{shot.picture_take.label}</span>}
+    </button>
   );
+}
 
-  // Determine which shot is currently under the playhead
-  const currentShot = useMemo(() => {
-    if (assembled.length === 0) return null;
-    const found = assembled.find(
-      (s) => playheadUs >= s.timeline_start_us && playheadUs < s.timeline_start_us + s.duration_us,
-    );
-    return found ?? assembled[assembled.length - 1];
-  }, [assembled, playheadUs]);
-
+export function PreviewStage({
+  revealShot,
+  review,
+  fullTimeline,
+}: {
+  revealShot: () => void;
+  review: boolean;
+  fullTimeline: boolean;
+}) {
+  const project = useStore((s) => s.project);
+  const documentSerial = useStore((s) => s.documentSerial);
+  const episode =
+    project.episodes.find((ep) => ep.id === project.active_episode_id) ?? project.episodes[0];
+  const shots = assembleEpisode(project);
+  const total = episodeLength(shots);
+  const index = useStore((s) => shotAt(shots, s.playheadUs));
+  const shot = shots[index] ?? null;
+  const playing = useProgramClock(total);
+  const busy = useStore((s) => !!s.busyLabel);
+  const hasVideo = useMemo(() => shots.some((s) => s.picture_asset?.kind === "video"), [shots]);
+  const preview = usePreviewMedia(shot?.picture_asset);
+  const stage = useRef<HTMLElement>(null);
+  const { cinema, idle, toggle, wake } = useCinema(stage, playing);
+  const [scale, zoom] = useState<ViewScale>(1);
+  const [guides, setGuides] = useState(false);
+  const [grid, setGrid] = useState(false);
+  const [captions, setCaptions] = useState(true);
+  const [menu, showMenu] = useState<MenuPosition | null>(null);
+  const [solo, setSolo] = useState<Bus | null>(null);
   useEffect(() => {
-    if (playheadUs > totalDurationUs || (!totalDurationUs && isPlaying)) {
-      setIsPlaying(false);
-      setPlayheadUs(totalDurationUs);
-    }
-  }, [playheadUs, totalDurationUs, isPlaying, setIsPlaying, setPlayheadUs]);
+    setSolo(null);
+    zoom(1);
+  }, [documentSerial, project.id, episode?.id]);
+  const music = episode?.bgm_clips;
+  const gain = useMemo(() => monitorGain(shots, music ?? [], total), [shots, music, total]);
+  const channel = (bus: Bus) => (!solo || solo === bus ? gain : 0);
+  const toggleGuides = () => setGuides((v) => !v);
+  const toggleGrid = () => setGrid((v) => !v);
+  const toggleCaptions = () => setCaptions((v) => !v);
+  const selection = (value: ViewScale) => () => zoom(value);
+  function locate() {
+    if (!shot) return;
+    useStore.getState().selectShot(shot.shot_id, false);
+    revealShot();
+  }
+  useWorkbenchCommands({
+    cinema: toggle,
+    guides: toggleGuides,
+    grid: toggleGrid,
+    captions: toggleCaptions,
+    "export-still": exportCurrentFrame,
+    "copy-still": copyCurrentFrame,
+    "context-loop": useStore.getState().toggleContextLoop,
+    "original-preview": preview.useOriginal,
+    "proxy-preview": () => {
+      if (preview.canPrepare) void preview.prepare();
+      else useStore.getState().showToast("info", "轻量预览适用于桌面版的本地视频。");
+    },
+  });
+  const options: MenuAction[] = [
+    { label: "适合窗口", icon: scale === 1 ? Check : Expand, run: selection(1) },
+    {
+      label: "放大至 2 倍",
+      icon: scale === 2 ? Check : ZoomIn,
+      run: selection(2),
+      disabled: !preview.url,
+    },
+    {
+      label: "放大至 4 倍",
+      icon: scale === 4 ? Check : Scan,
+      run: selection(4),
+      disabled: !preview.url,
+    },
+    {
+      label: grid ? "隐藏三分线" : "显示三分线",
+      icon: grid ? Check : Grid3X3,
+      run: toggleGrid,
+      separator: true,
+    },
+    {
+      label: captions ? "隐藏预览字幕" : "显示预览字幕",
+      icon: captions ? Check : Captions,
+      run: toggleCaptions,
+    },
+  ];
+  if (preview.canPrepare) {
+    const original = preview.status === "proxy" || preview.status === "preparing";
+    options.push({
+      label:
+        preview.status === "preparing"
+          ? "取消准备预览"
+          : preview.status === "proxy"
+            ? "使用原片"
+            : "生成轻量预览",
+      icon: Aperture,
+      separator: true,
+      run: original ? preview.useOriginal : preview.prepare,
+    });
+  }
 
-  // Master playback RAF loop
-  useEffect(() => {
-    if (!isPlaying || totalDurationUs <= 0) return;
-    let lastTs = performance.now();
-    let rafId = 0;
-
-    const tick = (now: number) => {
-      const dtUs = Math.round((now - lastTs) * 1000);
-      lastTs = now;
-      const cur = useWorkbenchStore.getState().playheadUs;
-      let next = cur + dtUs;
-
-      const loop = useWorkbenchStore.getState().loopRange;
-      if (loop && (contextLoopEnabled || loop.reviewId)) {
-        if (next >= loop.endUs) {
-          next = loop.startUs;
-        }
-      } else if (next >= totalDurationUs) {
-        setPlayheadUs(totalDurationUs);
-        setIsPlaying(false);
-        return;
-      }
-
-      setPlayheadUs(next);
-      rafId = requestAnimationFrame(tick);
-    };
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, totalDurationUs, contextLoopEnabled, setPlayheadUs, setIsPlaying]);
-
-  const picUrl = toPlayableUrl(currentShot?.picture_asset?.source_path);
-
-  const isImage = currentShot?.picture_asset?.kind === "image";
-
-  const syncVideo = () => {
-    if (!videoRef.current || !currentShot?.picture_take || isImage) return;
-    const offset = playheadUs - currentShot.timeline_start_us + currentShot.picture_take.trim_in_us;
-    syncMedia(videoRef.current, offset / 1e6, isPlaying, currentShot.picture_take.volume);
-  };
-  useEffect(syncVideo, [playheadUs, isPlaying, currentShot, isImage]);
-
-  const stepShot = (dir: -1 | 1) => {
-    if (!currentShot) return;
-    const idx = assembled.findIndex((s) => s.shot_id === currentShot.shot_id);
-    const next = assembled[idx + dir];
-    if (next) {
-      selectShot(next.shot_id, true);
-    }
-  };
-
-  const aspectClass =
-    project.settings.aspect === "9:16"
-      ? "aspect-[9/16] h-full"
-      : project.settings.aspect === "1:1"
-        ? "aspect-square h-[min(100cqw,100cqh)]"
-        : "aspect-video w-[min(100cqw,177.777cqh)]";
+  const supportsCopy = canCopyPng();
+  if (supportsCopy)
+    options.push({
+      label: "复制当前帧",
+      icon: Copy,
+      separator: true,
+      run: copyCurrentFrame,
+      disabled: busy || !!copyFrameProblem(project, shot),
+    });
+  options.push({
+    label: "导出当前帧",
+    hint: "PNG",
+    icon: ImageDown,
+    separator: !supportsCopy,
+    run: exportCurrentFrame,
+    disabled: busy || !!stillProblem(shot),
+  });
 
   return (
-    <section className="flex-1 bg-surface-950 flex flex-col items-center justify-between p-3 min-h-0 select-none">
-      {/* Monitor canvas */}
-      <div className="flex-1 w-full flex items-center justify-center min-h-0 [container-type:size]">
-        <div
-          data-shot-drop={currentShot?.shot_id}
-          className={`relative bg-black rounded-lg overflow-hidden border border-surface-700/80 shadow-2xl flex items-center justify-center ${aspectClass}`}
-        >
-          {picUrl ? (
-            isImage ? (
-              <img src={picUrl} alt="" className="w-full h-full object-contain" />
-            ) : (
-              <video
-                ref={videoRef}
-                onLoadedMetadata={syncVideo}
-                src={picUrl}
-                playsInline
-                className="w-full h-full object-contain"
-              />
-            )
-          ) : (
-            <div className="text-center px-3">
-              <div className="text-sm font-medium text-slate-300">
-                {currentShot ? `${currentShot.title} · 尚无画面` : "暂无镜头"}
-              </div>
-              <div className="text-xs text-slate-500 mt-1">拖入视频或图片，开始选片</div>
-            </div>
-          )}
-
-          {currentShot?.voice_asset && currentShot.voice_take && (
-            <AudioClip
-              key={currentShot.voice_take.id}
-              clip={currentShot.voice_take}
-              path={currentShot.voice_asset.source_path}
-              startUs={currentShot.timeline_start_us}
-            />
-          )}
-          {episode?.bgm_clips.map((clip) => {
-            const asset = project.assets.find((a) => a.id === clip.asset_id);
-            return (
-              asset &&
-              !clip.muted && (
-                <AudioClip
-                  key={clip.id}
-                  clip={clip}
-                  path={asset.source_path}
-                  startUs={clip.timeline_start_us}
-                />
-              )
-            );
-          })}
-
-          {/* Current shot badge */}
-          {currentShot && (
-            <div className="absolute top-2.5 left-2.5 max-w-[90%] truncate px-2 py-0.5 rounded bg-black/65 backdrop-blur text-[11px] text-slate-200 border border-white/10">
-              S{currentShot.scene_number} · {currentShot.title}
-              {currentShot.picture_take && (
-                <span className="ml-1.5 text-indigo-300 font-semibold">
-                  {currentShot.picture_take.label}
-                </span>
-              )}
-            </div>
-          )}
-
-          {/* Subtitle overlay preview */}
-          {currentShot && currentShot.subtitle_enabled && currentShot.dialogue_text.trim() && (
-            <div className="absolute bottom-5 inset-x-4 text-center pointer-events-none">
-              <span className="inline-block px-3 py-1 rounded bg-black/70 text-white text-sm font-medium leading-relaxed shadow">
-                {currentShot.dialogue_text}
-              </span>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Transport controls */}
-      <div className="w-full max-w-2xl mt-2.5 flex items-center justify-between gap-3 px-3 py-1.5 rounded-lg bg-surface-900 border border-surface-700/80">
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={() => stepShot(-1)}
-            className="p-1.5 rounded hover:bg-surface-800 text-slate-300 transition"
-            title="上一镜头 (←)"
-          >
-            <SkipBack className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => {
-              if (!isPlaying && playheadUs >= totalDurationUs) {
-                setPlayheadUs(0);
-              }
-              setIsPlaying(!isPlaying);
-            }}
-            className="w-8 h-8 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center transition"
-            title="播放 / 暂停 (Space)"
-          >
-            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-          </button>
-          <button
-            onClick={() => stepShot(1)}
-            className="p-1.5 rounded hover:bg-surface-800 text-slate-300 transition"
-            title="下一镜头 (→)"
-          >
-            <SkipForward className="w-4 h-4" />
-          </button>
-
-          <span className="ml-2 font-mono text-xs text-slate-200">
-            {formatTimecode(playheadUs)}{" "}
-            <span className="text-slate-500">/ {formatTimecode(totalDurationUs)}</span>
+    <section
+      ref={stage}
+      tabIndex={-1}
+      aria-label="节目监视器"
+      className="viewer-stage"
+      data-cinema={cinema || undefined}
+      data-timeline={fullTimeline || undefined}
+      data-idle={(idle && !menu) || undefined}
+      onPointerMove={wake}
+      onPointerDown={wake}
+      onFocus={wake}
+      onKeyDown={wake}
+    >
+      <div
+        className="viewer-heading"
+        data-persistent={
+          !!solo || preview.status === "preparing" || preview.status === "error" || undefined
+        }
+      >
+        <ShotTitle shot={shot} locate={locate} />
+        {!preview.canPrepare && preview.status === "proxy" && (
+          <span className="viewer-proxy" title={preview.message}>
+            兼容预览
           </span>
-        </div>
-
-        {/* Context loop toggle (Killer AI drama review feature) */}
+        )}
+        {preview.canPrepare && preview.status !== "original" && (
+          <button
+            className="viewer-proxy"
+            title={preview.message}
+            aria-label={
+              preview.status === "preparing"
+                ? "取消轻量预览"
+                : preview.status === "proxy"
+                  ? "切回原片"
+                  : "重试轻量预览"
+            }
+            data-status={preview.status}
+            onClick={preview.status === "error" ? () => void preview.prepare() : preview.useOriginal}
+          >
+            {preview.status === "preparing" ? (
+              <LoaderCircle size={14} className="animate-spin" />
+            ) : (
+              <Aperture size={14} />
+            )}
+            <span>
+              {preview.status === "preparing"
+                ? "准备中"
+                : preview.status === "proxy"
+                  ? "轻量预览"
+                  : "预览失败"}
+            </span>
+          </button>
+        )}
         <button
-          onClick={toggleContextLoop}
-          className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium border transition ${
-            contextLoopEnabled
-              ? "bg-indigo-500/20 text-indigo-300 border-indigo-500/40"
-              : "bg-surface-800 text-slate-400 border-surface-700 hover:text-slate-200"
-          }`}
-          title="切版本时自动从上一镜末尾 1 秒播到下一镜开头 1 秒，瞬间检查接戏流畅度"
+          className="viewer-options"
+          aria-label="监视器视图"
+          aria-haspopup="menu"
+          aria-expanded={!!menu}
+          onClick={(e) => showMenu(menu ? null : menuBelow(e.currentTarget))}
         >
-          <Repeat className="w-3.5 h-3.5" />
-          接戏连播 ±1s
+          <span>{scale === 1 || !preview.url ? "适合" : scale + "×"}</span>
+          <ChevronDown size={12} />
         </button>
+        <button
+          className="vd-icon"
+          title="安全框"
+          aria-label="切换安全参考框"
+          aria-pressed={guides}
+          onClick={toggleGuides}
+        >
+          <Frame size={16} />
+        </button>
+        <Mixer
+          shot={shot}
+          music={music ?? []}
+          totalUs={total}
+          gain={gain}
+          solo={solo}
+          setSolo={setSolo}
+        />
       </div>
+      <MonitorCanvas
+        adjacent={
+          review && !cinema ? { previous: shots[index - 1], next: shots[index + 1] } : undefined
+        }
+        shot={shot}
+        preview={preview}
+        reserveVideo={playing && hasVideo}
+        next={shots[index + 1]}
+        gain={channel("picture")}
+        scale={scale}
+        grid={grid}
+        captions={captions}
+        guides={guides}
+        large={toggle}
+      />
+      <MonitorTransport shots={shots} index={index} cinema={cinema} large={toggle} />
+      <ProgramAudio
+        shots={shots}
+        clips={music}
+        total={total}
+        voiceGain={channel("voice")}
+        musicGain={channel("music")}
+      />
+      {menu && (
+        <LibraryMenu label="监视器视图" at={menu} actions={options} close={() => showMenu(null)} />
+      )}
     </section>
   );
 }

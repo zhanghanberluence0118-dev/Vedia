@@ -1,62 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { execFileSync } from "node:child_process";
-
-// Exercise the React workbench with real media and an in-memory project.
-// Native file dialogs, filesystem checks and encoders live in the desktop build.
-async function openEpisode(page: Page) {
-  const generate = (input: string, format: string) =>
-    execFileSync("ffmpeg", [
-      "-v",
-      "error",
-      "-f",
-      "lavfi",
-      "-i",
-      input,
-      "-f",
-      format,
-      "pipe:1",
-    ]).toString("base64");
-  const video = generate("testsrc2=s=320x180:d=3:r=25", "webm");
-  const audio = generate("sine=f=500:d=10:r=16000", "wav");
-  await page.goto("/");
-  await expect(page.locator("header")).toBeVisible();
-  await page.evaluate(
-    async ({ video, audio }) => {
-      const { useWorkbenchStore: store, assembleEpisode } = await import(
-        "/src/store/useWorkbenchStore.ts"
-      );
-      const url = (data: string, type: string) =>
-        URL.createObjectURL(
-          new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type }),
-        );
-      const sound = url(audio, "audio/wav"),
-        picture = url(video, "video/webm");
-      const asset = (id: string, voice = false) => ({
-        id,
-        file_name: id,
-        kind: voice ? "audio" : "video",
-        duration_us: voice ? 10000000 : 3000000,
-        source_path: voice ? sound : picture,
-        has_audio: voice,
-        thumbnail_path: null,
-        width: 320,
-        height: 180,
-      });
-      const state = store.getState();
-      const shots = assembleEpisode(state.project);
-      for (const [i, shot] of shots.entries())
-        state.attachAssetsToShot(shot.shot_id, "picture", [
-          asset(i + "a.webm"),
-          asset(i + "b.webm"),
-        ]);
-      state.attachAssetsToShot(shots[0].shot_id, "voice", [asset("台词.wav", true)]);
-      state.addBgmAssets([asset("配乐.wav", true)]);
-    },
-    { video, audio },
-  );
-  await expect(page.locator("video")).toHaveCount(1);
-}
-
+import { openEpisode, openThreeShots } from "./episode";
 test("接戏循环、配乐和配音跟随播放，手动定位结束循环", async ({ page }) => {
   await openEpisode(page);
   await page.keyboard.press("Space");
@@ -88,9 +31,7 @@ test("拖边、逐帧裁剪和撤销保持相邻切点", async ({ page }) => {
   await openEpisode(page);
   const length = () =>
     page.evaluate(async () => {
-      const { assembleEpisode, useWorkbenchStore } = await import(
-        "/src/store/useWorkbenchStore.ts"
-      );
+      const { assembleEpisode, useWorkbenchStore } = await import("/src/store/useWorkbenchStore.ts");
       return assembleEpisode(useWorkbenchStore.getState().project)[1].timeline_start_us;
     });
   await page.keyboard.press("Shift+Period");
@@ -109,27 +50,35 @@ test("拖边、逐帧裁剪和撤销保持相邻切点", async ({ page }) => {
 });
 
 test("导出检查可定位问题，弹窗内快捷键不改剪辑", async ({ page }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "导出 MP4" }).click();
+  await openThreeShots(page);
+  await page.getByRole("button", { name: "导出 WebM" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("没有画面", { exact: false })).toHaveCount(3);
   await page.keyboard.press("ArrowRight");
   await dialog.getByText("定位镜头").last().click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByText("镜头 3 · 抽卡版本池")).toBeVisible();
-  await page.getByRole("button", { name: "导出 MP4" }).click();
+  await expect(
+    page
+      .getByRole("complementary", { name: "版本池" })
+      .getByRole("heading", { name: "镜头 3", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "导出 WebM" }).click();
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 });
 
 test("桌面事件模拟：拖到第二镜，重新指定丢失文件，保存后仍保留裁剪", async ({ page }) => {
   await desktop(page);
-  await page.goto("/");
+  await openThreeShots(page);
   const card = page.locator("aside [data-shot-drop]").nth(1);
   await expect(card).toBeVisible();
   const box = (await card.boundingBox())!;
   await page.evaluate(({ x, y }) => (window as any).emitDrop(x + 10, y + 10), box);
-  await expect(page.getByText("镜头 2 · 抽卡版本池")).toBeVisible();
+  await expect(
+    page
+      .getByRole("complementary", { name: "版本池" })
+      .getByRole("heading", { name: "镜头 2", exact: true }),
+  ).toBeVisible();
   await page.keyboard.press("Shift+Period");
   await page.keyboard.press("q");
   await page.getByRole("button", { name: "导出 MP4" }).click();
@@ -154,15 +103,20 @@ test("分屏对照逐帧同步，取消不改版本，选用可撤销", async ({
   await compare.click();
   const dialog = page.getByRole("dialog", { name: "版本对照" });
   const slider = dialog.getByLabel("对照帧");
-  await slider.focus();
+  await expect(slider).toBeFocused();
   await page.keyboard.press("ArrowRight");
+  await expect(slider).toHaveValue("1");
   await expect
     .poll(() =>
       dialog
         .locator("video")
-        .evaluateAll((nodes) => nodes.every((el) => Math.abs(el.currentTime - 0.04) < 0.001)),
+        .evaluateAll((nodes) => nodes.map((el) => Math.round(el.currentTime * 1000))),
     )
-    .toBeTruthy();
+    .toEqual([40, 40]);
+  // Button activation stays local to the control, it must not start playback.
+  await dialog.getByRole("button", { name: "并排", exact: true }).press("Space");
+  await expect(dialog.getByLabel("分屏位置")).toHaveCount(0);
+  await expect(dialog.getByLabel("播放对照")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(compare).toBeVisible();
   await compare.click();
@@ -174,10 +128,7 @@ test("分屏对照逐帧同步，取消不改版本，选用可撤销", async ({
 
 const soakSeconds = Number(process.env.VEDIA_SOAK_SECONDS);
 test("长时间接戏播放与切换版本", async ({ page }) => {
-  test.skip(
-    !Number.isFinite(soakSeconds) || soakSeconds < 10,
-    "设置 VEDIA_SOAK_SECONDS 启用耐久测试",
-  );
+  test.skip(!Number.isFinite(soakSeconds) || soakSeconds < 10, "设置 VEDIA_SOAK_SECONDS 启用耐久测试");
   test.setTimeout((soakSeconds + 60) * 1000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -271,7 +222,7 @@ test("连续输入整段撤销，模态分镜导入不泄漏快捷键", async ({
   await page.getByRole("button", { name: "台词", exact: true }).click();
   const title = page.locator("aside").last().locator("input").first();
   await title.pressSequentially("abcdefghijklmnopqrstuvwxyz");
-  await page.getByTitle("撤销 (Cmd+Z)").click();
+  await page.getByRole("button", { name: /^撤销/ }).click();
   await expect(title).toHaveValue("镜头 1");
   await page.getByText("批量导分镜").click();
   await page.keyboard.press("Control+f");
@@ -291,9 +242,7 @@ test("配乐对齐镜头、裁剪、试听、撤销", async ({ page }) => {
   await dialog.getByLabel("素材出点").fill("4.5");
   await expect(dialog).toContainText("00:03.000 – 00:05.500");
   await dialog.getByText("试听 / 暂停").click();
-  await expect
-    .poll(() => dialog.locator("audio").evaluate((el) => el.currentTime))
-    .toBeGreaterThan(2);
+  await expect.poll(() => dialog.locator("audio").evaluate((el) => el.currentTime)).toBeGreaterThan(2);
   await dialog.getByText("应用裁剪").click();
   await page.keyboard.press("ArrowRight");
   await expect
@@ -406,9 +355,12 @@ test("意外重载后恢复草稿，保存后清理，另存为重新选址", as
   await menu.click();
   await expect(page.getByText(/本次编辑最近备份于/)).toBeVisible();
   await page.reload();
+  const resume = page.getByRole("button", { name: /^恢复草稿 未保存的雨夜/ });
+  await expect(resume).toBeVisible();
   await menu.click();
-  await expect(page.getByText("未保存的雨夜")).toBeVisible();
-  await page.getByText("恢复副本").click();
+  const drafts = page.getByRole("dialog", { name: "工程管理" });
+  await expect(drafts.getByText("未保存的雨夜", { exact: true })).toBeVisible();
+  await drafts.getByRole("button", { name: "恢复副本" }).click();
   await expect(page.getByLabel("工程名称")).toHaveValue("未保存的雨夜");
   await expect(page.getByTitle("尚未保存")).toBeVisible();
   await page.keyboard.press("Control+s");
@@ -417,6 +369,8 @@ test("意外重载后恢复草稿，保存后清理，另存为重新选址", as
   await page.keyboard.press("Control+Shift+s");
   await expect.poll(() => page.evaluate(() => (window as any).dialogs)).toBe(2);
   await page.reload();
+  await expect(menu).toBeVisible();
+  await expect(resume).toHaveCount(0);
   await menu.click();
   await expect(page.getByText("没有其他待恢复的草稿")).toBeVisible();
   await expect(page.getByText("恢复副本")).toHaveCount(0);
@@ -430,18 +384,18 @@ test("撤销到干净状态后不残留恢复项", async ({ page }) => {
   await menu.click();
   await expect(page.getByText(/本次编辑最近备份于/)).toBeVisible();
   await page.keyboard.press("Escape");
-  await page.getByTitle("撤销 (Cmd+Z)").click();
+  await page.getByRole("button", { name: /^撤销/ }).click();
   await menu.click();
   await expect(page.getByText(/本次编辑最近备份于/)).toHaveCount(0);
   await page.reload();
-  await expect(page.getByLabel("工程名称")).toHaveValue("未命名 AI 短剧");
+  await expect(page.getByLabel("工程名称")).toHaveValue("未命名工程");
   await menu.click();
   await expect(page.getByText("恢复副本")).toHaveCount(0);
 });
 
 test("桌面事件模拟：取消编码后可以重新导出并显示实际字幕路径", async ({ page }) => {
   await desktop(page);
-  await page.goto("/");
+  await openThreeShots(page);
   const start = async () => {
     await page.getByRole("button", { name: "导出 MP4" }).click();
     await page.getByText("仍然导出").click();
@@ -523,15 +477,13 @@ test("接戏播放时按 N 标记实际播放镜头，编辑取消不改记录",
 
 test("桌面事件模拟：审片记录随工程保存，补镜清单走独立 CSV 导出", async ({ page }) => {
   await desktop(page);
-  await page.goto("/");
+  await openThreeShots(page);
   await expect(page.getByTitle("在播放头添加批注 (N)")).toBeVisible();
   await markHere(page, "镜头一补拍");
   await page.keyboard.press("Control+s");
   await expect
     .poll(() =>
-      page.evaluate(
-        () => (window as any).saved?.episodes[0].scenes[0].shots[0].review_marks?.[0].text,
-      ),
+      page.evaluate(() => (window as any).saved?.episodes[0].scenes[0].shots[0].review_marks?.[0].text),
     )
     .toBe("镜头一补拍");
   await page.getByText(/导出补镜清单/).click();
@@ -540,13 +492,13 @@ test("桌面事件模拟：审片记录随工程保存，补镜清单走独立 C
 });
 
 test("出片检查直达未解决批注，独立回放在片头正确循环", async ({ page }) => {
-  await page.goto("/");
+  await openThreeShots(page);
   await page.getByText("接戏连播 ±1s").click();
   await page.keyboard.press("Shift+Period");
   await markHere(page, "检查片头");
   await page.getByText("返回选片").click();
   await page.keyboard.press("End");
-  await page.getByRole("button", { name: "导出 MP4" }).click();
+  await page.getByRole("button", { name: "导出 WebM" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("1 条未解决批注 · 1 条待补镜");
   await expect(dialog.getByText("仍然导出")).toBeEnabled();
@@ -568,7 +520,7 @@ test("出片检查直达未解决批注，独立回放在片头正确循环", as
   await panel.getByText("停止").click();
   expect(await status()).toEqual({ playheadUs: 400000, isPlaying: false, loopRange: null });
   await panel.getByRole("button", { name: "解决", exact: true }).click();
-  await page.getByRole("button", { name: "导出 MP4" }).click();
+  await page.getByRole("button", { name: "导出 WebM" }).click();
   await expect(dialog.getByText("仍然导出")).toBeEnabled();
   await expect(dialog.getByText("查看批注")).toHaveCount(0);
 });
@@ -609,7 +561,9 @@ test("整集方案：对比两份剪辑与当前，恢复自动留档且可撤�
   await expect(dialog.getByText("新增 1")).toBeVisible();
   await expect(dialog.getByText("修改 0")).toBeVisible();
   await dialog.getByText("定位镜头").click();
-  await expect(page.getByText(/副本 · 抽卡版本池/)).toBeVisible();
+  await expect(
+    page.getByRole("complementary", { name: "版本池" }).getByRole("heading", { name: /副本$/ }),
+  ).toBeVisible();
   await openCuts(page);
   await dialog.getByRole("button", { name: /^初剪/ }).click();
   await dialog.getByText("恢复左侧方案").click();
@@ -680,4 +634,53 @@ test("整集方案：补镜记录与版本独立保存，重新指定素材检�
   await dialog.getByText("恢复左侧方案").click();
   await dialog.getByText("确认恢复").click();
   await expect(page.getByLabel("导演审片")).toContainText("补拍雨夜");
+});
+
+test("桌面胶片按需解码、重复打开复用缓存，裁剪后仅请求新范围", async ({ page }) => {
+  await desktop(page);
+  await openThreeShots(page);
+  const card = page.locator("aside [data-shot-drop]").nth(1);
+  await expect(card).toBeVisible();
+  await page.evaluate(
+    ({ x, y }) => {
+      const w = window as any;
+      const original = w.__TAURI_INTERNALS__.invoke;
+      w.sheets = [];
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, data: any) => {
+        if (cmd !== "preview_sheet") return original(cmd, data);
+        w.sheets.push(data);
+        const canvas = document.createElement("canvas");
+        canvas.width = 1024;
+        canvas.height = 72;
+        const image = await new Promise<Blob>((resolve) =>
+          canvas.toBlob((b) => resolve(b!), "image/jpeg"),
+        );
+        return image.arrayBuffer();
+      };
+      w.emitDrop(x + 10, y + 10);
+    },
+    (await card.boundingBox())!,
+  );
+  await expect(
+    page
+      .getByRole("complementary", { name: "版本池" })
+      .getByRole("heading", { name: "镜头 2", exact: true }),
+  ).toBeVisible();
+  const requests = () => page.evaluate(() => (window as any).sheets);
+  const button = page.getByRole("button", { name: "胶片模式" });
+  const sheet = page.locator("[data-filmstrip]");
+  expect(await requests()).toEqual([]);
+  await button.click();
+  await expect(sheet).toBeVisible();
+  await button.click();
+  await expect(sheet).toHaveCount(0);
+  await button.click();
+  await expect(sheet).toBeVisible();
+  expect(await requests()).toEqual([{ path: "rain.mov", startUs: 0, endUs: 3000000 }]);
+  await page.keyboard.press("Shift+Period");
+  await page.keyboard.press("q");
+  await expect.poll(requests).toEqual([
+    { path: "rain.mov", startUs: 0, endUs: 3000000 },
+    { path: "rain.mov", startUs: 400000, endUs: 3000000 },
+  ]);
 });

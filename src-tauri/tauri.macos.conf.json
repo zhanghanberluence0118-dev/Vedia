@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "fileAssociations": [
+      {
+        "ext": ["vedia", "vedia.json"],
+        "name": "Vedia 工程",
+        "role": "Editor",
+        "rank": "Owner",
+        "exportedType": {
+          "identifier": "dev.vedia.workbench.project",
+          "conformsTo": ["public.json"]
+        }
+      },
+      {
+        "ext": ["vedia.zip"],
+        "name": "Vedia 便携工程",
+        "role": "Viewer",
+        "rank": "Owner",
+        "exportedType": {
+          "identifier": "dev.vedia.workbench.package",
+          "conformsTo": ["public.zip-archive"]
+        }
+      }
+    ]
+  }
+}

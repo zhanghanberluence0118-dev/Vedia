@@ -1,12 +1,35 @@
+mod audio;
+mod batches;
+mod capture;
+mod delivery;
+mod details;
+mod encoder;
+pub(crate) mod geometry;
+mod graph;
+pub(crate) mod interchange;
+mod mix;
+mod partial;
+mod sources;
+#[cfg(any(feature = "desktop", test))]
+pub(crate) mod still;
+pub(crate) mod thumbnail;
+mod waveform;
+
+pub(crate) use delivery::publish_new;
+pub(crate) use details::proxy_audio_filter;
+pub(crate) use encoder::{with_encoder, H264Encoder};
+pub use mix::{analyze_mix, MixAnalysis};
+pub(crate) use sources::source_stamp;
+
 use crate::error::VediaError;
 use crate::model::{Asset, AssetKind, Project};
-use crate::timeutil::{ffmpeg_rate, new_id, parse_fps, us_to_ffmpeg, us_to_millis};
+use crate::timeutil::new_id;
 use serde::Serialize;
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize)]
@@ -23,6 +46,94 @@ pub struct Mp4ExportResult {
     pub srt_path: Option<String>,
     pub encoder_used: String,
     pub duration_us: i64,
+}
+
+pub(crate) struct EncodedVideo {
+    pub width: u32,
+    pub height: u32,
+    pub frames: u64,
+    audio_rate: Option<u32>,
+    audio_duration_us: Option<i64>,
+}
+
+fn incomplete_video() -> VediaError {
+    VediaError::new(
+        "incomplete_video",
+        "生成的视频不完整，原文件已保留。请检查原片是否被替换或裁短，再试一次。",
+    )
+}
+
+/// Read the MP4 sample table without decoding a second time. FFmpeg can exit
+/// successfully with just the audio bed when the source no longer covers a trim.
+pub(crate) fn inspect_mp4(path: &Path) -> Result<EncodedVideo, VediaError> {
+    #[derive(serde::Deserialize)]
+    struct Stream {
+        codec_type: String,
+        codec_name: String,
+        width: Option<u32>,
+        height: Option<u32>,
+        nb_frames: Option<String>,
+        sample_rate: Option<String>,
+        duration: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Probe {
+        streams: Vec<Stream>,
+    }
+    let ffprobe = resolve_binary("ffprobe")
+        .ok_or_else(|| VediaError::new("ffprobe_missing", "找不到媒体检查工具，无法验证视频。"))?;
+    let output = Command::new(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            "mov",
+            "-show_entries",
+            "stream=codec_type,codec_name,width,height,nb_frames,sample_rate,duration",
+            "-of",
+            "json",
+            "-i",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| VediaError::io("检查视频", e))?;
+    if !output.status.success() {
+        return Err(incomplete_video());
+    }
+    let probe: Probe = serde_json::from_slice(&output.stdout).map_err(|_| incomplete_video())?;
+    let frames = |stream: &Stream| {
+        stream
+            .nb_frames
+            .as_deref()
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let video = probe
+        .streams
+        .iter()
+        .find(|s| s.codec_type == "video" && s.codec_name == "h264" && frames(s) > 0)
+        .ok_or_else(incomplete_video)?;
+    let audio = probe.streams.iter().find(|s| s.codec_type == "audio");
+    if audio.is_some_and(|s| s.codec_name != "aac" || frames(s) == 0) {
+        return Err(incomplete_video());
+    }
+    Ok(EncodedVideo {
+        width: video.width.ok_or_else(incomplete_video)?,
+        height: video.height.ok_or_else(incomplete_video)?,
+        frames: frames(video),
+        audio_rate: audio
+            .and_then(|s| s.sample_rate.as_deref())
+            .and_then(|r| r.parse().ok()),
+        audio_duration_us: audio
+            .and_then(|s| s.duration.as_deref())
+            .and_then(|d| d.parse::<f64>().ok())
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .map(|s| (s * 1_000_000.0).round() as i64),
+    })
 }
 
 /// Locate bundled sidecar binary first (inside `.app/Contents/MacOS/`), then fall back to PATH.
@@ -65,34 +176,15 @@ pub fn resolve_binary(name: &str) -> Option<PathBuf> {
 pub fn detect_toolchain() -> ToolchainStatus {
     let ffmpeg = resolve_binary("ffmpeg");
     let ffprobe = resolve_binary("ffprobe");
-    let (encoder, hw) = ffmpeg
+    let encoder = ffmpeg
         .as_deref()
-        .map(pick_best_h264_encoder)
-        .unwrap_or_else(|| ("libx264".to_string(), false));
+        .and_then(|ffmpeg| encoder::available(ffmpeg).into_iter().next());
     ToolchainStatus {
         ffmpeg_path: ffmpeg.map(|p| p.to_string_lossy().into_owned()),
         ffprobe_path: ffprobe.map(|p| p.to_string_lossy().into_owned()),
-        video_encoder: encoder,
-        hardware_accelerated: hw,
+        video_encoder: encoder.map_or("不可用", H264Encoder::name).to_owned(),
+        hardware_accelerated: encoder == Some(H264Encoder::VideoToolbox),
     }
-}
-
-fn pick_best_h264_encoder(ffmpeg: &Path) -> (String, bool) {
-    let out = Command::new(ffmpeg)
-        .args(["-hide_banner", "-encoders"])
-        .stdin(Stdio::null())
-        .output();
-    if let Ok(out) = out {
-        let text = String::from_utf8_lossy(&out.stdout);
-        #[cfg(target_os = "macos")]
-        if text.contains("h264_videotoolbox") {
-            return ("h264_videotoolbox".to_string(), true);
-        }
-        if text.contains("libx264") {
-            return ("libx264".to_string(), false);
-        }
-    }
-    ("libx264".to_string(), false)
 }
 
 pub fn infer_kind(path: &Path) -> AssetKind {
@@ -109,8 +201,18 @@ pub fn infer_kind(path: &Path) -> AssetKind {
 }
 
 /// Zero-copy probe: inspects media in place without duplicating the source file.
-/// Optionally extracts a small JPEG thumbnail into `thumb_cache_dir`.
+/// Store a small video poster or audio waveform in the thumbnail cache.
 pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, VediaError> {
+    probe(source_path, Some(thumb_cache_dir))
+}
+
+/// Recheck a folder import before committing it. Read the current streams
+/// again, but do not generate or persist another poster or waveform.
+pub fn probe_asset_metadata(source_path: &Path) -> Result<Asset, VediaError> {
+    probe(source_path, None)
+}
+
+fn probe(source_path: &Path, thumb_cache_dir: Option<&Path>) -> Result<Asset, VediaError> {
     if !source_path.is_file() {
         return Err(VediaError::new(
             "file_not_found",
@@ -133,16 +235,38 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
     let mut width: Option<u32> = None;
     let mut height: Option<u32> = None;
     let mut has_audio = false;
+    let mut wave = None;
+    let mut picture_us = None;
 
     if let Some(ffprobe) = resolve_binary("ffprobe") {
-        let output = Command::new(&ffprobe)
+        let stamp = sources::read_stamp(source_path);
+        let mut probe = Command::new(&ffprobe);
+        let mut fields = concat!(
+            "format=start_time,duration:stream=codec_type,start_time,duration,width,height,sample_aspect_ratio,",
+            "color_range,color_space,color_transfer,color_primaries:",
+            "stream_disposition=attached_pic,timed_thumbnails,still_image:stream_side_data=rotation"
+        )
+        .to_owned();
+        if kind == AssetKind::Audio {
+            fields.push_str(":format=format_name:stream=sample_rate");
+        }
+        if kind == AssetKind::Image {
+            // JPEG orientation is frame metadata. Don't decode any video
+            // frames (or a complete image sequence) during import.
+            probe.args(["-read_intervals", "%+#1"]);
+            fields.push_str(":frame_side_data=rotation");
+        }
+        let output = probe
             .args([
                 "-v",
                 "quiet",
-                "-print_format",
+                "-threads",
+                "1",
+                "-of",
                 "json",
-                "-show_format",
-                "-show_streams",
+                "-show_entries",
+                &fields,
+                "-i",
             ])
             .arg(source_path)
             .stdin(Stdio::null())
@@ -150,37 +274,32 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
         if let Ok(out) = output {
             if out.status.success() {
                 if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
-                    if let Some(dur_str) = json
-                        .get("format")
-                        .and_then(|f| f.get("duration"))
-                        .and_then(|d| d.as_str())
-                    {
-                        if let Ok(secs) = dur_str.parse::<f64>() {
-                            if secs.is_finite() && secs > 0.05 {
-                                duration_us = (secs * 1_000_000.0).round() as i64;
-                            }
+                    if let Some(details) = details::remember(stamp, source_path, &json) {
+                        if details.duration_us > 50_000 {
+                            duration_us = details.duration_us;
                         }
                     }
-                    if let Some(streams) = json.get("streams").and_then(|s| s.as_array()) {
-                        has_audio = false;
-                        for stream in streams {
-                            match stream.get("codec_type").and_then(|c| c.as_str()) {
-                                Some("video") => {
-                                    width = stream
-                                        .get("width")
-                                        .and_then(|v| v.as_u64())
-                                        .map(|v| v as u32);
-                                    height = stream
-                                        .get("height")
-                                        .and_then(|v| v.as_u64())
-                                        .map(|v| v as u32);
-                                }
-                                Some("audio") => {
-                                    has_audio = true;
-                                }
-                                _ => {}
-                            }
-                        }
+                    has_audio = json["streams"].as_array().is_some_and(|streams| {
+                        streams.iter().any(|stream| stream["codec_type"] == "audio")
+                    });
+                    if kind == AssetKind::Audio && has_audio {
+                        let inspected = audio::inspect(
+                            source_path,
+                            stamp,
+                            &json,
+                            duration_us,
+                            thumb_cache_dir.is_some(),
+                        )?;
+                        duration_us = inspected.duration_us;
+                        wave = inspected.png;
+                    } else if kind == AssetKind::Video {
+                        // Only the poster seek uses this clock. Video edits
+                        // still use the duration of the complete container.
+                        picture_us = geometry::video_stream(&json).and_then(details::duration_us);
+                    }
+                    if let Some((w, h)) = geometry::display_size(&json, kind) {
+                        width = Some(w);
+                        height = Some(h);
                     }
                 }
             }
@@ -198,57 +317,18 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
         ));
     }
 
-    // Generate lightweight thumbnail for videos & images
-    let mut thumbnail_path: Option<String> = None;
-    if kind == AssetKind::Image {
-        thumbnail_path = Some(source_path.to_string_lossy().into_owned());
-    } else if kind == AssetKind::Video {
-        if let Some(ffmpeg) = resolve_binary("ffmpeg") {
-            let _ = fs::create_dir_all(thumb_cache_dir);
-            let thumb_file = thumb_cache_dir.join(format!("{asset_id}.jpg"));
-            let seek_us = (duration_us / 5).min(1_000_000);
-            let status = Command::new(&ffmpeg)
-                .args([
-                    "-nostdin",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    "-ss",
-                    &us_to_ffmpeg(seek_us),
-                    "-i",
-                ])
-                .arg(source_path)
-                .args([
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    "scale=360:-2",
-                    "-q:v",
-                    "5",
-                    "-update",
-                    "1",
-                ])
-                .arg(&thumb_file)
-                .stdin(Stdio::null())
-                .status();
-            if status.is_ok_and(|s| s.success()) && thumb_file.is_file() {
-                thumbnail_path = Some(thumb_file.to_string_lossy().into_owned());
-            }
+    let thumbnail_path = thumb_cache_dir.and_then(|thumb_cache_dir| match kind {
+        AssetKind::Image => Some(source_path.to_string_lossy().into_owned()),
+        AssetKind::Video => {
+            let span = picture_us.unwrap_or(duration_us).min(duration_us);
+            resolve_binary("ffmpeg")
+                .and_then(|binary| thumbnail::poster(&binary, source_path, span))
+                .and_then(|bytes| thumbnail::save(thumb_cache_dir, &asset_id, "jpg", &bytes))
         }
-    } else if let Some(ffmpeg) = resolve_binary("ffmpeg") {
-        // Store a bounded waveform thumbnail, never decode whole tracks in the webview.
-        let _ = fs::create_dir_all(thumb_cache_dir);
-        let wave = thumb_cache_dir.join(format!("{asset_id}.png"));
-        let status = Command::new(ffmpeg)
-            .args(["-nostdin", "-v", "error", "-i"]).arg(source_path)
-            .args(["-filter_complex", "[0:a:0]aresample=8000,showwavespic=s=1600x64:colors=white:scale=sqrt:split_channels=0[wave]",
-                "-map", "[wave]", "-frames:v", "1", "-update", "1"])
-            .arg(&wave).status();
-        if status.is_ok_and(|s| s.success()) && wave.is_file() {
-            thumbnail_path = Some(wave.to_string_lossy().into_owned());
+        AssetKind::Audio => {
+            wave.and_then(|bytes| thumbnail::save(thumb_cache_dir, &asset_id, "png", &bytes))
         }
-    }
+    });
 
     Ok(Asset {
         id: asset_id,
@@ -263,19 +343,6 @@ pub fn probe_asset(source_path: &Path, thumb_cache_dir: &Path) -> Result<Asset, 
     })
 }
 
-fn require_audio(project: &Project, id: &str, label: &str) -> Result<(), VediaError> {
-    if !project
-        .asset(id)
-        .is_some_and(|a| a.has_audio && Path::new(&a.source_path).is_file())
-    {
-        return Err(VediaError::new(
-            "missing_audio",
-            format!("「{label}」找不到音频，请重新指定素材。"),
-        ));
-    }
-    Ok(())
-}
-
 /// Export active episode directly to H.264 MP4 (+ sidecar SRT subtitles).
 /// Uses Apple VideoToolbox hardware acceleration on macOS when available.
 pub fn export_mp4(project: &Project, output_path: &Path) -> Result<Mp4ExportResult, VediaError> {
@@ -285,6 +352,23 @@ pub fn export_mp4(project: &Project, output_path: &Path) -> Result<Mp4ExportResu
 pub fn render_mp4(
     project: &Project,
     output_path: &Path,
+    cancel: &AtomicBool,
+    progress: impl Fn(u8) + Sync,
+) -> Result<Mp4ExportResult, VediaError> {
+    render_mp4_range(project, output_path, None, cancel, progress)
+}
+
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderRange {
+    pub start_us: i64,
+    pub end_us: i64,
+}
+
+pub fn render_mp4_range(
+    project: &Project,
+    output_path: &Path,
+    range: Option<RenderRange>,
     cancel: &AtomicBool,
     progress: impl Fn(u8) + Sync,
 ) -> Result<Mp4ExportResult, VediaError> {
@@ -303,273 +387,69 @@ pub fn render_mp4(
     let ffmpeg = resolve_binary("ffmpeg").ok_or_else(|| {
         VediaError::new("ffmpeg_missing", "找不到内置或系统 FFmpeg，无法导出 MP4。")
     })?;
-    let assembled = project.assemble_active_episode();
-    if assembled.is_empty() {
-        return Err(VediaError::new(
-            "empty_episode",
-            "当前集没有任何镜头，无法导出。",
-        ));
-    }
-
-    for shot in &assembled {
-        if shot.picture_take.is_some() && shot.picture_asset.is_none() {
-            return Err(VediaError::new(
-                "missing_file",
-                format!("「{}」画面引用无效", shot.title),
-            ));
-        }
-        if let Some(take) = &shot.voice_take {
-            require_audio(project, &take.asset_id, &shot.title)?;
-        }
-    }
-    if let Some(ep) = project.active_episode() {
-        for bgm in ep.bgm_clips.iter().filter(|b| !b.muted) {
-            require_audio(project, &bgm.asset_id, &bgm.label)?;
-        }
-    }
-
-    let width = project.settings.width;
-    let height = project.settings.height;
-    let rate = ffmpeg_rate(&project.settings.fps);
-    let sample_rate = project.settings.audio_sample_rate;
-    let total_duration_us: i64 = assembled.iter().map(|s| s.duration_us).sum();
-
-    let mut inputs: Vec<Vec<String>> = Vec::new();
-    let mut filter_parts: Vec<String> = Vec::new();
-    let mut v_labels: Vec<String> = Vec::new();
-    let mut a_labels: Vec<String> = Vec::new();
-
-    let scale_chain = format!(
-        "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate},format=yuv420p"
-    );
-
-    // Round absolute cut positions, never individual durations. Adjacent
-    // clips share the same boundary even at fractional rates (e.g. 30000/1001).
-    let (fps_num, fps_den) = parse_fps(&project.settings.fps);
-    let frame_at = |us: i64| {
-        let denominator = i128::from(fps_den) * 1_000_000;
-        (i128::from(us) * i128::from(fps_num) + denominator / 2) / denominator
-    };
-    for (idx, shot) in assembled.iter().enumerate() {
-        let frames =
-            frame_at(shot.timeline_start_us + shot.duration_us) - frame_at(shot.timeline_start_us);
-        if frames < 1 {
-            return Err(VediaError::new(
-                "short_shot",
-                format!("「{}」在当前帧率下不足一帧。", shot.title),
-            ));
-        }
-        let v_label = format!("v{idx}");
-        if let (Some(take), Some(asset)) = (&shot.picture_take, &shot.picture_asset) {
-            let src = Path::new(&asset.source_path);
-            if !src.is_file() {
-                return Err(VediaError::new(
-                    "missing_file",
-                    format!(
-                        "镜头「{}」的素材文件不存在：{}",
-                        shot.title, asset.source_path
-                    ),
-                ));
-            }
-            let input_idx = inputs.len();
-            if asset.kind == AssetKind::Image {
-                inputs.push(vec![
-                    "-loop".into(),
-                    "1".into(),
-                    "-framerate".into(),
-                    rate.clone(),
-                    "-i".into(),
-                    asset.source_path.clone(),
-                ]);
-                filter_parts.push(format!(
-                    "[{input_idx}:v:0]{scale_chain},trim=end_frame={frames},setpts=PTS-STARTPTS[{v_label}]"
-                ));
-            } else {
-                inputs.push(vec!["-i".into(), asset.source_path.clone()]);
-                filter_parts.push(format!(
-                    "[{input_idx}:v:0]trim=start={}:end={},setpts=PTS-STARTPTS,{scale_chain},tpad=stop_mode=clone:stop=-1,trim=end_frame={frames}[{v_label}]",
-                    us_to_ffmpeg(take.trim_in_us),
-                    us_to_ffmpeg(take.trim_out_us)
-                ));
-                // Include original audio from video if present and volume > 0
-                if asset.has_audio && take.volume > 0.001 {
-                    let a_label = format!("ao{idx}");
-                    let delay = us_to_millis(shot.timeline_start_us);
-                    filter_parts.push(format!(
-                        "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
-                        us_to_ffmpeg(take.trim_in_us),
-                        us_to_ffmpeg(take.trim_out_us),
-                        take.volume
-                    ));
-                    a_labels.push(format!("[{a_label}]"));
-                }
-            }
-        } else {
-            filter_parts.push(format!(
-                "color=c=black:s={width}x{height}:r={rate},trim=end_frame={frames},setsar=1,format=yuv420p[{v_label}]"
-            ));
-        }
-        v_labels.push(format!("[{v_label}]"));
-
-        // Voice-over audio for this shot
-        if let (Some(vtake), Some(vasset)) = (&shot.voice_take, &shot.voice_asset) {
-            if Path::new(&vasset.source_path).is_file() && vtake.volume > 0.001 {
-                let input_idx = inputs.len();
-                inputs.push(vec!["-i".into(), vasset.source_path.clone()]);
-                let a_label = format!("av{idx}");
-                let delay = us_to_millis(shot.timeline_start_us);
-                filter_parts.push(format!(
-                    "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
-                    us_to_ffmpeg(vtake.trim_in_us),
-                    us_to_ffmpeg(vtake.trim_out_us.min(vtake.trim_in_us + shot.duration_us)),
-                    vtake.volume
-                ));
-                a_labels.push(format!("[{a_label}]"));
-            }
-        }
-    }
-
-    // Episode BGM clips
-    if let Some(ep) = project.active_episode() {
-        for (idx, bgm) in ep.bgm_clips.iter().enumerate() {
-            if bgm.muted || bgm.volume <= 0.001 {
-                continue;
-            }
-            if let Some(asset) = project.asset(&bgm.asset_id) {
-                if Path::new(&asset.source_path).is_file() {
-                    let input_idx = inputs.len();
-                    inputs.push(vec!["-i".into(), asset.source_path.clone()]);
-                    let a_label = format!("ab{idx}");
-                    let delay = us_to_millis(bgm.timeline_start_us);
-                    filter_parts.push(format!(
-                        "[{input_idx}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.3},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={delay}|{delay}[{a_label}]",
-                        us_to_ffmpeg(bgm.trim_in_us),
-                        us_to_ffmpeg(bgm.trim_out_us),
-                        bgm.volume
-                    ));
-                    a_labels.push(format!("[{a_label}]"));
-                }
-            }
-        }
-    }
-
-    filter_parts.push(format!(
-        "{}concat=n={}:v=1:a=0[vout]",
-        v_labels.join(""),
-        v_labels.len()
-    ));
-
-    filter_parts.push(format!(
-        "anullsrc=channel_layout=stereo:sample_rate={sample_rate},atrim=duration={},asetpts=PTS-STARTPTS[abase]",
-        us_to_ffmpeg(total_duration_us)
-    ));
-    if a_labels.is_empty() {
-        filter_parts.push("[abase]anull[aout]".into());
-    } else {
-        let count = a_labels.len() + 1;
-        filter_parts.push(format!(
-            "[abase]{}amix=inputs={count}:duration=first:dropout_transition=0:normalize=0[aout]",
-            a_labels.join("")
-        ));
-    }
-
-    crate::documents::protect_sources(project, output_path)?;
-    let stage = output_path.with_file_name(format!(".vedia-{}.mp4", new_id()));
-    let (encoder, _) = pick_best_h264_encoder(&ffmpeg);
-    let mut args = vec![
-        "-progress".into(),
-        "pipe:1".into(),
-        "-nostats".into(),
-        "-nostdin".into(),
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "error".into(),
-        "-y".into(),
-    ];
-    for inp in inputs {
-        args.extend(inp);
-    }
-    args.extend([
-        "-filter_complex".into(),
-        filter_parts.join(";"),
-        "-map".into(),
-        "[vout]".into(),
-        "-map".into(),
-        "[aout]".into(),
-    ]);
-
-    if encoder == "h264_videotoolbox" {
-        // Preserve the exact frame grid across concat and the MP4 muxer.
-        // Avoid reordered timestamps clipping the final decoded frame on macOS.
-        args.extend([
-            "-r:v".into(),
-            rate.clone(),
-            "-fps_mode:v".into(),
-            "cfr".into(),
-            "-bf:v".into(),
-            "0".into(),
-            "-c:v".into(),
-            "h264_videotoolbox".into(),
-            "-allow_sw".into(),
-            "1".into(),
-            "-b:v".into(),
-            "8M".into(),
-            "-pix_fmt".into(),
-            "yuv420p".into(),
-        ]);
-    } else {
-        args.extend([
-            "-c:v".into(),
-            "libx264".into(),
-            "-preset".into(),
-            "veryfast".into(),
-            "-crf".into(),
-            "20".into(),
-            "-pix_fmt".into(),
-            "yuv420p".into(),
-        ]);
-    }
-
-    args.extend([
-        "-c:a".into(),
-        "aac".into(),
-        "-b:a".into(),
-        "192k".into(),
-        "-ar".into(),
-        sample_rate.to_string(),
-        "-ac".into(),
-        "2".into(),
-        "-movflags".into(),
-        "+faststart".into(),
-        stage.to_string_lossy().into_owned(),
-    ]);
-
+    let target = delivery::Target::prepare(project, output_path)?;
+    let mut plan = graph::Plan::new(project, range)?;
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent).map_err(|e| VediaError::io("创建导出目录", e))?;
     }
-
-    let result = run_encoder(&ffmpeg, &args, total_duration_us, cancel, &progress);
-    if let Err(error) = result {
+    let stage = output_path.with_file_name(format!(".vedia-{}.mp4", new_id()));
+    let reported = AtomicU8::new(0);
+    let report = |pct| {
+        if reported.fetch_max(pct, Ordering::Relaxed) < pct {
+            progress(pct);
+        }
+    };
+    let reserved = plan.sources.prepare(cancel, &report)?;
+    let encoding =
+        |pct: u8| report(reserved + (u16::from(pct) * u16::from(100 - reserved) / 100) as u8);
+    let encoder = with_encoder(&ffmpeg, &stage, |encoder| {
+        let render = batches::Renderer {
+            plan: &plan,
+            ffmpeg: &ffmpeg,
+            stage: &stage,
+            encoder,
+            cancel,
+            progress: &encoding,
+        };
+        render.check()?;
+        render.run()?;
+        render.check()?;
+        let encoded = inspect_mp4(&stage)?;
+        // Allow one AAC packet plus rounding to the MP4 movie timescale.
+        let rate = plan.settings.audio_sample_rate;
+        let tolerance = 1_024_000_000 / u64::from(rate.max(1)) + 1_000;
+        if encoded.audio_rate != Some(rate)
+            || !encoded
+                .audio_duration_us
+                .is_some_and(|us| us.abs_diff(plan.duration()) <= tolerance)
+            || (encoded.width, encoded.height) != (plan.settings.width, plan.settings.height)
+            || i128::from(encoded.frames) != plan.frames
+        {
+            return Err(incomplete_video());
+        }
+        // A delayed write error must leave the previous delivery intact.
+        fs::File::options()
+            .write(true)
+            .open(&stage)
+            .and_then(|file| file.sync_all())
+            .map_err(batches::scratch_error)?;
+        render.check()?;
+        plan.sources.verify(cancel)?;
+        target.check(cancel)
+    })?;
+    let sidecar = crate::documents::with_sidecar(output_path, &plan.shots, Some(project), || {
+        target.publish(&stage, cancel)
+    });
+    if sidecar.is_err() {
         let _ = fs::remove_file(&stage);
-        return Err(error);
     }
-    if cancel.load(Ordering::Acquire) {
-        let _ = fs::remove_file(&stage);
-        return Err(cancelled());
-    }
-
-    if let Err(err) = fs::rename(&stage, output_path) {
-        let _ = fs::remove_file(&stage);
-        return Err(VediaError::io("保存导出视频", err));
-    }
-
-    let srt_path = crate::documents::sidecar(output_path, &assembled)?;
+    let srt_path = sidecar?;
     progress(100);
     Ok(Mp4ExportResult {
         output_path: output_path.to_string_lossy().into_owned(),
         srt_path,
-        encoder_used: encoder,
-        duration_us: total_duration_us,
+        encoder_used: encoder.name().to_owned(),
+        duration_us: plan.duration(),
     })
 }
 
@@ -577,72 +457,144 @@ fn cancelled() -> VediaError {
     VediaError::new("cancelled", "已取消导出，原文件未更改。")
 }
 
-// Read both pipes concurrently. Checking the flag on a timer also supports
-// cancellation during slow input probing, before FFmpeg emits any progress.
-fn run_encoder(
+pub(crate) fn run_encoder(
     ffmpeg: &Path,
     args: &[String],
+    script: Option<&str>,
     duration: i64,
-    cancel: &AtomicBool,
-    progress: &(impl Fn(u8) + Sync),
+    check: impl FnMut() -> Result<(), VediaError>,
+    progress: &(dyn Fn(u8) + Sync),
 ) -> Result<(), VediaError> {
-    if cancel.load(Ordering::Acquire) {
-        return Err(cancelled());
-    }
+    run_process(
+        ffmpeg,
+        args,
+        script,
+        duration,
+        check,
+        progress,
+        FramePipe::None,
+    )
+}
+
+// A batch writes its raw video straight into a duplicate of the continuous
+// encoder's stdin. Rust owns the original descriptor until the last batch.
+enum FramePipe<'a> {
+    None,
+    Produce(Stdio),
+    Consume(&'a mut dyn FnMut(&ChildStdin) -> Result<(), VediaError>),
+}
+
+fn no_space() -> VediaError {
+    VediaError::new(
+        "no_space",
+        "导出目录空间不足，原文件已保留。请释放空间或更换目录。",
+    )
+}
+
+// Drain both pipes while checking cancellation, including during input
+// probing and while a bounded producer is feeding a long-running encoder.
+fn run_process(
+    ffmpeg: &Path,
+    args: &[String],
+    script: Option<&str>,
+    duration: i64,
+    mut check: impl FnMut() -> Result<(), VediaError>,
+    progress: &(dyn Fn(u8) + Sync),
+    pipe: FramePipe,
+) -> Result<(), VediaError> {
+    check()?;
+    let (stdout, feed) = match pipe {
+        FramePipe::None => (Stdio::piped(), None),
+        FramePipe::Produce(output) => (output, None),
+        FramePipe::Consume(fill) => (Stdio::piped(), Some(fill)),
+    };
     let mut child = Command::new(ffmpeg)
         .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdin(if script.is_some() || feed.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(stdout)
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| VediaError::io("启动 FFmpeg 导出", e))?;
-    let stdout = child.stdout.take().unwrap();
+        .map_err(|e| VediaError::io("启动媒体导出工具", e))?;
+    let stdout = child.stdout.take();
     let mut stderr = child.stderr.take().unwrap();
     let mut errors = Vec::new();
+    let input = child.stdin.take();
+    let mut script_result = Ok(());
     let result = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let mut last = 0;
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Some(t) = line
-                    .strip_prefix("out_time_us=")
-                    .and_then(|s| s.parse::<i64>().ok())
-                {
-                    let percent = (t.saturating_mul(100) / duration.max(1)).clamp(0, 99) as u8;
-                    if percent > last {
-                        progress(percent);
-                        last = percent;
+        if let Some(stdout) = stdout {
+            scope.spawn(move || {
+                let mut last = 0;
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if let Some(t) = line
+                        .strip_prefix("out_time_us=")
+                        .and_then(|s| s.parse::<i64>().ok())
+                    {
+                        let percent = (t.saturating_mul(100) / duration.max(1)).clamp(0, 99) as u8;
+                        if percent > last {
+                            progress(percent);
+                            last = percent;
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
         scope.spawn(|| {
-            let _ = stderr.read_to_end(&mut errors);
+            let _ = stderr.by_ref().take(16 * 1024).read_to_end(&mut errors);
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
         });
+        if let Some(mut input) = input {
+            if let Some(feed) = feed {
+                if let Err(error) = feed(&input) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+            } else if let Some(graph) = script {
+                // Never block the cancellation loop while FFmpeg probes inputs.
+                let result = &mut script_result;
+                scope.spawn(move || *result = input.write_all(graph.as_bytes()));
+            }
+        }
         loop {
-            if cancel.load(Ordering::Acquire) {
+            if let Err(error) = check() {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(cancelled());
+                return Err(error);
             }
             match child.try_wait() {
                 Ok(Some(status)) => return Ok(status),
-                Ok(None) => std::thread::sleep(Duration::from_millis(80)),
+                Ok(None) => std::thread::sleep(Duration::from_millis(40)),
                 Err(e) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(VediaError::io("等待 FFmpeg", e));
+                    return Err(VediaError::io("完成媒体导出", e));
                 }
             }
         }
-    })?;
-    if !result.success() {
+    });
+    let message = String::from_utf8_lossy(&errors);
+    // In the two-process path a dead receiver can surface first as a
+    // producer's broken pipe. Preserve cancellation and prefer the actual
+    // disk or encoder diagnostic from the receiver when available.
+    if result.as_ref().is_err_and(|e| e.code != "export_failed") {
+        return result.map(|_| ());
+    }
+    if message.contains("No space left on device") || message.contains("Disk quota exceeded") {
+        return Err(no_space());
+    }
+    if !result.as_ref().is_ok_and(|status| status.success()) {
+        if encoder::encoder_error(&message) {
+            return Err(encoder::unavailable());
+        }
+        result?;
         return Err(VediaError::new(
             "export_failed",
-            format!(
-                "FFmpeg 导出失败：{}",
-                String::from_utf8_lossy(&errors).trim()
-            ),
+            "未能完成导出，原文件已保留。请检查选段内的画面、声音和磁盘可用空间。",
         ));
     }
-    Ok(())
+    script_result.map_err(|e| VediaError::io("传递导出滤镜配置", e))
 }
