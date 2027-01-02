@@ -314,7 +314,6 @@ mod tests {
         assert_eq!(cache.entries[&0].first_audio_us, None);
     }
 
-    #[cfg(unix)]
     #[test]
     fn same_name_length_and_modification_time_do_not_match_a_replaced_source() {
         use crate::{media::sources::read_stamp, timeutil::new_id};
