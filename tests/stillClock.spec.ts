@@ -51,43 +51,47 @@ test("MP4 和 MOV 同时保留错位起点、稀疏长持帧和较长的音尾�
       mov ? "pcm_s16le" : "aac",
       path,
     ]);
-    const { format, streams, packets } = JSON.parse(
-      execFileSync(
-        "ffprobe",
-        [
-          "-v",
-          "error",
-          "-select_streams",
-          "v:0",
-          "-show_entries",
-          "format=start_time,duration:stream=start_time,duration:packet=pts_time",
-          "-of",
-          "json",
-          path,
-        ],
-        { encoding: "utf8" },
-      ),
+    const probe = (file: string, entries: string) =>
+      JSON.parse(
+        execFileSync("ffprobe", ["-v", "error", "-show_entries", entries, "-of", "json", file], {
+          encoding: "utf8",
+        }),
+      );
+    const source = probe(input, "stream=index,codec_type,duration");
+    const { format, streams, packets } = probe(
+      path,
+      "format=start_time,duration:stream=index,codec_type,start_time,duration:packet=pts_time,duration_time,stream_index",
     );
+    const video = streams.find((s: { codec_type: string }) => s.codec_type === "video");
+    const audio = streams.find((s: { codec_type: string }) => s.codec_type === "audio");
     const bytes = Uint8Array.from(readFileSync(path));
     const file = new Blob([bytes], { type: mov ? "video/quicktime" : "video/mp4" });
     const timing = await pictureTiming(file);
-    const rawStart = Number(streams[0].start_time);
+    const rawStart = Number(video.start_time);
     const start = rawStart - Number(format.start_time);
-    const length = Number(streams[0].duration);
+    // Lossless remux must keep the source presentation length. FFmpeg 8 can
+    // rewrite stream/format duration from max(pts + decode duration), which is
+    // not the edited picture span of a reordered VFR track.
+    const length = Number(
+      source.streams.find((s: { codec_type: string }) => s.codec_type === "video").duration,
+    );
+    const audioStart = Number(audio.start_time) - Number(format.start_time);
+    const movieSeconds = Math.max(start + length, audioStart + Number(audio.duration));
     expect(timing.start).toBeCloseTo(start, 5);
     expect(timing.end).toBeCloseTo(start + length, 4);
-    expect(Math.abs(timing.movieSeconds! - Number(format.duration))).toBeLessThan(0.002);
+    expect(Math.abs(timing.movieSeconds! - movieSeconds)).toBeLessThan(0.002);
     expect(timing.source).not.toBe(file);
     const isolated = new Uint8Array(await timing.source.arrayBuffer());
     expect(isolated.length).toBe(bytes.length);
     expect(payload(isolated).equals(payload(bytes))).toBe(true);
     expect(Buffer.from(await file.arrayBuffer()).equals(bytes)).toBe(true);
     const pts = packets
+      .filter((p: { stream_index: number }) => p.stream_index === video.index)
       .map((p: { pts_time: string }) => Number(p.pts_time))
       .sort((a: number, b: number) => a - b);
     const cell = (time: number) =>
       pts.reduce((index: number, point: number, i: number) => (point <= time ? i : index), 0);
-    const count = Math.round(Number(format.duration) * 25);
+    const count = Math.round(movieSeconds * 25);
     const samples = Array.from({ length: count }, (_, i) => (i + 0.5) / 25 - 1e-6);
     const expected = samples.map((t) => cell(t + Number(format.start_time)));
     expect(samples.map((t) => cell(timing.originalAnchor!(t)))).toEqual(expected);

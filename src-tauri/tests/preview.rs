@@ -574,7 +574,9 @@ fn corrupt_hits_refresh_and_source_changes_cannot_reuse_stale_movies() {
     };
     let touch = |milliseconds| {
         let modified = SystemTime::UNIX_EPOCH + Duration::from_millis(milliseconds);
-        fs::File::open(&path)
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
             .unwrap()
             .set_modified(modified)
             .unwrap();

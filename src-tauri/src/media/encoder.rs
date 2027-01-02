@@ -11,6 +11,7 @@ use std::{
 pub(crate) enum H264Encoder {
     VideoToolbox,
     SystemSoftware,
+    MediaFoundation,
     X264,
 }
 
@@ -18,6 +19,7 @@ impl H264Encoder {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::VideoToolbox | Self::SystemSoftware => "h264_videotoolbox",
+            Self::MediaFoundation => "h264_mf",
             Self::X264 => "libx264",
         }
     }
@@ -26,8 +28,12 @@ impl H264Encoder {
         match self {
             Self::VideoToolbox => &["-allow_sw", "1"],
             Self::SystemSoftware => &["-require_sw", "1"],
-            Self::X264 => &[],
+            Self::MediaFoundation | Self::X264 => &[],
         }
+    }
+
+    pub(crate) fn hardware(self) -> bool {
+        matches!(self, Self::VideoToolbox | Self::MediaFoundation)
     }
 }
 
@@ -53,6 +59,10 @@ fn candidates(list: &str) -> Vec<H264Encoder> {
     if has("h264_videotoolbox") {
         encoders.extend([H264Encoder::VideoToolbox, H264Encoder::SystemSoftware]);
     }
+    // Packaged Windows builds ship an LGPL FFmpeg without libx264.
+    if has("h264_mf") {
+        encoders.push(H264Encoder::MediaFoundation);
+    }
     if has("libx264") {
         encoders.push(H264Encoder::X264);
     }
@@ -77,7 +87,7 @@ pub(super) fn encoder_error(message: &str) -> bool {
         {
             return true;
         }
-        ["h264_videotoolbox", "libx264"].into_iter().any(|codec| {
+        ["h264_videotoolbox", "h264_mf", "libx264"].into_iter().any(|codec| {
             line.starts_with(&format!("[{codec} @"))
                 || line.contains(&format!("Unknown encoder '{codec}'"))
                 || line.split_once("] ").is_some_and(|(context, error)| {
@@ -131,11 +141,15 @@ mod tests {
 
     const MAC: &str = " V....D h264_videotoolbox  VideoToolbox H.264 encoder";
     const BOTH: &str = " V....D libx264 H.264\n V....D h264_videotoolbox  VideoToolbox H.264";
+    const WINDOWS: &str = " V....D h264_mf  MediaFoundation H.264";
 
     #[test]
     fn no_phantom_x264_in_a_bundled_or_incomplete_toolchain() {
         assert_eq!(candidates(MAC), [VideoToolbox, SystemSoftware]);
         assert_eq!(candidates(BOTH), [VideoToolbox, SystemSoftware, X264]);
+        assert_eq!(candidates(WINDOWS), [MediaFoundation]);
+        assert!(MediaFoundation.hardware());
+        assert_eq!(MediaFoundation.name(), "h264_mf");
         let unavailable = candidates(" V....D libx264rgb  libx264 RGB");
         assert_eq!(
             try_candidates(&unavailable, |_| panic!()).unwrap_err().code,

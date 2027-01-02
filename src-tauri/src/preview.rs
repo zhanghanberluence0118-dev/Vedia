@@ -488,7 +488,11 @@ impl PreviewTask {
                     && valid_proxy(&file.path)
             }) {
                 check_source()?;
-                let _ = fs::File::open(&hit.path).and_then(|f| f.set_modified(SystemTime::now()));
+                // Windows rejects timestamp updates on a read-only handle.
+                let _ = fs::OpenOptions::new()
+                    .write(true)
+                    .open(&hit.path)
+                    .and_then(|file| file.set_modified(SystemTime::now()));
                 return Ok(PreviewProxy {
                     source_path: source.to_owned(),
                     preview_path: hit.path,
@@ -640,7 +644,9 @@ mod tests {
         assert_eq!(error.code, "preview_large");
         assert_eq!(cache_status(&dir).unwrap().files, LIMIT_FILES);
         // The first proxy was most recently played.
-        fs::File::open(&paths[0])
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&paths[0])
             .unwrap()
             .set_modified(SystemTime::now())
             .unwrap();

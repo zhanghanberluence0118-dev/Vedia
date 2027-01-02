@@ -258,7 +258,10 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
             ? {
                 project: snapshot,
                 label: "已收到文件",
-                run: () => markSaved(snapshot, null),
+                run: () => {
+                  markSaved(snapshot, null);
+                  void recovery.flush();
+                },
               }
             : undefined,
         );
@@ -272,6 +275,7 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
           return;
         }
         markSaved(snapshot, res.path);
+        await recovery.flush();
         showToast("success", "已保存到 " + res.path);
       }
     } catch (err) {

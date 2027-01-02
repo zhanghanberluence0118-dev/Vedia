@@ -139,7 +139,8 @@ impl Renderer<'_> {
             args.extend_from_slice(&first.color_options);
         }
         if self.encoder != H264Encoder::X264 {
-            // Avoid reordered timestamps clipping the last frame on macOS.
+            // Avoid reordered timestamps clipping the last frame on macOS
+            // and keep Media Foundation on a constant decode order.
             add(args, self.encoder.acceleration());
             add(args, &["-bf:v", "0", "-b:v", "8M"]);
         } else {

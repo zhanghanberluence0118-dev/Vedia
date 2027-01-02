@@ -24,7 +24,56 @@ pub(crate) fn source_stamp(path: &Path, meta: &fs::Metadata) -> std::io::Result<
         use std::os::unix::fs::MetadataExt;
         (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()).hash(&mut key);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // A replacement can keep the same name, length and write time. The
+        // creation time and file index change when that take is swapped in.
+        meta.creation_time().hash(&mut key);
+        windows_identity(path)?.hash(&mut key);
+    }
     Ok(key.finish())
+}
+
+#[cfg(windows)]
+fn windows_identity(path: &Path) -> std::io::Result<(u32, u64)> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[repr(C)]
+    struct Info {
+        attributes: u32,
+        creation: FileTime,
+        access: FileTime,
+        write: FileTime,
+        volume: u32,
+        size_high: u32,
+        size_low: u32,
+        links: u32,
+        index_high: u32,
+        index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(handle: *mut std::ffi::c_void, info: *mut Info) -> i32;
+    }
+    // FILE_READ_ATTRIBUTES, shared with readers and writers already holding the source.
+    let file = fs::OpenOptions::new()
+        .access_mode(0x0080)
+        .share_mode(0x0001 | 0x0002 | 0x0004)
+        .open(path)?;
+    let mut info = std::mem::MaybeUninit::<Info>::uninit();
+    // SAFETY: the handle stays open for this call, and Info matches
+    // BY_HANDLE_FILE_INFORMATION.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    let index = (u64::from(info.index_high) << 32) | u64::from(info.index_low);
+    Ok((info.volume, index))
 }
 
 pub(super) fn read_stamp(path: &Path) -> Option<u64> {

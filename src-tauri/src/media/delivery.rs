@@ -9,6 +9,42 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+// Command::spawn forks before CLOEXEC drops inherited descriptors. A sibling
+// thread's flock can therefore survive for a few milliseconds after that
+// thread closes its own handle. Retry only WouldBlock; a real second editor
+// still fails once the child has exec'd. Windows file locks are checked here
+// too, so a destination another window is holding stays untouched.
+fn lock_existing(file: &fs::File) -> Result<(), VediaError> {
+    let mut delay = 5;
+    for attempt in 0..8 {
+        match file.try_lock() {
+            Ok(()) => {
+                // Windows locks are mandatory: keeping one would block this
+                // process from reading the destination, and would stop the
+                // recheck from seeing another writer's change. A lock another
+                // editor still holds already failed above.
+                #[cfg(windows)]
+                {
+                    let _ = file.unlock();
+                }
+                return Ok(());
+            }
+            Err(fs::TryLockError::WouldBlock) if attempt < 7 => {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                delay = (delay * 2).min(40);
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(VediaError::new(
+                    "output_busy",
+                    "其他窗口正在使用该文件，请稍后重试或更换文件名。",
+                ));
+            }
+            Err(fs::TryLockError::Error(_)) => return Ok(()),
+        }
+    }
+    Ok(())
+}
+
 fn changed() -> VediaError {
     VediaError::new(
         "output_changed",
@@ -67,13 +103,7 @@ impl<'a> Target<'a> {
         }
         let stamp = source_stamp(path, &meta).map_err(failed)?;
         let file = fs::File::open(path).map_err(failed)?;
-        #[cfg(unix)]
-        if let Err(fs::TryLockError::WouldBlock) = file.try_lock() {
-            return Err(VediaError::new(
-                "output_busy",
-                "其他窗口正在使用该文件，请稍后重试或更换文件名。",
-            ));
-        }
+        lock_existing(&file)?;
         Ok(Self {
             path,
             existing: Some((stamp, file)),

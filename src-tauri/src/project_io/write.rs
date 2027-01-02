@@ -17,6 +17,37 @@ pub(super) fn version(data: &[u8]) -> u64 {
     h.finish()
 }
 
+fn lock_existing(file: &File) -> Result<(), VediaError> {
+    let mut delay = 5;
+    for attempt in 0..8 {
+        match file.try_lock() {
+            Ok(()) => {
+                // Windows locks are mandatory: keeping one would block the
+                // following read of this project, and would stop the publish
+                // recheck from seeing another writer's change. A lock another
+                // editor still holds already failed above.
+                #[cfg(windows)]
+                {
+                    let _ = file.unlock();
+                }
+                return Ok(());
+            }
+            Err(fs::TryLockError::WouldBlock) if attempt < 7 => {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                delay = (delay * 2).min(40);
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(VediaError::new(
+                    "project_busy",
+                    "其他窗口正在保存这个工程。请稍后重试或另存为新文件。",
+                ));
+            }
+            Err(fs::TryLockError::Error(_)) => return Ok(()),
+        }
+    }
+    Ok(())
+}
+
 fn changed() -> VediaError {
     VediaError::new(
         "project_changed",
@@ -139,13 +170,7 @@ impl<'a> Target<'a> {
         // volumes without advisory locks we still verify the bytes again
         // immediately before replacing the destination.
         let file = File::open(path).map_err(failed)?;
-        #[cfg(unix)]
-        if let Err(fs::TryLockError::WouldBlock) = file.try_lock() {
-            return Err(VediaError::new(
-                "project_busy",
-                "其他窗口正在保存这个工程。请稍后重试或另存为新文件。",
-            ));
-        }
+        lock_existing(&file)?;
         let unrelated = || {
             VediaError::new(
                 "existing_file",

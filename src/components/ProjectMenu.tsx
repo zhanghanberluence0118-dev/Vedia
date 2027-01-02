@@ -49,6 +49,7 @@ const panels = {
   board: () => import("./BoardImport"),
   media: async () => ({ default: (await import("./MediaManager")).MediaManager }),
   folders: async () => ({ default: (await import("./FolderImport")).FolderImport }),
+  pairing: async () => ({ default: (await import("./PairImport")).PairImport }),
   archive: async () => ({ default: (await import("./ArchiveDialog")).ArchiveDialog }),
 };
 export type Panel = keyof typeof panels;
@@ -179,6 +180,10 @@ function ProjectHome({
             <button onClick={importScript} disabled={busy}>
               <FileSpreadsheet />
               批量导分镜
+            </button>
+            <button onClick={() => open("pairing")} disabled={busy}>
+              <FolderTree />
+              音画配对导入
             </button>
             {desktop && (
               <button onClick={() => open("folders")} disabled={busy}>

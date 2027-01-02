@@ -331,6 +331,8 @@ fn marked_render_clamps_both_subtitles_and_rejects_empty_ranges() {
         )
     };
     fs::write(&out, b"original").unwrap();
+    let held = fs::File::open(&out).unwrap();
+    held.lock().unwrap();
     for (start, end) in [
         (-1, 500_000),
         (0, 4_000_001),
@@ -339,6 +341,8 @@ fn marked_render_clamps_both_subtitles_and_rejects_empty_ranges() {
     ] {
         assert_eq!(render(start, end).unwrap_err().code, "bad_range");
     }
+    assert_eq!(render(1_600_000, 2_480_000).unwrap_err().code, "output_busy");
+    drop(held);
     assert_eq!(fs::read(&out).unwrap(), b"original");
     let result = render(1_600_000, 2_480_000).unwrap();
     assert_eq!(result.duration_us, 880_000);
