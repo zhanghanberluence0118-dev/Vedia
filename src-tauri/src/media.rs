@@ -183,7 +183,7 @@ pub fn detect_toolchain() -> ToolchainStatus {
         ffmpeg_path: ffmpeg.map(|p| p.to_string_lossy().into_owned()),
         ffprobe_path: ffprobe.map(|p| p.to_string_lossy().into_owned()),
         video_encoder: encoder.map_or("不可用", H264Encoder::name).to_owned(),
-        hardware_accelerated: encoder == Some(H264Encoder::VideoToolbox),
+        hardware_accelerated: encoder.is_some_and(H264Encoder::hardware),
     }
 }
 

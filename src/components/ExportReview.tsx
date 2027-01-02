@@ -13,6 +13,7 @@ import {
 import type { ReviewItem } from "../lib/director";
 import { offlineIds } from "../lib/projectMedia";
 import { replacementFor } from "../lib/mediaManager";
+import { EXPORT_PRESETS, presetSize } from "../lib/presets";
 import { type Issue, requiredSourceLength, reviewEpisode } from "../lib/review";
 import { formatTimecode, frameUs } from "../lib/time";
 import { episodeLength, markedBounds } from "../lib/transport";
@@ -125,6 +126,7 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
   const mp4 = browser && container === "mp4";
   const [selection, selectRange] = useState(false);
   const [size, setSize] = useState(0);
+  const [preset, setPreset] = useState("project");
   const high = browser && size === 1920;
   const maxEdge = high ? 1920 : 1280;
   // Keep the source dimensions intact on the high preset. The renderer
@@ -273,11 +275,38 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
                   </p>
                 )}
                 <div className="delivery-field">
+                  <span>平台预设</span>
+                  <div className="delivery-size">
+                    <select
+                      value={preset}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setPreset(next);
+                        setSize(presetSize(project, next, browser));
+                      }}
+                      aria-label="导出预设"
+                    >
+                      {EXPORT_PRESETS.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown size={13} aria-hidden />
+                  </div>
+                  <output aria-label="预设说明">
+                    {EXPORT_PRESETS.find((item) => item.id === preset)?.platforms}
+                  </output>
+                </div>
+                <div className="delivery-field">
                   <span>尺寸</span>
                   <div className="delivery-size">
                     <select
                       value={size}
-                      onChange={(e) => setSize(+e.target.value)}
+                      onChange={(e) => {
+                        setPreset("project");
+                        setSize(+e.target.value);
+                      }}
                       aria-label="输出尺寸"
                     >
                       {web.offerHigh && <option value={1920}>高清</option>}

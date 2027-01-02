@@ -19,6 +19,7 @@ import { StartFrame } from "./StartFrame";
 import { ShotStill } from "./ShotReel";
 import { clearIdleMedia, syncMedia } from "./AudioClip";
 import { ProgramCutFrame } from "./ProgramCutFrame";
+import { SafeFrameOverlay } from "./SafeFrameOverlay";
 
 type Preview = ReturnType<typeof usePreviewMedia>;
 type Shot = AssembledShot;
@@ -316,7 +317,7 @@ export function MonitorCanvas({
         {!broken && (
           <>
             {grid && <div className="viewer-thirds" aria-label="三分构图参考线" />}
-            {guides && <div className="viewer-safe" aria-label="安全框" />}
+            {guides && <SafeFrameOverlay aspect={settings.aspect} />}
             {captions && shot?.subtitle_enabled && shot.dialogue_text.trim() && (
               <div className="viewer-captions">
                 <span>{shot.dialogue_text}</span>

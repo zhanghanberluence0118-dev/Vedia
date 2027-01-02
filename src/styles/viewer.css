@@ -141,18 +141,17 @@
   pointer-events: none;
   user-select: none;
 }
-.viewer-safe::before,
-.viewer-safe::after {
-  content: "";
+.viewer-safe-inset,
+.viewer-safe-band {
   position: absolute;
   border: 1px solid rgb(255 255 255 / 70%);
   box-shadow: 0 0 1px 1px rgb(0 0 0 / 22%);
 }
-.viewer-safe::before {
-  inset: 5%;
+.viewer-safe-inset[title^="标题"] {
+  border-style: dashed;
 }
-.viewer-safe::after {
-  inset: 10%;
+.viewer-safe-band {
+  background: rgb(255 214 10 / 12%);
   border-style: dashed;
 }
 .viewer-thirds {
