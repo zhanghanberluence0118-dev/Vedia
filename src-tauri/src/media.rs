@@ -387,8 +387,11 @@ pub fn render_mp4_range(
     let ffmpeg = resolve_binary("ffmpeg").ok_or_else(|| {
         VediaError::new("ffmpeg_missing", "找不到内置或系统 FFmpeg，无法导出 MP4。")
     })?;
-    let target = delivery::Target::prepare(project, output_path)?;
+    // Reject an impossible marked range before touching the destination lock.
+    // Parallel exports spawn FFmpeg, and fork can briefly inherit another
+    // thread's flock until exec closes it.
     let mut plan = graph::Plan::new(project, range)?;
+    let target = delivery::Target::prepare(project, output_path)?;
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent).map_err(|e| VediaError::io("创建导出目录", e))?;
     }
