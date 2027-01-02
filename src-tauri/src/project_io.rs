@@ -57,6 +57,7 @@ pub fn parse_script_into_scenes(raw: &str) -> Vec<Scene> {
             subtitle_enabled: !dialogue.trim().is_empty(),
             fallback_duration_us: 3_000_000,
             review_marks: Vec::new(),
+            transition_out: None,
         });
     };
 

@@ -71,7 +71,36 @@ function ShotText({ shot }: { shot: Shot }) {
           onChange={(e) => updateShotText(shot.id, { dialogue_text: e.target.value })}
         />
       </div>
+      <ShotTransition shot={shot} />
     </div>
+  );
+}
+
+function ShotTransition({ shot }: { shot: Shot }) {
+  const { updateShotTransition } = useWorkbenchStore.getState();
+  const kind = shot.transition_out?.kind ?? "none";
+  const duration = shot.transition_out?.duration_us ?? 300_000;
+  return (
+    <label className="take-transition">
+      接到下一镜
+      <select
+        aria-label="切点转场"
+        value={kind}
+        onChange={(e) => {
+          const next = e.target.value;
+          updateShotTransition(
+            shot.id,
+            next === "dissolve" || next === "fade_black"
+              ? { kind: next, duration_us: duration }
+              : null,
+          );
+        }}
+      >
+        <option value="none">硬切</option>
+        <option value="dissolve">叠化 0.3 秒</option>
+        <option value="fade_black">黑场 0.3 秒</option>
+      </select>
+    </label>
   );
 }
 

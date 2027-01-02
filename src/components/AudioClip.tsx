@@ -1,8 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { toPlayableUrl } from "../lib/api";
 import { envelope, musicDuration } from "../lib/audio";
-import { indexAssets, useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
-import type { AssembledShot, Asset, BgmClip, Take } from "../types/vedia";
+import { assembleEpisode, indexAssets, useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
+import type { AssembledShot, Asset, BgmClip, Project, Take } from "../types/vedia";
+import { duckGain, duckWindows, resolveDuckingDepth } from "../lib/ducking";
+
+function musicDuckGain(project: Project, timeUs: number) {
+  if (!project.settings.music_ducking) return 1;
+  return duckGain(
+    duckWindows(assembleEpisode(project)),
+    timeUs,
+    resolveDuckingDepth(project.settings.ducking_depth),
+  );
+}
 
 const lastTarget = new WeakMap<HTMLMediaElement, number>();
 
@@ -161,7 +171,11 @@ function Player({ cue, gain }: { cue: Cue | null; gain: number }) {
       return;
     }
     const fade = "timeline_start_us" in clip ? envelope(clip, duration, elapsed) : 1;
-    const volume = clip.muted ? 0 : clip.volume * gain * fade;
+    const duck =
+      "timeline_start_us" in clip
+        ? musicDuckGain(s.project, s.playheadUs)
+        : 1;
+    const volume = clip.muted ? 0 : clip.volume * gain * fade * duck;
     syncMedia(el, (clip.trim_in_us + elapsed) / 1e6, s.isPlaying, volume, s.playbackRate);
   }
   useLayoutEffect(() => {

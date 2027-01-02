@@ -23,6 +23,16 @@ pub struct ProjectSettings {
     pub aspect: String,
     pub fps: String,
     pub audio_sample_rate: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness_lufs: Option<i32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub music_ducking: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ducking_depth: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_style: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub burn_subtitles: bool,
 }
 
 impl Default for ProjectSettings {
@@ -33,6 +43,56 @@ impl Default for ProjectSettings {
             aspect: "9:16".to_string(),
             fps: "25/1".to_string(),
             audio_sample_rate: 48000,
+            loudness_lufs: None,
+            music_ducking: false,
+            ducking_depth: None,
+            subtitle_style: None,
+            burn_subtitles: false,
+        }
+    }
+}
+
+impl ProjectSettings {
+    pub fn loudness_target(&self) -> Option<i32> {
+        match self.loudness_lufs {
+            Some(-14) | Some(-16) => self.loudness_lufs,
+            _ => None,
+        }
+    }
+
+    pub fn ducking_depth(&self) -> f32 {
+        self.ducking_depth
+            .filter(|depth| depth.is_finite())
+            .unwrap_or(0.4)
+            .clamp(0.2, 0.7)
+    }
+
+    pub fn caption_style(&self) -> &str {
+        match self.subtitle_style.as_deref() {
+            Some("vertical_stroke" | "cinema_bottom" | "high_contrast" | "default") => {
+                self.subtitle_style.as_deref().unwrap_or("default")
+            }
+            _ => "default",
+        }
+    }
+
+    pub fn apply_aspect(&mut self, aspect: &str) {
+        match aspect {
+            "16:9" => {
+                self.width = 1920;
+                self.height = 1080;
+                self.aspect = "16:9".to_string();
+            }
+            "1:1" => {
+                self.width = 1080;
+                self.height = 1080;
+                self.aspect = "1:1".to_string();
+            }
+            _ => {
+                self.width = 1080;
+                self.height = 1920;
+                self.aspect = "9:16".to_string();
+            }
         }
     }
 }
@@ -127,6 +187,23 @@ pub struct Shot {
     pub subtitle_enabled: bool,
     #[serde(default = "default_shot_duration")]
     pub fallback_duration_us: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_out: Option<ShotTransition>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShotTransition {
+    pub kind: String,
+    pub duration_us: i64,
+}
+
+impl ShotTransition {
+    pub fn resolved(&self) -> Option<(&str, i64)> {
+        if self.kind != "dissolve" && self.kind != "fade_black" {
+            return None;
+        }
+        Some((self.kind.as_str(), self.duration_us.clamp(200_000, 500_000)))
+    }
 }
 
 fn default_true() -> bool {
@@ -220,6 +297,8 @@ pub struct AssembledShot {
     pub title: String,
     pub dialogue_text: String,
     pub subtitle_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_out: Option<ShotTransition>,
     pub timeline_start_us: i64,
     pub duration_us: i64,
     pub picture_take: Option<Take>,
@@ -313,6 +392,7 @@ impl Project {
                     title: shot.title.clone(),
                     dialogue_text: shot.dialogue_text.clone(),
                     subtitle_enabled: shot.subtitle_enabled,
+                    transition_out: shot.transition_out.clone(),
                     timeline_start_us: start,
                     duration_us,
                     picture_take: picture.cloned(),
@@ -323,28 +403,6 @@ impl Project {
             }
         }
         (out, cursor)
-    }
-}
-
-impl ProjectSettings {
-    pub fn apply_aspect(&mut self, aspect: &str) {
-        match aspect {
-            "16:9" => {
-                self.width = 1920;
-                self.height = 1080;
-                self.aspect = "16:9".to_string();
-            }
-            "1:1" => {
-                self.width = 1080;
-                self.height = 1080;
-                self.aspect = "1:1".to_string();
-            }
-            _ => {
-                self.width = 1080;
-                self.height = 1920;
-                self.aspect = "9:16".to_string();
-            }
-        }
     }
 }
 
@@ -387,6 +445,7 @@ impl Shot {
             subtitle_enabled: true,
             fallback_duration_us: 3_000_000,
             review_marks: Vec::new(),
+            transition_out: None,
         }
     }
 }

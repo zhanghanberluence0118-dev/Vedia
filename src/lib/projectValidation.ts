@@ -76,6 +76,19 @@ function settings(s: ProjectSettings) {
   positive(s.height, "工程画面高度");
   if (!Number.isSafeInteger(s.width * s.height)) invalid("工程画面尺寸", "像素数过大");
   positive(s.audio_sample_rate, "工程音频采样率");
+  if (s.loudness_lufs !== undefined && s.loudness_lufs !== null && s.loudness_lufs !== -14 && s.loudness_lufs !== -16)
+    invalid("工程响度", "请选择关闭、−14 LUFS 或 −16 LUFS");
+  if (s.music_ducking !== undefined) flag(s.music_ducking, "配乐闪避开关");
+  if (s.ducking_depth !== undefined) {
+    if (!Number.isFinite(s.ducking_depth) || s.ducking_depth < 0.2 || s.ducking_depth > 0.7)
+      invalid("配乐闪避深度", "应在 20% 到 70% 之间");
+  }
+  if (
+    s.subtitle_style !== undefined &&
+    !["default", "vertical_stroke", "cinema_bottom", "high_contrast"].includes(s.subtitle_style)
+  )
+    invalid("字幕样式", "请选择已提供的预设");
+  if (s.burn_subtitles !== undefined) flag(s.burn_subtitles, "字幕烧录开关");
   required(s.aspect, "工程画幅");
   const aspect = /^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)$/.exec(s.aspect.trim());
   if (!aspect || aspect.slice(1).some((part) => !Number.isFinite(+part) || +part <= 0))
@@ -185,6 +198,14 @@ function content(edit: CutContent, path: string, assets: Media) {
     text(shot.dialogue_text, where + " 的台词");
     flag(shot.subtitle_enabled, where + " 的字幕开关");
     time(shot.fallback_duration_us, where + " 的占位时长");
+    if (shot.transition_out !== undefined && shot.transition_out !== null) {
+      record(shot.transition_out, where + " 的转场");
+      if (!["dissolve", "fade_black"].includes(shot.transition_out.kind))
+        invalid(where, "转场类型无效");
+      time(shot.transition_out.duration_us, where + " 的转场时长");
+      if (shot.transition_out.duration_us < 200_000 || shot.transition_out.duration_us > 500_000)
+        invalid(where, "转场时长应在 0.2 秒到 0.5 秒之间");
+    }
     if (shot.review_marks !== undefined) rows(shot.review_marks, where + " · 批注", mark, markIds);
     const picture = track(shot, where, "picture");
     const voice = track(shot, where, "voice");

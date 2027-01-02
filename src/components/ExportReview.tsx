@@ -325,6 +325,37 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
                     {dimensions.width} × {dimensions.height}
                   </output>
                 </div>
+                <div className="delivery-field">
+                  <span>响度</span>
+                  <div className="delivery-size">
+                    <select
+                      aria-label="导出响度"
+                      value={project.settings.loudness_lufs ?? ""}
+                      onChange={(e) =>
+                        useWorkbenchStore.getState().updateProjectMeta({
+                          loudness_lufs: e.target.value ? (Number(e.target.value) as -14 | -16) : null,
+                        })
+                      }
+                    >
+                      <option value="">关闭</option>
+                      <option value="-14">−14 LUFS</option>
+                      <option value="-16">−16 LUFS</option>
+                    </select>
+                    <ChevronDown size={13} aria-hidden />
+                  </div>
+                </div>
+                <label className="delivery-caption">
+                  <input
+                    type="checkbox"
+                    aria-label="烧录字幕"
+                    checked={!!project.settings.burn_subtitles}
+                    onChange={(e) =>
+                      useWorkbenchStore.getState().updateProjectMeta({ burn_subtitles: e.target.checked })
+                    }
+                  />
+                  烧录字幕
+                  <span>默认仍附带 SRT</span>
+                </label>
                 <label className="delivery-caption">
                   <input
                     type="checkbox"

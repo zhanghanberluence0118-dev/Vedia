@@ -31,6 +31,10 @@ pub fn write_document(path: &Path, data: &[u8]) -> Result<(), VediaError> {
     Ok(())
 }
 
+pub(crate) fn subtitle_text(shots: &[AssembledShot]) -> String {
+    subtitles(shots)
+}
+
 fn subtitles(shots: &[AssembledShot]) -> String {
     let mut text = String::new();
     for (idx, shot) in shots

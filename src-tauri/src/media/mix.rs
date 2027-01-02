@@ -217,7 +217,7 @@ impl Analyzer<'_> {
             let mut graph = plan.sound(batches[0].clone());
             if graph.input_count() + plan.music.len() <= INPUT_LIMIT {
                 plan.add_music(&mut graph, 0..plan.music.len());
-                plan.finish_audio(&mut graph, plan.samples(), None);
+                plan.finish_audio_master(&mut graph, plan.samples(), None, true);
                 return self.pass(graph, frames, None, Output::Measure(meter));
             }
         }
@@ -227,6 +227,13 @@ impl Analyzer<'_> {
         let mut previous = Vec::new();
         if plan.has_clip_audio() {
             if !plan.music.is_empty() {
+                previous
+                    .try_reserve_exact(frames * BYTES_PER_FRAME)
+                    .map_err(|_| failed())?;
+            }
+            let master_later =
+                plan.music.is_empty() && plan.settings.loudness_target().is_some();
+            if master_later {
                 previous
                     .try_reserve_exact(frames * BYTES_PER_FRAME)
                     .map_err(|_| failed())?;
@@ -241,7 +248,7 @@ impl Analyzer<'_> {
                 let count = plan.batch_samples(&batch);
                 let mut graph = plan.sound(batch);
                 plan.finish_audio(&mut graph, count, None);
-                let output = if plan.music.is_empty() {
+                let output = if plan.music.is_empty() && !master_later {
                     Output::Measure(meter)
                 } else {
                     Output::Retain(&mut previous)
@@ -252,6 +259,21 @@ impl Analyzer<'_> {
                     None,
                     output,
                 )?;
+            }
+            if master_later {
+                let mut graph = Graph::audio_only();
+                let base = graph.input(vec![
+                    "-f".into(),
+                    "f32le".into(),
+                    "-ar".into(),
+                    plan.settings.audio_sample_rate.to_string(),
+                    "-ac".into(),
+                    "2".into(),
+                    "-i".into(),
+                    "pipe:0".into(),
+                ]);
+                plan.finish_audio_master(&mut graph, plan.samples(), Some(base), true);
+                return self.pass(graph, frames, Some(previous.as_slice()), Output::Measure(meter));
             }
         }
         for start in (0..plan.music.len()).step_by(INPUT_LIMIT - 2) {
@@ -274,7 +296,7 @@ impl Analyzer<'_> {
                 ])
             });
             plan.add_music(&mut graph, start..end);
-            plan.finish_audio(&mut graph, plan.samples(), base);
+            plan.finish_audio_master(&mut graph, plan.samples(), base, end == plan.music.len());
             if end == plan.music.len() {
                 return self.pass(graph, frames, input, Output::Measure(meter));
             }

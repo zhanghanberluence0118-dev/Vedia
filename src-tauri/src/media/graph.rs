@@ -34,6 +34,7 @@ struct Clip {
 pub(super) struct Plan<'a> {
     pub settings: &'a ProjectSettings,
     pub shots: Vec<AssembledShot>,
+    episode_shots: Vec<AssembledShot>,
     clips: Vec<Clip>,
     pub music: Vec<(&'a BgmClip, &'a Asset, i64)>,
     pub rate: String,
@@ -58,6 +59,7 @@ impl<'a> Plan<'a> {
         range: Option<RenderRange>,
         audio_only: bool,
     ) -> Result<Self, VediaError> {
+        let episode_shots = project.assemble_active_episode();
         let (mut shots, episode_us) =
             project.assemble_episode_range(range.map(|r| r.start_us..r.end_us));
         if episode_us == 0 {
@@ -200,6 +202,7 @@ impl<'a> Plan<'a> {
         Ok(Self {
             settings,
             shots,
+            episode_shots,
             clips,
             music,
             rate: ffmpeg_rate(&settings.fps),
@@ -281,7 +284,14 @@ impl<'a> Plan<'a> {
                     area = area.saturating_add(canvas.max(source));
                 }
             }
+            let dissolve_across = start > first
+                && self.shots[start - 1]
+                    .transition_out
+                    .as_ref()
+                    .and_then(crate::model::ShotTransition::resolved)
+                    .is_some();
             if start > first
+                && !dissolve_across
                 && (inputs + slots > INPUT_LIMIT
                     || pixels.saturating_add(area) > PIXEL_LIMIT
                     || end - first > SHOT_LIMIT)
@@ -327,6 +337,7 @@ impl<'a> Plan<'a> {
 
     fn tracks(&self, batch: Range<usize>, mut graph: Graph) -> Graph {
         let mut pictures = Vec::new();
+        let pictured = batch.clone();
         let first_sample = self.sample_at(self.shots[batch.start].timeline_start_us);
         let ProjectSettings {
             width,
@@ -420,12 +431,83 @@ impl<'a> Plan<'a> {
         // Single-frame concat inputs have no PTS interval. Use their known
         // output order, otherwise the CFR muxer drops consecutive short cuts.
         let (num, den) = parse_fps(&self.settings.fps);
-        graph.filters.push(format!(
-            "{}concat=n={}:v=1:a=0,settb=expr={den}/{num},setpts=N[vout]",
-            pictures.join(""),
-            pictures.len()
-        ));
+        self.join_pictures(&mut graph, &pictures, pictured, num, den);
         graph
+    }
+
+    fn join_pictures(
+        &self,
+        graph: &mut Graph,
+        pictures: &[String],
+        batch: Range<usize>,
+        num: i64,
+        den: i64,
+    ) {
+        if pictures.len() <= 1 {
+            if let Some(label) = pictures.first() {
+                graph
+                    .filters
+                    .push(format!("{label}settb=expr={den}/{num},setpts=N[vout]"));
+            }
+            return;
+        }
+        let pictured: Vec<usize> = batch
+            .clone()
+            .filter(|&i| self.clips[i].frames > 0)
+            .collect();
+        let mut current = pictures[0].clone();
+        for (offset, pair) in pictured.windows(2).enumerate() {
+            let left = pair[0];
+            let right = pair[1];
+            let next = pictures[offset + 1].clone();
+            let transition = self.shots[left].transition_out.as_ref().and_then(|item| {
+                super::finish::clamp_transition(
+                    &item.kind,
+                    item.duration_us,
+                    self.shots[left].duration_us,
+                    self.shots[right].duration_us,
+                )
+            });
+            // Only dissolve across a real cut that still belongs to both
+            // visible shots. Range clips keep the original cut clock.
+            let consecutive = right == left + 1;
+            if let (Some((kind, duration_us)), true) = (transition, consecutive) {
+                let half = super::finish::half_frames(duration_us, num, den);
+                let left_frames = self.clips[left].frames;
+                if half > 0 && left_frames > i128::from(half) {
+                    let fade = if kind == "fade_black" {
+                        "fadeblack"
+                    } else {
+                        "fade"
+                    };
+                    let seconds = (half * 2) as f64 * den as f64 / num as f64;
+                    let offset_s =
+                        (left_frames - i128::from(half)) as f64 * den as f64 / num as f64;
+                    let padded_left = format!("[vp{offset}l]");
+                    let padded_right = format!("[vp{offset}r]");
+                    let joined = format!("[vx{offset}]");
+                    graph.filters.push(format!(
+                        "{current}tpad=stop_mode=clone:stop={half}{padded_left}"
+                    ));
+                    graph.filters.push(format!(
+                        "{next}tpad=start_mode=clone:start={half}{padded_right}"
+                    ));
+                    graph.filters.push(format!(
+                        "{padded_left}{padded_right}xfade=transition={fade}:duration={seconds:.6}:offset={offset_s:.6}{joined}"
+                    ));
+                    current = joined;
+                    continue;
+                }
+            }
+            let joined = format!("[vc{offset}]");
+            graph
+                .filters
+                .push(format!("{current}{next}concat=n=2:v=1:a=0{joined}"));
+            current = joined;
+        }
+        graph
+            .filters
+            .push(format!("{current}settb=expr={den}/{num},setpts=N[vout]"));
     }
 
     pub fn add_music(&self, graph: &mut Graph, tracks: Range<usize>) {
@@ -455,7 +537,7 @@ impl<'a> Plan<'a> {
             ramps.push_str(&format!(
                 ",atrim=start_sample={from}:end_sample={to},asetpts=PTS-STARTPTS"
             ));
-            graph.audio(format!(
+            graph.music(format!(
                 "[{input}:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={:.6},aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo{ramps},adelay={delay}S:all=1",
                 us_to_ffmpeg(bgm.trim_in_us), us_to_ffmpeg(bgm.trim_in_us + duration), bgm.volume
             ));
@@ -463,6 +545,16 @@ impl<'a> Plan<'a> {
     }
 
     pub fn finish_audio(&self, graph: &mut Graph, samples: i128, base_input: Option<usize>) {
+        self.finish_audio_master(graph, samples, base_input, false);
+    }
+
+    pub fn finish_audio_master(
+        &self,
+        graph: &mut Graph,
+        samples: i128,
+        base_input: Option<usize>,
+        master: bool,
+    ) {
         let sample_rate = self.settings.audio_sample_rate;
         let base = match base_input {
             Some(input) => format!("[{input}:a:0]aformat=sample_fmts=fltp:channel_layouts=stereo"),
@@ -471,14 +563,59 @@ impl<'a> Plan<'a> {
         graph.filters.push(format!(
             "{base},atrim=end_sample={samples},asetpts=N/SR/TB[abase]"
         ));
-        if graph.audio_labels.is_empty() {
-            graph.filters.push("[abase]anull[aout]".into());
+        let mix = |graph: &mut Graph, base: &str, labels: &[String], out: &str| {
+            if labels.is_empty() {
+                graph.filters.push(format!("{base}anull{out}"));
+            } else {
+                graph.filters.push(format!(
+                    "{base}{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0{out}",
+                    labels.join(""),
+                    labels.len() + 1
+                ));
+            }
+        };
+        let dialogue_labels = graph.audio_labels.clone();
+        let music_labels = graph.music_labels.clone();
+        mix(graph, "[abase]", &dialogue_labels, "[dialogue]");
+        if music_labels.is_empty() {
+            graph.filters.push("[dialogue]anull[amixed]".into());
         } else {
             graph.filters.push(format!(
-                "[abase]{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[aout]",
-                graph.audio_labels.join(""),
-                graph.audio_labels.len() + 1
+                "anullsrc=channel_layout=stereo:sample_rate={sample_rate},atrim=end_sample={samples},asetpts=N/SR/TB[musicbase]"
             ));
+            graph.filters.push(format!(
+                "[musicbase]{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[musicraw]",
+                music_labels.join(""),
+                music_labels.len() + 1
+            ));
+            if master && self.settings.music_ducking {
+                let windows = super::finish::duck_windows(&self.episode_shots);
+                let expr = super::finish::duck_volume(
+                    &windows,
+                    self.range.start_us,
+                    self.settings.ducking_depth(),
+                );
+                graph
+                    .filters
+                    .push(format!("[musicraw]volume='{expr}':eval=frame[music]"));
+            } else {
+                graph.filters.push("[musicraw]anull[music]".into());
+            }
+            graph.filters.push(
+                "[dialogue][music]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[amixed]"
+                    .into(),
+            );
+        }
+        if master {
+            if let Some(filter) = super::finish::loudnorm_filter(self.settings, samples) {
+                graph
+                    .filters
+                    .push(format!("[amixed]{filter}[aout]"));
+            } else {
+                graph.filters.push("[amixed]anull[aout]".into());
+            }
+        } else {
+            graph.filters.push("[amixed]anull[aout]".into());
         }
     }
 }
@@ -489,6 +626,7 @@ pub(super) struct Graph {
     inputs: Vec<Vec<String>>,
     filters: Vec<String>,
     audio_labels: Vec<String>,
+    music_labels: Vec<String>,
 }
 
 impl Graph {
@@ -528,6 +666,12 @@ impl Graph {
         let label = format!("[a{}]", self.audio_labels.len());
         self.filters.push(format!("{filter}{label}"));
         self.audio_labels.push(label);
+    }
+
+    fn music(&mut self, filter: String) {
+        let label = format!("[m{}]", self.music_labels.len());
+        self.filters.push(format!("{filter}{label}"));
+        self.music_labels.push(label);
     }
 
     pub fn input_count(&self) -> usize {

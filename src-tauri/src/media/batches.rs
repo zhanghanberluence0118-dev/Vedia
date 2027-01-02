@@ -176,7 +176,7 @@ impl Renderer<'_> {
             let mut graph = plan.pictures(batches[0].clone());
             if graph.input_count() + plan.music.len() <= INPUT_LIMIT {
                 plan.add_music(&mut graph, 0..plan.music.len());
-                plan.finish_audio(&mut graph, plan.samples(), None);
+                plan.finish_audio_master(&mut graph, plan.samples(), None, true);
                 let mut args = defaults(true);
                 let script = graph.append_to(&mut args, false);
                 add(&mut args, &["-map", "[vout]"]);
@@ -348,7 +348,7 @@ impl Renderer<'_> {
             plan.sources
                 .verify_inputs(plan.music[start..end].iter().map(|&(_, asset, _)| asset))?;
             plan.add_music(&mut graph, start..end);
-            plan.finish_audio(&mut graph, plan.samples(), base);
+            plan.finish_audio_master(&mut graph, plan.samples(), base, final_pass);
             let mut args = defaults(true);
             let script = graph.append_to(&mut args, true);
             if final_pass {

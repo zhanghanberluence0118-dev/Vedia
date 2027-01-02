@@ -56,10 +56,52 @@ export async function cameraPreview(
         hasAudio: true,
       },
       samples,
-      pictures: [{ asset, frames, sourceFrame: 0, sourceEndUs: durationUs, requiredEndUs: durationUs }],
-      sounds: [
-        { asset, start: 0, from: 0, volume: 1, samples, elapsed: 0, total: samples, head: 0, tail: 0 },
+      pictures: [
+        {
+          asset,
+          frames,
+          sourceFrame: 0,
+          sourceEndUs: durationUs,
+          requiredEndUs: durationUs,
+          startUs: 0,
+          durationUs,
+          shotIndex: 0,
+          dialogue: "",
+          subtitle: false,
+        },
       ],
+      sounds: [
+        {
+          asset,
+          start: 0,
+          from: 0,
+          volume: 1,
+          samples,
+          elapsed: 0,
+          total: samples,
+          head: 0,
+          tail: 0,
+          music: false,
+        },
+      ],
+      startUs: 0,
+      project: {
+        schema_version: 2,
+        id: "preview",
+        name: "",
+        created_at: new Date(0).toISOString(),
+        updated_at: new Date(0).toISOString(),
+        settings: {
+          width,
+          height,
+          aspect: "9:16",
+          fps: "25/1",
+          audio_sample_rate: sampleRate,
+        },
+        assets: [asset],
+        episodes: [],
+        active_episode_id: "",
+      },
     };
     await job.prepare(timeline, () => file);
     const sound = await renderSound(timeline, job);
