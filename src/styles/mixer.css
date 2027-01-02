@@ -285,6 +285,44 @@
   font-size: 11.5px;
   overflow-wrap: anywhere;
 }
+.mix-meters {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+.mix-meter {
+  display: grid;
+  grid-template-columns: 36px 1fr;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.mix-meter i {
+  display: block;
+  height: 4px;
+  transform-origin: left center;
+  background: var(--success);
+  border-radius: 99px;
+}
+.mix-finish {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 10px;
+  font-size: 12px;
+}
+.mix-finish label,
+.mix-duck {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mix-finish select,
+.mix-finish input[type="range"] {
+  min-width: 0;
+  flex: 1;
+}
 .mix-hint {
   color: var(--muted);
 }

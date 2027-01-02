@@ -57,6 +57,11 @@ export interface RenderPicture {
   sourceEndUs: number;
   requiredEndUs: number;
   frames: number;
+  startUs: number;
+  durationUs: number;
+  shotIndex: number;
+  dialogue: string;
+  subtitle: boolean;
 }
 
 export interface RenderSound {
@@ -69,6 +74,7 @@ export interface RenderSound {
   total: number;
   head: number;
   tail: number;
+  music: boolean;
 }
 
 export interface RenderTimeline {
@@ -76,6 +82,8 @@ export interface RenderTimeline {
   pictures: RenderPicture[];
   sounds: RenderSound[];
   samples: number;
+  startUs: number;
+  project?: Project;
 }
 
 // Round absolute boundaries first. A marked excerpt then uses the exact
@@ -126,7 +134,7 @@ export function buildRenderTimeline(
   const sounds: RenderSound[] = [];
   let placeholderCount = 0;
 
-  function mix(asset: Asset, take: Take | BgmClip, at: number, duration: number) {
+  function mix(asset: Asset, take: Take | BgmClip, at: number, duration: number, music = false) {
     if (take.muted || !take.volume || !asset.has_audio) return;
     const begin = sampleAt(at);
     const start = Math.max(begin, origin);
@@ -150,10 +158,11 @@ export function buildRenderTimeline(
       total: sampleAt(duration),
       head: sampleAt(head),
       tail: sampleAt(tail),
+      music,
     });
   }
 
-  for (const shot of shots) {
+  for (const [shotIndex, shot] of shots.entries()) {
     const at = shot.timeline_start_us;
     const until = at + shot.duration_us;
     if (until <= startUs || at >= endUs) continue;
@@ -176,6 +185,11 @@ export function buildRenderTimeline(
           ? Math.min(take.trim_out_us, take.trim_in_us + (Math.min(endUs, until) - at))
           : 0,
         frames: count,
+        startUs: at,
+        durationUs: shot.duration_us,
+        shotIndex,
+        dialogue: shot.dialogue_text,
+        subtitle: shot.subtitle_enabled,
       });
     }
     if (picture && take) mix(picture, take, at, shot.duration_us);
@@ -184,7 +198,7 @@ export function buildRenderTimeline(
   }
   const assets = indexAssets(project.assets);
   for (const cue of ep.bgm_clips)
-    mix(assets.get(cue.asset_id)!, cue, cue.timeline_start_us, musicDuration(cue, length));
+    mix(assets.get(cue.asset_id)!, cue, cue.timeline_start_us, musicDuration(cue, length), true);
   if (sounds.reduce((n, cue) => n + cue.samples, 0) > 1800 * sampleRate)
     throw new Error("重叠的音轨过多，请缩短选段或使用桌面版。");
   return {
@@ -192,6 +206,8 @@ export function buildRenderTimeline(
     pictures,
     sounds,
     samples,
+    startUs,
+    project,
   };
 }
 

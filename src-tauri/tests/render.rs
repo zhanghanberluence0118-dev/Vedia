@@ -367,3 +367,78 @@ fn marked_render_clamps_both_subtitles_and_rejects_empty_ranges() {
     assert!(probe.status.success());
     assert_eq!(String::from_utf8(probe.stdout).unwrap().trim(), "22");
 }
+
+#[test]
+fn dissolve_and_loudness_keep_the_episode_clock_and_sidecar() {
+    let tmp = Temp(std::env::temp_dir().join(format!("Vedia 包装 {}", new_id())));
+    fs::create_dir_all(&tmp.0).unwrap();
+    let ffmpeg = resolve_binary("ffmpeg").expect("requires FFmpeg on PATH");
+    let video = tmp.0.join("a.mp4");
+    let tone = tmp.0.join("v.wav");
+    for (src, path) in [
+        ("testsrc2=s=320x180:d=2:r=25", &video),
+        ("sine=f=440:d=2:r=48000", &tone),
+    ] {
+        let mut cmd = Command::new(&ffmpeg);
+        cmd.args(["-v", "error", "-f", "lavfi", "-i", src]);
+        if path == &video {
+            cmd.args(["-c:v", "mpeg4"]);
+        }
+        assert!(cmd.arg(path).status().unwrap().success());
+    }
+    let picture = probe_asset(&video, &tmp.0).unwrap();
+    let audio = probe_asset(&tone, &tmp.0).unwrap();
+    let mut project = Project::new("包装时钟", "16:9", "25/1");
+    project.settings.width = 320;
+    project.settings.height = 180;
+    project.settings.loudness_lufs = Some(-16);
+    project.settings.music_ducking = true;
+    let take = |asset: &str, end| Take {
+        id: new_id(),
+        asset_id: asset.into(),
+        label: "v1".into(),
+        trim_in_us: 0,
+        trim_out_us: end,
+        volume: 1.0,
+        muted: false,
+        rating: TakeRating::Normal,
+        note: String::new(),
+        created_at: String::new(),
+    };
+    let shots = &mut project.episodes[0].scenes[0].shots;
+    shots.push(Shot::new(2, "第二镜"));
+    for shot in shots.iter_mut() {
+        let pic = take(&picture.id, 1_000_000);
+        shot.active_picture_id = Some(pic.id.clone());
+        shot.picture_takes.push(pic);
+        let voice = take(&audio.id, 1_000_000);
+        shot.active_voice_id = Some(voice.id.clone());
+        shot.voice_takes.push(voice);
+        shot.dialogue_text = shot.title.clone();
+    }
+    shots[0].transition_out = Some(vedia_lib::model::ShotTransition {
+        kind: "dissolve".into(),
+        duration_us: 300_000,
+    });
+    project.assets = vec![picture, audio];
+    let out = tmp.0.join("成片.mp4");
+    let result = export_mp4(&project, &out).unwrap();
+    assert_eq!(result.duration_us, 2_000_000);
+    assert!(result.srt_path.is_some());
+    let probe = Command::new(resolve_binary("ffprobe").unwrap())
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=nb_frames",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(probe.status.success());
+    assert_eq!(String::from_utf8(probe.stdout).unwrap().trim(), "50");
+}

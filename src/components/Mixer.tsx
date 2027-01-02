@@ -6,6 +6,9 @@ import { peakLabel } from "../lib/mixAnalysis";
 import { assembleEpisode, useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
 import type { AssembledShot, BgmClip } from "../types/vedia";
 import { MixCheck } from "./MixCheck";
+import { LevelMeter } from "./LevelMeter";
+import { LOUDNESS_TARGETS, resolveLoudnessTarget } from "../lib/loudness";
+import { DEFAULT_DUCKING_DEPTH, resolveDuckingDepth } from "../lib/ducking";
 import "../styles/mixer.css";
 
 const labels = { picture: "原声", voice: "配音", music: "配乐" } as const;
@@ -146,6 +149,8 @@ export function Mixer({ shot, music, totalUs, gain, solo, setSolo }: MixerProps)
               </button>
             ))}
           </div>
+          <LevelMeter music={music} totalUs={totalUs} />
+          <MixFinish />
           <div className="mix-channels">
             {(["picture", "voice"] as const).map((bus) => {
               const take = bus === "picture" ? shot?.picture_take : shot?.voice_take;
@@ -193,6 +198,59 @@ export function Mixer({ shot, music, totalUs, gain, solo, setSolo }: MixerProps)
           </p>
         </section>
       )}
+    </div>
+  );
+}
+
+function MixFinish() {
+  const settings = useStore((s) => s.project.settings);
+  const { updateProjectMeta } = useStore.getState();
+  const target = resolveLoudnessTarget(settings.loudness_lufs);
+  const ducking = !!settings.music_ducking;
+  const depth = resolveDuckingDepth(settings.ducking_depth ?? DEFAULT_DUCKING_DEPTH);
+  return (
+    <div className="mix-finish">
+      <label>
+        响度
+        <select
+          aria-label="目标响度"
+          value={target ?? ""}
+          onChange={(e) =>
+            updateProjectMeta({
+              loudness_lufs: e.target.value ? (Number(e.target.value) as -14 | -16) : null,
+            })
+          }
+        >
+          <option value="">关闭</option>
+          {LOUDNESS_TARGETS.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="mix-duck">
+        <input
+          type="checkbox"
+          aria-label="配乐闪避"
+          checked={ducking}
+          onChange={(e) => updateProjectMeta({ music_ducking: e.target.checked })}
+        />
+        配乐闪避
+      </label>
+      <label>
+        压低深度
+        <input
+          type="range"
+          aria-label="闪避深度"
+          min="0.2"
+          max="0.7"
+          step="0.05"
+          disabled={!ducking}
+          value={depth}
+          onChange={(e) => updateProjectMeta({ ducking_depth: e.currentTarget.valueAsNumber })}
+        />
+      </label>
     </div>
   );
 }

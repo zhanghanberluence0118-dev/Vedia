@@ -4,6 +4,7 @@ mod capture;
 mod delivery;
 mod details;
 mod encoder;
+mod finish;
 pub(crate) mod geometry;
 mod graph;
 pub(crate) mod interchange;
@@ -22,7 +23,7 @@ pub use mix::{analyze_mix, MixAnalysis};
 pub(crate) use sources::source_stamp;
 
 use crate::error::VediaError;
-use crate::model::{Asset, AssetKind, Project};
+use crate::model::{AssembledShot, Asset, AssetKind, Project};
 use crate::timeutil::new_id;
 use serde::Serialize;
 use std::fs;
@@ -471,6 +472,9 @@ pub fn render_mp4_range(
         plan.sources.verify(cancel)?;
         target.check(cancel)
     })?;
+    if project.settings.burn_subtitles {
+        let _ = burn_sidecar(&ffmpeg, &stage, &plan.shots, project, cancel);
+    }
     let sidecar = crate::documents::with_sidecar(output_path, &plan.shots, Some(project), || {
         target.publish(&stage, cancel)
     });
@@ -489,6 +493,67 @@ pub fn render_mp4_range(
 
 fn cancelled() -> VediaError {
     VediaError::new("cancelled", "已取消导出，原文件未更改。")
+}
+
+/// Optional burn-in. Missing libass or a failed overlay leaves the hard picture
+/// untouched so sidecar SRT delivery still succeeds.
+fn burn_sidecar(
+    ffmpeg: &Path,
+    stage: &Path,
+    shots: &[AssembledShot],
+    project: &Project,
+    cancel: &AtomicBool,
+) -> Result<(), VediaError> {
+    let text = crate::documents::subtitle_text(shots);
+    if text.is_empty() {
+        return Ok(());
+    }
+    let srt = stage.with_extension("srt");
+    fs::write(&srt, text).map_err(|e| VediaError::io("写入烧录字幕", e))?;
+    let burned = stage.with_file_name(format!(".vedia-burn-{}.mp4", new_id()));
+    let style = match project.settings.caption_style() {
+        "vertical_stroke" => "FontSize=28,Outline=3,PrimaryColour=&H00FFFFFF,OutlineColour=&H00111111",
+        "cinema_bottom" => "FontSize=16,Outline=1,PrimaryColour=&H00EAF1F4,OutlineColour=&H00000000",
+        "high_contrast" => "FontSize=22,BorderStyle=3,PrimaryColour=&H00111111,BackColour=&H00F4F7F7",
+        _ => "FontSize=20,Outline=2,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000",
+    };
+    let escaped = srt
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace(':', "\\:")
+        .replace('\'', "\\'");
+    let args = vec![
+        "-nostdin".into(),
+        "-hide_banner".into(),
+        "-v".into(),
+        "error".into(),
+        "-i".into(),
+        stage.to_string_lossy().into_owned(),
+        "-vf".into(),
+        format!("subtitles='{escaped}':force_style='{style}'"),
+        "-c:a".into(),
+        "copy".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        burned.to_string_lossy().into_owned(),
+    ];
+    let burned_ok = run_encoder(ffmpeg, &args, None, 0, || {
+        if cancel.load(Ordering::Acquire) {
+            Err(cancelled())
+        } else {
+            Ok(())
+        }
+    }, &|_| {})
+    .is_ok();
+    let _ = fs::remove_file(&srt);
+    if burned_ok && burned.is_file() {
+        fs::rename(&burned, stage).map_err(|e| VediaError::io("替换烧录成片", e))?;
+    } else {
+        let _ = fs::remove_file(&burned);
+    }
+    Ok(())
 }
 
 pub(crate) fn run_encoder(

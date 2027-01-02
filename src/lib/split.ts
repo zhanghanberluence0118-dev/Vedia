@@ -30,6 +30,7 @@ function assembled(source: AssembledShot, shot: Shot, start: number): AssembledS
     picture_take: picture,
     voice_take: voice,
     review_marks: shot.review_marks ?? [],
+    transition_out: shot.transition_out ?? null,
   };
 }
 
@@ -110,6 +111,7 @@ export function retainPiece(
     active_voice_id: source.active_voice_id ? (ids.get(source.active_voice_id) ?? null) : null,
     fallback_duration_us: length,
     review_marks: [],
+    transition_out: end === row.duration_us ? source.transition_out : undefined,
   };
   const next = assembled(row, shot, row.timeline_start_us + start);
   if (next.duration_us !== length) return { error: "素材时长不足，请检查镜头裁剪范围" };
@@ -238,6 +240,7 @@ export function joinAt(
     fallback_duration_us:
       a.picture_take || a.voice_take ? left.fallback_duration_us : a.duration_us + b.duration_us,
     review_marks: [...a.review_marks],
+    transition_out: right.transition_out,
   };
   const merged = assembled(a, shot, a.timeline_start_us);
   if (merged.duration_us !== a.duration_us + b.duration_us)

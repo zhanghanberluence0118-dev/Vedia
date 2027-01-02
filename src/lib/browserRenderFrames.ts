@@ -9,6 +9,7 @@ import {
   matchesRelativePts,
 } from "./browserRenderMedia";
 import type { BrowserRenderPlan, RenderTimeline } from "./browserRenderPlan";
+import { captureHold, packageFrame } from "./browserRenderPackage";
 import { pictureTiming, type FrameAnchor } from "./browserRenderTiming";
 
 export interface PicturePacket {
@@ -148,8 +149,11 @@ export async function renderPictures(
   let index = 0;
   const first = plan.hasAudio ? 25 : 5;
   const keyInterval = Math.max(1, Math.round(fps));
+  let hold: CanvasRenderingContext2D | null = null;
   async function encode(cut: boolean) {
     await job.ready(encoder);
+    packageFrame(ctx!, timeline, index, hold);
+    if (cut) hold = captureHold(ctx!);
     const timestamp = at(index);
     const frame = new VideoFrame(canvas, { timestamp, duration: at(index + 1) - timestamp });
     try {

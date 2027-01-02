@@ -137,6 +137,29 @@ export function PreviewStage({
       run: toggleCaptions,
     },
   ];
+  const captionStyle = project.settings.subtitle_style ?? "default";
+  options.push(
+    {
+      label: "字幕 · 默认描边",
+      icon: captionStyle === "default" ? Check : Captions,
+      run: () => useStore.getState().updateProjectMeta({ subtitle_style: "default" }),
+    },
+    {
+      label: "字幕 · 竖屏大字描边",
+      icon: captionStyle === "vertical_stroke" ? Check : Captions,
+      run: () => useStore.getState().updateProjectMeta({ subtitle_style: "vertical_stroke" }),
+    },
+    {
+      label: "字幕 · 电影底部细字",
+      icon: captionStyle === "cinema_bottom" ? Check : Captions,
+      run: () => useStore.getState().updateProjectMeta({ subtitle_style: "cinema_bottom" }),
+    },
+    {
+      label: "字幕 · 高对比白底黑字",
+      icon: captionStyle === "high_contrast" ? Check : Captions,
+      run: () => useStore.getState().updateProjectMeta({ subtitle_style: "high_contrast" }),
+    },
+  );
   if (preview.canPrepare) {
     const original = preview.status === "proxy" || preview.status === "preparing";
     options.push({

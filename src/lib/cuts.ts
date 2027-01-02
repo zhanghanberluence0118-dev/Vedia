@@ -210,6 +210,8 @@ function compareShots(a: CutIndex, b: CutIndex, changes: Change[]) {
       details.push("台词 " + (x.dialogue_text || "无") + " → " + (y.dialogue_text || "无"));
     if (x.subtitle_enabled !== y.subtitle_enabled)
       details.push(y.subtitle_enabled ? "启用字幕" : "关闭字幕");
+    if ((x.transition_out?.kind ?? null) !== (y.transition_out?.kind ?? null))
+      details.push("切点转场变化");
     if (from.length !== to.length)
       details.push("时长 " + formatTimecode(from.length) + " → " + formatTimecode(to.length));
     else if (x.fallback_duration_us !== y.fallback_duration_us) details.push("默认时长变化");

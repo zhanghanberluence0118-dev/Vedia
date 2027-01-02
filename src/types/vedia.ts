@@ -1,5 +1,13 @@
 export type AssetKind = "video" | "audio" | "image";
 export type TakeRating = "starred" | "normal" | "rejected";
+export type LoudnessTarget = -14 | -16;
+export type SubtitleStyle = "default" | "vertical_stroke" | "cinema_bottom" | "high_contrast";
+export type TransitionKind = "dissolve" | "fade_black";
+
+export interface ShotTransition {
+  kind: TransitionKind;
+  duration_us: number;
+}
 
 export interface ProjectSettings {
   width: number;
@@ -7,6 +15,14 @@ export interface ProjectSettings {
   aspect: string;
   fps: string;
   audio_sample_rate: number;
+  /** Integrated loudness target. Absent or null keeps the mixed levels. */
+  loudness_lufs?: LoudnessTarget | null;
+  music_ducking?: boolean;
+  /** Fraction of music level removed while dialogue is present. */
+  ducking_depth?: number;
+  subtitle_style?: SubtitleStyle;
+  /** Optional burn-in. Default delivery stays sidecar SRT. */
+  burn_subtitles?: boolean;
 }
 
 export interface Asset {
@@ -60,6 +76,8 @@ export interface Shot {
   active_voice_id: string | null;
   subtitle_enabled: boolean;
   fallback_duration_us: number;
+  /** Outgoing cut after this shot. Duration stays on the existing clock. */
+  transition_out?: ShotTransition | null;
 }
 
 export interface Scene {
@@ -121,6 +139,7 @@ export interface AssembledShot {
   title: string;
   dialogue_text: string;
   subtitle_enabled: boolean;
+  transition_out?: ShotTransition | null;
   timeline_start_us: number;
   duration_us: number;
   picture_take: Take | null;

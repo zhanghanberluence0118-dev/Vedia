@@ -518,6 +518,14 @@
   background: var(--ink);
 }
 
+.take-transition {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+}
 .take-script {
   flex: 1;
   min-height: 0;

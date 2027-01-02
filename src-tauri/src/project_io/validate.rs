@@ -81,6 +81,24 @@ pub(crate) fn project(p: &Project) -> Result<(), VediaError> {
     if s.audio_sample_rate == 0 {
         return Err(invalid("工程音频", "采样率不能为零"));
     }
+    if let Some(target) = s.loudness_lufs {
+        if target != -14 && target != -16 {
+            return Err(invalid("工程响度", "请选择关闭、−14 LUFS 或 −16 LUFS"));
+        }
+    }
+    if let Some(depth) = s.ducking_depth {
+        if !depth.is_finite() || !(0.2..=0.7).contains(&depth) {
+            return Err(invalid("配乐闪避深度", "应在 20% 到 70% 之间"));
+        }
+    }
+    if let Some(style) = s.subtitle_style.as_deref() {
+        if !matches!(
+            style,
+            "default" | "vertical_stroke" | "cinema_bottom" | "high_contrast"
+        ) {
+            return Err(invalid("字幕样式", "请选择已提供的预设"));
+        }
+    }
     let mut media = Media::new();
     for (i, asset) in p.assets.iter().enumerate() {
         let place = format!("第 {} 项素材", i + 1);
@@ -166,6 +184,16 @@ fn content<'a>(
             unique(&mut shot_ids, &shot.id, &shot_at)?;
             if !time(shot.fallback_duration_us) {
                 return Err(invalid(&shot_at, "占位时长无效"));
+            }
+            if let Some(transition) = &shot.transition_out {
+                if transition.kind != "dissolve" && transition.kind != "fade_black" {
+                    return Err(invalid(&shot_at, "转场类型无效"));
+                }
+                if !time(transition.duration_us)
+                    || !(200_000..=500_000).contains(&transition.duration_us)
+                {
+                    return Err(invalid(&shot_at, "转场时长应在 0.2 秒到 0.5 秒之间"));
+                }
             }
             let mut track = |takes: &'a [Take], active: Option<&str>, sound: bool| {
                 let kind = if sound { "配音" } else { "画面" };

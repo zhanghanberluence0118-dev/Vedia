@@ -20,6 +20,7 @@ import { ShotStill } from "./ShotReel";
 import { clearIdleMedia, syncMedia } from "./AudioClip";
 import { ProgramCutFrame } from "./ProgramCutFrame";
 import { SafeFrameOverlay } from "./SafeFrameOverlay";
+import { TransitionLayer } from "./TransitionLayer";
 
 type Preview = ReturnType<typeof usePreviewMedia>;
 type Shot = AssembledShot;
@@ -313,13 +314,17 @@ export function MonitorCanvas({
                 />
               )
             : !broken && (starter && shot ? <StartFrame shot={shot} /> : <EmptyFrame shot={shot} />)}
+          <TransitionLayer shot={shot} />
         </div>
         {!broken && (
           <>
             {grid && <div className="viewer-thirds" aria-label="三分构图参考线" />}
             {guides && <SafeFrameOverlay aspect={settings.aspect} />}
             {captions && shot?.subtitle_enabled && shot.dialogue_text.trim() && (
-              <div className="viewer-captions">
+              <div
+                className="viewer-captions"
+                data-style={settings.subtitle_style && settings.subtitle_style !== "default" ? settings.subtitle_style : undefined}
+              >
                 <span>{shot.dialogue_text}</span>
               </div>
             )}

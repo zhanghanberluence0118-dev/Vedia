@@ -2,6 +2,7 @@ import type { Asset } from "../types/vedia";
 import { copyDescription, maxEncodedBytes, type RenderJob } from "./browserRenderJob";
 import { withMedia } from "./browserRenderMedia";
 import { pcmReader, type SoundReader } from "./browserRenderPcm";
+import { finishBrowserMix } from "./mixFinish";
 import { maxAudioUs, sampleRate, type RenderSound, type RenderTimeline } from "./browserRenderPlan";
 import { cameraClock, packetSamples, soundOrigin } from "./browserRenderSoundTime";
 import type { OpusTrack } from "./browserRenderWebm";
@@ -73,6 +74,8 @@ export async function mix(timeline: RenderTimeline, job: RenderJob) {
   const context = new OfflineAudioContext(2, 1, sampleRate);
   const left = new Float32Array(timeline.samples);
   const right = new Float32Array(timeline.samples);
+  const musicLeft = new Float32Array(timeline.samples);
+  const musicRight = new Float32Array(timeline.samples);
   let done = 0;
   for (const cues of groups.values()) {
     const asset = cues[0].asset;
@@ -106,8 +109,10 @@ export async function mix(timeline: RenderTimeline, job: RenderJob) {
           else if (cue.tail && t > cue.total - cue.tail)
             gain *= Math.max(0, (cue.total - t) / cue.tail);
           const index = cue.from + i - window.start;
-          left[cue.start + i] += l[index] * gain;
-          right[cue.start + i] += r[index] * gain;
+          const destL = cue.music ? musicLeft : left;
+          const destR = cue.music ? musicRight : right;
+          destL[cue.start + i] += l[index] * gain;
+          destR[cue.start + i] += r[index] * gain;
         }
         done += end - block;
         block = end;
@@ -115,7 +120,20 @@ export async function mix(timeline: RenderTimeline, job: RenderJob) {
       }
     }
   }
-  return { left, right };
+  if (!timeline.project?.episodes) {
+    for (let i = 0; i < left.length; i++) {
+      left[i] += musicLeft[i];
+      right[i] += musicRight[i];
+    }
+    return { left, right };
+  }
+  return finishBrowserMix(
+    timeline.project,
+    { left, right },
+    { left: musicLeft, right: musicRight },
+    sampleRate,
+    timeline.startUs ?? 0,
+  );
 }
 
 interface AudioBlocks {

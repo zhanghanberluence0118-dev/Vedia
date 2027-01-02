@@ -137,6 +137,7 @@ export function assembleEpisode(project: Project): AssembledShot[] {
         title: shot.title,
         dialogue_text: shot.dialogue_text,
         subtitle_enabled: shot.subtitle_enabled,
+        transition_out: shot.transition_out ?? null,
         timeline_start_us: cursor,
         duration_us,
         picture_take: picTake,
@@ -230,7 +231,20 @@ interface WorkbenchState extends ShotSelection {
 
   loadProject: (project: Project, path: string | null, restored?: boolean) => void;
   markSaved: (snapshot: Project, path: string | null) => void;
-  updateProjectMeta: (patch: { name?: string; aspect?: string; fps?: string }) => void;
+  updateProjectMeta: (patch: {
+    name?: string;
+    aspect?: string;
+    fps?: string;
+    loudness_lufs?: import("../types/vedia").LoudnessTarget | null;
+    music_ducking?: boolean;
+    ducking_depth?: number;
+    subtitle_style?: import("../types/vedia").SubtitleStyle;
+    burn_subtitles?: boolean;
+  }) => void;
+  updateShotTransition: (
+    shotId: string,
+    transition: import("../types/vedia").ShotTransition | null,
+  ) => void;
 
   undo: () => void;
   redo: () => void;
@@ -694,9 +708,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           if (patch.name !== undefined) p.name = patch.name;
           if (patch.fps !== undefined) p.settings.fps = patch.fps;
           if (patch.aspect !== undefined) setAspect(p.settings, patch.aspect);
+          if (patch.loudness_lufs !== undefined) p.settings.loudness_lufs = patch.loudness_lufs;
+          if (patch.music_ducking !== undefined) p.settings.music_ducking = patch.music_ducking;
+          if (patch.ducking_depth !== undefined) p.settings.ducking_depth = patch.ducking_depth;
+          if (patch.subtitle_style !== undefined) p.settings.subtitle_style = patch.subtitle_style;
+          if (patch.burn_subtitles !== undefined) p.settings.burn_subtitles = patch.burn_subtitles;
         },
         patch.name !== undefined ? "name" : undefined,
       ),
+    ),
+
+  updateShotTransition: (shotId, transition) =>
+    set((state) =>
+      mutateProject(state, transition ? "设置镜头转场" : "清除镜头转场", (p) => {
+        const shot = findShot(p, shotId);
+        if (!shot) return;
+        if (transition) shot.transition_out = transition;
+        else delete shot.transition_out;
+      }),
     ),
 
   undo: () =>
