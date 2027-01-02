@@ -136,38 +136,69 @@ pub(crate) fn inspect_mp4(path: &Path) -> Result<EncodedVideo, VediaError> {
     })
 }
 
-/// Locate bundled sidecar binary first (inside `.app/Contents/MacOS/`), then fall back to PATH.
+fn binary_file_names(name: &str) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        if name.to_ascii_lowercase().ends_with(".exe") {
+            vec![name.to_string()]
+        } else {
+            vec![format!("{name}.exe"), name.to_string()]
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        vec![name.to_string()]
+    }
+}
+
+fn find_named(dir: &Path, name: &str) -> Option<PathBuf> {
+    for file_name in binary_file_names(name) {
+        let direct = dir.join(&file_name);
+        if direct.is_file() {
+            return Some(direct);
+        }
+    }
+    None
+}
+
+fn find_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
+    if let Some(found) = find_named(dir, name) {
+        return Some(found);
+    }
+    // Dev mode sidecar with target triple, e.g. ffmpeg-x86_64-pc-windows-msvc.exe
+    if let Ok(entries) = fs::read_dir(dir) {
+        let prefix = format!("{name}-");
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let s = fname.to_string_lossy();
+            if s.starts_with(&prefix) && entry.path().is_file() {
+                return Some(entry.path());
+            }
+        }
+    }
+    None
+}
+
+/// Locate bundled sidecar binary first (inside `.app/Contents/MacOS/` or next to
+/// the Windows executable), then fall back to PATH.
 pub fn resolve_binary(name: &str) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let direct = dir.join(name);
-            if direct.is_file() {
-                return Some(direct);
-            }
-            // Dev mode sidecar with target triple
-            if let Ok(entries) = fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    let fname = entry.file_name();
-                    let s = fname.to_string_lossy();
-                    if s.starts_with(&format!("{name}-")) && entry.path().is_file() {
-                        return Some(entry.path());
-                    }
-                }
+            if let Some(found) = find_in_dir(dir, name) {
+                return Some(found);
             }
         }
     }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
+            if let Some(found) = find_named(&dir, name) {
+                return Some(found);
             }
         }
     }
     for prefix in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-        let p = PathBuf::from(prefix).join(name);
-        if p.is_file() {
-            return Some(p);
+        if let Some(found) = find_named(Path::new(prefix), name) {
+            return Some(found);
         }
     }
     None
@@ -600,4 +631,40 @@ fn run_process(
         ));
     }
     script_result.map_err(|e| VediaError::io("传递导出滤镜配置", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_platform_executable_beside_the_app_and_on_path() {
+        let dir = std::env::temp_dir().join(new_id());
+        fs::create_dir(&dir).unwrap();
+        let packaged = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+        fs::write(dir.join(packaged), b"tool").unwrap();
+        assert_eq!(
+            find_named(&dir, "ffmpeg").unwrap().file_name().unwrap(),
+            packaged
+        );
+
+        let sidecar_dir = std::env::temp_dir().join(new_id());
+        fs::create_dir(&sidecar_dir).unwrap();
+        let sidecar = if cfg!(windows) {
+            "ffmpeg-x86_64-pc-windows-msvc.exe"
+        } else {
+            "ffmpeg-aarch64-apple-darwin"
+        };
+        fs::write(sidecar_dir.join(sidecar), b"tool").unwrap();
+        assert_eq!(
+            find_in_dir(&sidecar_dir, "ffmpeg")
+                .unwrap()
+                .file_name()
+                .unwrap(),
+            sidecar
+        );
+        assert!(find_named(&sidecar_dir, "ffmpeg").is_none());
+        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(sidecar_dir).unwrap();
+    }
 }
