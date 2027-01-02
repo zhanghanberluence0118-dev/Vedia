@@ -365,14 +365,16 @@ test("意外重载后恢复草稿，保存后清理，另存为重新选址", as
   await expect(page.getByTitle("尚未保存")).toBeVisible();
   await page.keyboard.press("Control+s");
   await expect(page.getByTitle("尚未保存")).toHaveCount(0);
+  await expect(page.getByText(/已保存到/)).toBeVisible();
   await page.keyboard.press("Control+s");
+  await expect(page.getByText(/已保存到/)).toBeVisible();
   await page.keyboard.press("Control+Shift+s");
   await expect.poll(() => page.evaluate(() => (window as any).dialogs)).toBe(2);
   await page.reload();
   await expect(menu).toBeVisible();
-  await expect(resume).toHaveCount(0);
   await menu.click();
   await expect(page.getByText("没有其他待恢复的草稿")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^恢复草稿 / })).toHaveCount(0);
   await expect(page.getByText("恢复副本")).toHaveCount(0);
 });
 

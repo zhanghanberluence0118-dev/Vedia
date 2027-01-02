@@ -69,9 +69,11 @@ interface Session {
   browser?: BrowserSession;
   wrote: boolean;
   closed?: boolean;
+  armed?: boolean;
   requested?: Project;
   assets?: Project["assets"];
   revision: number;
+  clearing?: Promise<void>;
 }
 
 function begin(desktop: boolean, draft?: Draft): Session {
@@ -151,18 +153,28 @@ export function useRecovery(project: Project, dirty: boolean) {
   }
 
   async function clear(target: Session) {
+    target.armed = false;
+    if (target.clearing) await target.clearing;
     if (!target.wrote) return;
     target.wrote = false;
     target.requested = undefined;
     const revision = ++target.revision;
-    try {
-      if (target.browser) await target.browser.clear();
-      else await transaction((s) => s.delete(target.id));
-    } catch {
-      if (target.revision === revision) {
-        target.wrote = true;
-        failure();
+    const job = (async () => {
+      try {
+        if (target.browser) await target.browser.clear();
+        else await transaction((s) => s.delete(target.id));
+      } catch {
+        if (target.revision === revision) {
+          target.wrote = true;
+          failure();
+        }
       }
+    })();
+    target.clearing = job;
+    try {
+      await job;
+    } finally {
+      if (target.clearing === job) target.clearing = undefined;
     }
   }
 
@@ -190,12 +202,14 @@ export function useRecovery(project: Project, dirty: boolean) {
     session.assets = project.assets;
     if (!dirty) {
       cancel();
-      void clear(session);
+      session.armed = false;
+      void clear(session).then(() => reload.current());
       setLast(0);
       if (!desktop) setFailed(false);
       return;
     }
     if (issue.current) setFailed(true);
+    session.armed = true;
     session.browser?.begin();
     if (session.requested === project) {
       cancel();
@@ -203,7 +217,13 @@ export function useRecovery(project: Project, dirty: boolean) {
     }
 
     function snapshot(urgent = false) {
-      if (session.closed || active.current !== session || session.requested === project) return;
+      if (
+        !session.armed ||
+        session.closed ||
+        active.current !== session ||
+        session.requested === project
+      )
+        return;
       cancel();
       const revision = ++session.revision;
       const timestamp = Date.now();
@@ -259,9 +279,17 @@ export function useRecovery(project: Project, dirty: boolean) {
   async function discard() {
     const current = active.current;
     current.closed = true;
+    current.armed = false;
     cancel();
     await clear(current);
     current.browser?.close();
   }
-  return { session: session.id, drafts, remove, switchDocument, discard, failed, last };
+  async function flush() {
+    const current = active.current;
+    cancel();
+    current.armed = false;
+    await clear(current);
+    reload.current();
+  }
+  return { session: session.id, drafts, remove, switchDocument, discard, flush, failed, last };
 }

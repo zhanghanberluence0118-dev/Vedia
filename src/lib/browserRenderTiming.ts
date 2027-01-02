@@ -161,6 +161,53 @@ function cellAnchor(video: Span, length: number, adjust: boolean): FrameAnchor |
   };
 }
 
+/** Presentation length from the sample table. FFmpeg 8 remuxes can rewrite
+ * mdhd/elst to max(pts + decode duration), which overstates a reordered VFR
+ * track. The last decoded sample's duration is the remaining hold after the
+ * last presented timestamp; earlier frames already end at the next PTS. */
+function sampleSeconds(video: Span) {
+  const table = children(children(video.media, "minf")[0], "stbl")[0];
+  const durations = children(table, "stts")[0];
+  const rows = durations?.getUint32(4);
+  if (!durations || !rows || rows * 8 + 8 !== durations.byteLength) return;
+  const pts: number[] = [];
+  let time = 0,
+    lastDecode = 0;
+  for (let i = 8; i < durations.byteLength; i += 8) {
+    const count = durations.getUint32(i),
+      delta = durations.getUint32(i + 4);
+    if (!count || !delta) return;
+    for (let left = count; left; left--) {
+      pts.push(time);
+      time += delta;
+      lastDecode = delta;
+    }
+  }
+  if (!pts.length || pts.length > 120_000) return;
+  const offsets = children(table, "ctts")[0];
+  if (offsets) {
+    if (offsets.getUint32(4) * 8 + 8 !== offsets.byteLength) return;
+    let j = 0;
+    for (let i = 8; i < offsets.byteLength; i += 8) {
+      const end = j + offsets.getUint32(i);
+      if (end > pts.length) return;
+      const skip = offsets.getUint8(0) === 1 ? offsets.getInt32(i + 4) : offsets.getUint32(i + 4);
+      while (j < end) pts[j++] += skip;
+    }
+    if (j !== pts.length) return;
+  }
+  let first = pts[0],
+    last = pts[0];
+  for (const point of pts) {
+    if (point < first) first = point;
+    if (point > last) last = point;
+  }
+  if (video.from !== first || !(lastDecode > 0)) return;
+  const ticks = last - first + lastDecode;
+  if (!(ticks > 0) || !Number.isSafeInteger(ticks)) return;
+  return ticks / video.rate;
+}
+
 function pictureClock(movie: View) {
   if (children(movie, "mvex").length) return;
   const mvhd = children(movie, "mvhd")[0];
@@ -200,12 +247,21 @@ function pictureClock(movie: View) {
   // on either track or on both. Convert the gap to video ticks first.
   const base = Math.round(video.start * video.rate) / video.rate;
   const origin = Math.min(base, soundStart);
-  const length = Math.min(video.seconds, video.mediaSeconds);
+  const headerLength = Math.min(video.seconds, video.mediaSeconds);
+  const sampled = sampleSeconds(video);
+  const length = sampled && sampled > 0 ? Math.min(headerLength, sampled) : headerLength;
   const tolerance = 1 / clock.rate + 0.002;
-  if (!(length > 0) || Math.abs(Math.max(base + length, soundEnd) - clock.seconds) > tolerance) return;
+  const headerMovie = Math.max(base + headerLength, soundEnd);
+  const sampleMovie = Math.max(base + length, soundEnd);
+  if (
+    !(length > 0) ||
+    (Math.abs(headerMovie - clock.seconds) > tolerance &&
+      Math.abs(sampleMovie - clock.seconds) > tolerance)
+  )
+    return;
   const start = base - origin,
     end = start + length;
-  const movieSeconds = clock.seconds - origin;
+  const movieSeconds = sampleMovie - origin;
   // Seeking past the last audio packet can stop an otherwise intact
   // video on WebKit, even without an initial gap. Sound is decoded once
   // by the mixer, so never make the picture seek depend on those packets.
@@ -229,6 +285,7 @@ function pictureClock(movie: View) {
     mvhd,
     tkhd,
     rate: clock.rate,
+    length,
     video,
   };
 }
@@ -267,7 +324,7 @@ export async function pictureTiming(file: Blob): Promise<PictureTiming> {
     const { movie, offset } = header;
     const clock = pictureClock(movie);
     if (!clock) return fallback;
-    const { start, end, movieSeconds, anchor, originalAnchor, video } = clock;
+    const { start, end, movieSeconds, anchor, originalAnchor, video, length } = clock;
     const table = children(children(video.media, "minf")[0], "stbl")[0];
     const durations = children(table, "stts")[0];
     const delta =
@@ -282,7 +339,7 @@ export async function pictureTiming(file: Blob): Promise<PictureTiming> {
     // Keeping an empty leading edit can make tail seeks return frame 0.
     // Anchor on the original clock but seek the isolated stream from zero.
     if (video.start > 0 && video.edit) setLength(video.edit, 8, 8, 0);
-    const units = Math.round(video.seconds * clock.rate);
+    const units = Math.round(length * clock.rate);
     setLength(clock.mvhd, 16, 24, units);
     setLength(clock.tkhd, 20, 28, units);
     const source = new Blob([file.slice(0, offset), movie, file.slice(offset + movie.byteLength)], {
