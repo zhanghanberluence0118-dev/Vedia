@@ -232,6 +232,23 @@ test("附加数据保留旧版设置，阻止恢复记录中的循环引用和�
   expect(() => validateProject(p)).toThrow(/嵌套过深/);
 });
 
+test("可选制作偏好和素材来源不影响旧 v2 工程打开", () => {
+  const old = sample();
+  validateProject(old);
+  old.production = {
+    subtitle_position: "top",
+    subtitle_max_chars: 16,
+    subtitle_max_lines: 2,
+    subtitle_default: true,
+    export_captions: "enabled",
+  };
+  old.assets[0].origin = { provider: "local" };
+  take(old).origin = { provider: "local" };
+  validateProject(old);
+  old.production.subtitle_max_chars = 4;
+  expect(() => validateProject(old)).toThrow(/字幕单行字数/);
+});
+
 test("同一镜头的一千个候选逐一校验，能定位末尾未选用版本的异常", () => {
   const p = sample();
   const source = take(p);

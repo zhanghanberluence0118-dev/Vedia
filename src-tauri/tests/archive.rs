@@ -38,6 +38,7 @@ fn setup() -> (Temp, Project, Vec<PathBuf>) {
                 .to_string_lossy()
                 .into_owned(),
             thumbnail_path: Some(hint.to_string_lossy().into_owned()),
+            origin: None,
             duration_us: 3_000_000,
             width: Some(1080),
             height: Some(1920),

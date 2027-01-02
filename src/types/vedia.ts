@@ -1,5 +1,7 @@
 export type AssetKind = "video" | "audio" | "image";
 export type TakeRating = "starred" | "normal" | "rejected";
+export type SubtitlePosition = "bottom" | "top";
+export type ExportCaptions = "enabled" | "all" | "none";
 
 export interface ProjectSettings {
   width: number;
@@ -7,6 +9,20 @@ export interface ProjectSettings {
   aspect: string;
   fps: string;
   audio_sample_rate: number;
+}
+
+/** Optional production preferences. Missing fields keep the current defaults. */
+export interface ProductionPrefs {
+  subtitle_position?: SubtitlePosition;
+  subtitle_max_chars?: number;
+  subtitle_max_lines?: number;
+  subtitle_default?: boolean;
+  export_captions?: ExportCaptions;
+}
+
+/** Source metadata for a take or imported asset. Absent means local import. */
+export interface MediaOrigin {
+  provider: string;
 }
 
 export interface Asset {
@@ -19,6 +35,7 @@ export interface Asset {
   height: number | null;
   has_audio: boolean;
   thumbnail_path: string | null;
+  origin?: MediaOrigin;
 }
 
 export interface Take {
@@ -32,6 +49,7 @@ export interface Take {
   rating: TakeRating;
   note: string;
   created_at: string;
+  origin?: MediaOrigin;
 }
 
 export interface ReviewMark {
@@ -110,6 +128,7 @@ export interface Project {
   assets: Asset[];
   episodes: Episode[];
   active_episode_id: string;
+  production?: ProductionPrefs;
 }
 
 export interface AssembledShot {

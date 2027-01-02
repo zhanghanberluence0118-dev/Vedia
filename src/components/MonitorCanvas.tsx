@@ -199,6 +199,9 @@ export function MonitorCanvas({
   large: () => void;
 }) {
   const settings = useStore((s) => s.project.settings);
+  const captionPosition = useStore((s) =>
+    s.project.production?.subtitle_position === "top" ? "top" : "bottom",
+  );
   const starter = useStore((s) => !s.isPlaying && isStarter(s.project)) && !!shot && !grid && !guides;
   const ratio = Math.max(0.1, Math.min(10, settings.width / settings.height || 1));
   const [failed, setFailed] = useState<string | null>(null);
@@ -318,7 +321,7 @@ export function MonitorCanvas({
             {grid && <div className="viewer-thirds" aria-label="三分构图参考线" />}
             {guides && <div className="viewer-safe" aria-label="安全框" />}
             {captions && shot?.subtitle_enabled && shot.dialogue_text.trim() && (
-              <div className="viewer-captions">
+              <div className="viewer-captions" data-position={captionPosition}>
                 <span>{shot.dialogue_text}</span>
               </div>
             )}

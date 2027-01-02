@@ -2,6 +2,8 @@ import type {
   Asset,
   BgmClip,
   CutContent,
+  MediaOrigin,
+  ProductionPrefs,
   Project,
   ProjectSettings,
   ReviewMark,
@@ -70,6 +72,30 @@ function rows<T extends { id: string }>(
   return ids;
 }
 
+function origin(value: MediaOrigin | undefined, field: string) {
+  if (value === undefined) return;
+  record(value, field);
+  required(value.provider, field);
+}
+
+function production(value: ProductionPrefs | undefined) {
+  if (value === undefined) return;
+  record(value, "制作偏好");
+  if (value.subtitle_position !== undefined && !["bottom", "top"].includes(value.subtitle_position))
+    invalid("字幕位置", "请使用底部或顶部");
+  if (value.subtitle_max_chars !== undefined) {
+    if (!Number.isInteger(value.subtitle_max_chars) || value.subtitle_max_chars < 8 || value.subtitle_max_chars > 32)
+      invalid("字幕单行字数", "应在 8 到 32 之间");
+  }
+  if (value.subtitle_max_lines !== undefined) {
+    if (!Number.isInteger(value.subtitle_max_lines) || value.subtitle_max_lines < 1 || value.subtitle_max_lines > 4)
+      invalid("字幕行数", "应在 1 到 4 之间");
+  }
+  if (value.subtitle_default !== undefined) flag(value.subtitle_default, "默认字幕开关");
+  if (value.export_captions !== undefined && !["enabled", "all", "none"].includes(value.export_captions))
+    invalid("默认导出字幕", "请使用已开启、全部或不附字幕");
+}
+
 function settings(s: ProjectSettings) {
   record(s, "工程设置");
   positive(s.width, "工程画面宽度");
@@ -109,6 +135,7 @@ function mediaIndex(list: Asset[]): Media {
     flag(asset.has_audio, where + " 的音轨标记");
     if (asset.kind === "audio" && !asset.has_audio) invalid(where, "音频素材缺少音轨");
     if (asset.kind === "image" && asset.has_audio) invalid(where, "静态图片不能包含音轨");
+    origin(asset.origin, where + " 的来源");
     assets.set(asset.id, asset);
   });
   return assets;
@@ -171,6 +198,7 @@ function content(edit: CutContent, path: string, assets: Media) {
         if (!["normal", "starred", "rejected"].includes(take.rating)) invalid(label, "版本评级无效");
         text(take.note, label + " 的备注");
         date(take.created_at, label + " 的创建时间");
+        origin(take.origin, label + " 的来源");
         if (take.id === active) selected = take;
       },
       takeIds,
@@ -245,6 +273,7 @@ export function validateProject(data: unknown): asserts data is Project {
   date(project.created_at, "工程创建时间");
   date(project.updated_at, "工程更新时间");
   settings(project.settings);
+  production(project.production);
   const assets = mediaIndex(project.assets);
   required(project.active_episode_id, "当前集编号");
   const episodes = rows(project.episodes, "分集", (episode, path) => {

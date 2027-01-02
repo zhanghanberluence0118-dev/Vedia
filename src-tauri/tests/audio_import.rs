@@ -324,6 +324,7 @@ fn voice_project(asset: Asset) -> Project {
         rating: TakeRating::Normal,
         note: String::new(),
         created_at: now_iso(),
+        origin: None,
     };
     shot.active_voice_id = Some(voice.id.clone());
     shot.voice_takes.push(voice);

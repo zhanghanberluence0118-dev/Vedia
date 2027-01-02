@@ -10,6 +10,9 @@ import {
 import { freeze, produce } from "immer";
 import { placeBoard, type BoardSettings } from "../lib/boardPlacement";
 import { addImports, lastTakeNumber, type ShotAsset } from "../lib/folderImport";
+import { applyTemplateToProject, type EpisodeTemplate } from "../lib/episodeTemplate";
+import { stampLocalAsset, stampLocalTake } from "../lib/mediaProvider";
+import { applyRename } from "../lib/shotRename";
 import { mediaIndex, validMedia } from "../lib/mediaManager";
 import { mediaPosition } from "../lib/mediaPosition";
 import { reuseSelection } from "../lib/mediaLibrary";
@@ -240,6 +243,8 @@ interface WorkbenchState extends ShotSelection {
   deleteCut: (id: string) => void;
   restoreCut: (id: string) => void;
   addEpisode: () => void;
+  applyEpisodeTemplate: (template: EpisodeTemplate, createEpisode?: boolean) => void;
+  renameShotTitles: (changes: { id: string; title: string }[]) => void;
   selectEpisode: (episodeId: string) => void;
   renameSection: (id: string, title: string) => void;
   splitAtPlayhead: () => void;
@@ -807,6 +812,57 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return { ...next, ...restoreSelection(next.project!, shotId) };
     }),
 
+  applyEpisodeTemplate: (template, createEpisode = false) =>
+    set((state) => {
+      const epId = uid();
+      const shotId = uid();
+      const next = mutateProject(state, createEpisode ? "新建分集并应用模板" : "应用剧集模板", (p) => {
+        if (createEpisode) {
+          const num = p.episodes.length + 1;
+          p.episodes.push({
+            id: epId,
+            number: num,
+            title: `第 ${num} 集`,
+            bgm_clips: [],
+            scenes: [
+              {
+                id: uid(),
+                number: 1,
+                title: "第 1 场",
+                shots: [
+                  {
+                    id: shotId,
+                    number: 1,
+                    title: "镜头 1",
+                    picture_description: "",
+                    dialogue_text: "",
+                    picture_takes: [],
+                    active_picture_id: null,
+                    voice_takes: [],
+                    active_voice_id: null,
+                    subtitle_enabled: template.production.subtitle_default !== false,
+                    fallback_duration_us: 3_000_000,
+                  },
+                ],
+              },
+            ],
+          });
+          p.active_episode_id = epId;
+        }
+        applyTemplateToProject(p, template);
+      });
+      return createEpisode ? { ...next, ...restoreSelection(next.project!, shotId) } : next;
+    }),
+
+  renameShotTitles: (changes) =>
+    set((state) => {
+      if (!changes.length) return state;
+      return mutateProject(state, "批量整理镜号", (p) => {
+        const episode = getActiveEp(p);
+        if (episode) applyRename(episode, changes);
+      });
+    }),
+
   selectEpisode: (episodeId) =>
     set((state) => {
       if (state.project.active_episode_id === episodeId) return state;
@@ -1107,20 +1163,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           for (const candidate of assets) {
             let asset = existing.get(candidate.id) ?? incoming.get(candidate.id);
             if (!asset) {
-              asset = candidate;
+              asset = stampLocalAsset(candidate);
               incoming.set(asset.id, asset);
             }
-            batch.push({
-              id: uid(),
-              asset_id: asset.id,
-              label: "v" + ++version,
-              trim_in_us: 0,
-              trim_out_us: asset.duration_us,
-              volume: 1.0,
-              rating: "normal",
-              note: "",
-              created_at,
-            });
+            batch.push(
+              stampLocalTake(
+                {
+                  id: uid(),
+                  asset_id: asset.id,
+                  label: "v" + ++version,
+                  trim_in_us: 0,
+                  trim_out_us: asset.duration_us,
+                  volume: 1.0,
+                  rating: "normal",
+                  note: "",
+                  created_at,
+                },
+                asset,
+              ),
+            );
           }
           for (const asset of incoming.values()) p.assets.push(asset);
           const last = batch[batch.length - 1].id;
@@ -1309,7 +1370,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         if (!ep) return;
         for (const asset of assets) {
           if (!p.assets.some((a) => a.id === asset.id)) {
-            p.assets.push(asset);
+            p.assets.push(stampLocalAsset(asset));
           }
           ep.bgm_clips.push({
             id: uid(),

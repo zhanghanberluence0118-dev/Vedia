@@ -106,6 +106,7 @@ fn offline_sources_and_thumbnails_still_own_their_names() {
         file_name: "外接盘.mp4".into(),
         source_path: out.to_string_lossy().into_owned(),
         thumbnail_path: Some(thumb.to_string_lossy().into_owned()),
+        origin: None,
         kind: AssetKind::Video,
         width: None,
         height: None,

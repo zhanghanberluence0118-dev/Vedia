@@ -54,6 +54,7 @@ fn project(asset: Asset) -> Project {
         rating: TakeRating::Normal,
         note: String::new(),
         created_at: String::new(),
+        origin: None,
     };
     let shot = &mut project.episodes[0].scenes[0].shots[0];
     shot.active_voice_id = Some(voice.id.clone());

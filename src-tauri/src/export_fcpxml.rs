@@ -497,6 +497,7 @@ mod tests {
             height: Some(1080),
             has_audio: true,
             thumbnail_path: None,
+            origin: None,
         });
         let shot = &mut proj.episodes[0].scenes[0].shots[0];
         shot.picture_takes.push(Take {
@@ -510,6 +511,7 @@ mod tests {
             rating: TakeRating::Normal,
             note: String::new(),
             created_at: "2026-12-17T00:00:00Z".into(),
+            origin: None,
         });
         shot.active_picture_id = Some("t1".into());
         shot.picture_takes[0].trim_in_us = 500_000;

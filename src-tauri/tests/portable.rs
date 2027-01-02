@@ -78,6 +78,7 @@ fn asset(id: &str, path: &Path, kind: AssetKind) -> Asset {
             path.extension().unwrap().to_str().unwrap()
         ),
         thumbnail_path: None,
+        origin: None,
         has_audio: kind == AssetKind::Audio,
         width: None,
         height: None,

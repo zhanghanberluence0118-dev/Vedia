@@ -146,8 +146,10 @@ export default function ExportReview({ format, inspect, cancel, proceed }: Props
   );
   const captions = visible.some((shot) => shot.subtitle_enabled && shot.dialogue_text.trim());
   const dialogue = visible.some((shot) => shot.dialogue_text.trim());
-  const attach = video && (subtitle ?? (!browser && captions)) && dialogue;
-  const captionMode = attach ? (captions ? "enabled" : "all") : "none";
+  const captionPref = project.production?.export_captions;
+  const fallback = captionPref === "none" ? false : captionPref === "all" ? true : !browser && captions;
+  const attach = video && (subtitle ?? fallback) && dialogue;
+  const captionMode = attach ? (captionPref === "all" || !captions ? "all" : "enabled") : "none";
   const output = useMemo(
     () => (video ? videoOutput(project, resize, browser, captionMode) : project),
     [project, resize, browser, video, captionMode],

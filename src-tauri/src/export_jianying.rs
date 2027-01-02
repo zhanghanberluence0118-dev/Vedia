@@ -524,6 +524,7 @@ mod tests {
             height: Some(1920),
             has_audio: true,
             thumbnail_path: None,
+            origin: None,
         };
         proj.assets.push(asset);
         let shot = &mut proj.episodes[0].scenes[0].shots[0];
@@ -539,6 +540,7 @@ mod tests {
             rating: TakeRating::Starred,
             note: String::new(),
             created_at: "2026-12-17T00:00:00Z".into(),
+            origin: None,
         });
         shot.active_picture_id = Some("t1".into());
 

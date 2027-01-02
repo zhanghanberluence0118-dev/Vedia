@@ -98,6 +98,37 @@ pub(crate) fn project(p: &Project) -> Result<(), VediaError> {
         {
             return Err(invalid(&place, "素材类型与音轨信息不一致"));
         }
+        if let Some(origin) = &asset.origin {
+            if !id(&origin.provider) {
+                return Err(invalid(&place, "来源标记无效"));
+            }
+        }
+    }
+    if let Some(prefs) = &p.production {
+        if prefs
+            .subtitle_position
+            .as_deref()
+            .is_some_and(|value| value != "bottom" && value != "top")
+        {
+            return Err(invalid("字幕位置", "请使用底部或顶部"));
+        }
+        if prefs
+            .subtitle_max_chars
+            .is_some_and(|value| !(8..=32).contains(&value))
+        {
+            return Err(invalid("字幕单行字数", "应在 8 到 32 之间"));
+        }
+        if prefs
+            .subtitle_max_lines
+            .is_some_and(|value| !(1..=4).contains(&value))
+        {
+            return Err(invalid("字幕行数", "应在 1 到 4 之间"));
+        }
+        if prefs.export_captions.as_deref().is_some_and(|value| {
+            value != "enabled" && value != "all" && value != "none"
+        }) {
+            return Err(invalid("默认导出字幕", "请使用已开启、全部或不附字幕"));
+        }
     }
     let mut episodes = HashSet::new();
     for (i, episode) in p.episodes.iter().enumerate() {

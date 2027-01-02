@@ -22,7 +22,9 @@ import type { Session } from "./TakeDialog";
 import { TakeControls } from "./TakeControls";
 import { TakeShelf, type TakeAction, type TakeSlot } from "./TakeShelf";
 import "./versionPool.css";
+import "../styles/production.css";
 import { isStarter } from "../lib/formats";
+import { RESERVED_PROVIDER_NOTE } from "../lib/mediaProvider";
 import { SetupFormat } from "./SetupFormat";
 
 const tabs = ["picture", "voice", "script"] as const;
@@ -365,6 +367,7 @@ export function VersionPool({
                 <Plus size={16} />
                 {addLabel}
               </button>
+              <p className="take-source-note">{RESERVED_PROVIDER_NOTE}</p>
             </div>
           ) : (
             <>
@@ -442,6 +445,7 @@ export function VersionPool({
                   添加版本
                 </button>
               )}
+              <p className="take-source-note">{RESERVED_PROVIDER_NOTE}</p>
             </>
           )}
         </>

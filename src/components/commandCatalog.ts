@@ -138,6 +138,7 @@ export function commandCatalog(layout: WorkspaceLayout): PaletteCommand[] {
       "渲染 出片检查 视频 export render H.264 AAC",
       "⌘E",
     ],
+    ["qc-panel", "成片质检", Scan, "质检 检查 黑场 离线 字幕 qc inspect"],
   );
   group(
     "工程",
@@ -158,6 +159,8 @@ export function commandCatalog(layout: WorkspaceLayout): PaletteCommand[] {
       GalleryHorizontal,
       "剪辑方案 快照 历史 备选 剪辑稿 cut version snapshot",
     ],
+    ["episode-template", "剧集模板", FilePlus2, "模板 画幅 帧率 分集 template"],
+    ["rename-shots", "批量整理镜号", ListVideo, "镜号 重命名 场次 S01 EP01 rename"],
     ["project-tide", "试剪《晚潮》", Film, "样片 示例 海岸 火车 late tide sample"],
     ["project-example", "试剪《末班车》", Film, "样片 示例 动画 last train example"],
   );
@@ -168,6 +171,7 @@ export function commandCatalog(layout: WorkspaceLayout): PaletteCommand[] {
     ["add-voice", "添加配音版本", AudioLines, "导入 音频 人声 voice audio"],
     ["add-music", "添加配乐", Music, "导入 音乐 背景音 bgm music"],
     ["import-script", "批量导入分镜", FileSpreadsheet, "脚本 台词 剧本 表格 粘贴 script csv"],
+    ["media-sources", "素材来源", FolderOpen, "本地导入 扩展接口 provider local"],
   );
   if (desktop) group("导入", ["import-folders", "从文件夹批量导入", FolderPlus, "批量匹配 folders"]);
   group(
