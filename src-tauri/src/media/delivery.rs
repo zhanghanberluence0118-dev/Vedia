@@ -18,7 +18,17 @@ fn lock_existing(file: &fs::File) -> Result<(), VediaError> {
     let mut delay = 5;
     for attempt in 0..8 {
         match file.try_lock() {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                // Windows locks are mandatory: keeping one would block this
+                // process from reading the destination, and would stop the
+                // recheck from seeing another writer's change. A lock another
+                // editor still holds already failed above.
+                #[cfg(windows)]
+                {
+                    let _ = file.unlock();
+                }
+                return Ok(());
+            }
             Err(fs::TryLockError::WouldBlock) if attempt < 7 => {
                 std::thread::sleep(std::time::Duration::from_millis(delay));
                 delay = (delay * 2).min(40);
