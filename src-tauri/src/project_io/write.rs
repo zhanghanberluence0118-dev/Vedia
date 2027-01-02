@@ -17,7 +17,6 @@ pub(super) fn version(data: &[u8]) -> u64 {
     h.finish()
 }
 
-#[cfg(unix)]
 fn lock_existing(file: &File) -> Result<(), VediaError> {
     let mut delay = 5;
     for attempt in 0..8 {
@@ -161,7 +160,6 @@ impl<'a> Target<'a> {
         // volumes without advisory locks we still verify the bytes again
         // immediately before replacing the destination.
         let file = File::open(path).map_err(failed)?;
-        #[cfg(unix)]
         lock_existing(&file)?;
         let unrelated = || {
             VediaError::new(

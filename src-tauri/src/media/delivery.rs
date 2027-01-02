@@ -12,8 +12,8 @@ use std::{
 // Command::spawn forks before CLOEXEC drops inherited descriptors. A sibling
 // thread's flock can therefore survive for a few milliseconds after that
 // thread closes its own handle. Retry only WouldBlock; a real second editor
-// still fails once the child has exec'd.
-#[cfg(unix)]
+// still fails once the child has exec'd. Windows file locks are checked here
+// too, so a destination another window is holding stays untouched.
 fn lock_existing(file: &fs::File) -> Result<(), VediaError> {
     let mut delay = 5;
     for attempt in 0..8 {
@@ -93,7 +93,6 @@ impl<'a> Target<'a> {
         }
         let stamp = source_stamp(path, &meta).map_err(failed)?;
         let file = fs::File::open(path).map_err(failed)?;
-        #[cfg(unix)]
         lock_existing(&file)?;
         Ok(Self {
             path,
