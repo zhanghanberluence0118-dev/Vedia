@@ -172,6 +172,10 @@
   bottom: 7%;
   text-align: center;
 }
+.viewer-captions[data-position="top"] {
+  top: 7%;
+  bottom: auto;
+}
 .viewer-captions span {
   max-width: 92%;
   display: -webkit-box;

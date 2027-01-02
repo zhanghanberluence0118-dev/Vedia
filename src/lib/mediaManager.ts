@@ -84,6 +84,7 @@ export function replacementFor(original: Asset, source: Asset): Asset {
   return {
     ...source,
     id: original.id,
+    origin: source.origin ?? original.origin ?? { provider: "local" },
     duration_us:
       original.kind === "image" && source.kind === "image" ? original.duration_us : source.duration_us,
   };

@@ -58,6 +58,7 @@ fn render_preserves_late_audio_and_cuts_voice_at_picture_boundary() {
         rating: TakeRating::Normal,
         note: String::new(),
         created_at: String::new(),
+        origin: None,
     };
     let ep = &mut project.episodes[0];
     let shots = &mut ep.scenes[0].shots;
@@ -244,6 +245,7 @@ fn mixed_sources_follow_absolute_cut_positions() {
                 rating: TakeRating::Normal,
                 note: String::new(),
                 created_at: String::new(),
+                origin: None,
             };
             shot.active_picture_id = Some(take.id.clone());
             shot.picture_takes.push(take);

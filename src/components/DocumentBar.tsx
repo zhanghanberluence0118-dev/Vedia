@@ -29,11 +29,13 @@ import icon from "../assets/mark.svg?inline";
 import { panelNames, studioModes, studioModeNames, type StudioMode, type Panel } from "../lib/layout";
 import type { DeliveryFormat } from "../lib/delivery";
 import { isTauriEnv } from "../lib/api";
+import { QcBadge } from "./QcBadge";
 import { projectRate } from "../lib/time";
 import { useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
 import { LibraryMenu, menuBelow, type MenuAction, type MenuPosition } from "./LibraryControls";
 import type { WorkspaceLayout } from "./useWorkspaceLayout";
 import "../styles/toolbar.css";
+import "../styles/production.css";
 
 import { rates, aspects } from "../lib/formats";
 
@@ -53,6 +55,7 @@ type Props = {
   importScript: () => void;
   check: (kind: DeliveryFormat) => void;
   deliver: (kind: "csv" | "srt") => void;
+  inspectQc: () => void;
 };
 
 function FormatSelect({
@@ -268,6 +271,7 @@ export function DocumentBar({
   importScript,
   check,
   deliver,
+  inspectQc,
 }: Props) {
   const [menu, setMenu] = useState<{ at: MenuPosition; kind: "export" | "tools" } | null>(null);
   const undoLabel = useStore((s) => s.undoStack[s.undoStack.length - 1]?.label);
@@ -373,6 +377,7 @@ export function DocumentBar({
         <PanelToggle layout={layout} panel="sidebar" number={1} />
         <PanelToggle layout={layout} panel="timeline" number={3} />
         <PanelToggle layout={layout} panel="inspector" number={2} />
+        <QcBadge open={inspectQc} />
         <div className="doc-export">
           <button
             aria-label={desktop ? "导出 MP4" : "导出 WebM 或 MP4"}

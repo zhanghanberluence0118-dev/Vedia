@@ -29,6 +29,7 @@ fn review_round_trip_and_retake_handoff() {
         rating: TakeRating::Normal,
         note: String::new(),
         created_at: String::new(),
+        origin: None,
     });
     shot.active_picture_id = Some("new".into());
     let mark = ReviewMark {

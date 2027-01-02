@@ -34,6 +34,7 @@ pub(super) fn project(path: &Path, kind: AssetKind) -> Project {
         height: None,
         has_audio: false,
         thumbnail_path: None,
+        origin: None,
     };
     let take = Take {
         id: new_id(),
@@ -46,6 +47,7 @@ pub(super) fn project(path: &Path, kind: AssetKind) -> Project {
         rating: Default::default(),
         note: String::new(),
         created_at: String::new(),
+        origin: None,
     };
     let shot = &mut p.episodes[0].scenes[0].shots[0];
     shot.dialogue_text = "不烧录".into();

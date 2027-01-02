@@ -20,6 +20,7 @@ import wordmark from "../assets/wordmark.svg?inline";
 import { isTauriEnv } from "../lib/api";
 import type { ExampleId } from "../lib/example";
 import { shortcutText } from "../lib/keys";
+import { runWorkbenchCommand } from "../lib/commands";
 import type { Draft } from "../lib/recovery";
 import { frameUs } from "../lib/time";
 import { useWorkbenchStore as useStore } from "../store/useWorkbenchStore";
@@ -192,6 +193,26 @@ function ProjectHome({
                 整理便携工程
               </button>
             )}
+            <button
+              onClick={() => {
+                close();
+                runWorkbenchCommand("episode-template");
+              }}
+              disabled={busy}
+            >
+              <FilePlus2 />
+              剧集模板
+            </button>
+            <button
+              onClick={() => {
+                close();
+                runWorkbenchCommand("rename-shots");
+              }}
+              disabled={busy}
+            >
+              <FileText />
+              批量整理镜号
+            </button>
           </div>
           <div>
             <button onClick={() => deliver("srt")} disabled={busy}>

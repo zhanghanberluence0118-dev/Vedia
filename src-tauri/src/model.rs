@@ -14,6 +14,27 @@ pub struct Project {
     pub assets: Vec<Asset>,
     pub episodes: Vec<Episode>,
     pub active_episode_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub production: Option<ProductionPrefs>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProductionPrefs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_position: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_max_chars: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_max_lines: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_default: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_captions: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaOrigin {
+    pub provider: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +78,8 @@ pub struct Asset {
     pub height: Option<u32>,
     pub has_audio: bool,
     pub thumbnail_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<MediaOrigin>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -90,6 +113,8 @@ pub struct Take {
     #[serde(default)]
     pub note: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<MediaOrigin>,
 }
 
 fn default_volume() -> f32 {
@@ -246,6 +271,7 @@ impl Project {
             assets: Vec::new(),
             episodes: vec![ep],
             active_episode_id,
+            production: None,
         }
     }
 

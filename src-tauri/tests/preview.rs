@@ -96,6 +96,7 @@ fn episode(dir: &Path) -> Project {
             rating: TakeRating::Normal,
             note: String::new(),
             created_at: String::new(),
+            origin: None,
         };
         shot.dialogue_text = shot.title.clone();
         shot.active_picture_id = Some(take.id.clone());
@@ -204,6 +205,7 @@ fn offset_camera(dir: &Path, name: &str, video: &str, audio: &str) -> Project {
         rating: TakeRating::Normal,
         note: String::new(),
         created_at: String::new(),
+        origin: None,
     };
     shot.active_picture_id = Some(take.id.clone());
     shot.picture_takes.push(take);
@@ -1064,6 +1066,7 @@ fn a_color_matrix_change_at_a_batch_boundary_matches_a_two_shot_edit() {
                     rating: TakeRating::Normal,
                     note: String::new(),
                     created_at: String::new(),
+                    origin: None,
                 };
                 shot.active_picture_id = Some(take.id.clone());
                 shot.picture_takes.push(take);
@@ -1215,6 +1218,7 @@ fn portrait_matrix_anamorphic_movie_and_exif_photo_keep_their_display_shape() {
             rating: TakeRating::Normal,
             note: String::new(),
             created_at: String::new(),
+            origin: None,
         };
         shot.active_picture_id = Some(take.id.clone());
         shot.picture_takes.push(take);

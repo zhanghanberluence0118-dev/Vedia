@@ -26,7 +26,9 @@ import {
 import { assembleEpisode, useWorkbenchStore } from "../store/useWorkbenchStore";
 import { MediaPanel, type MediaPanelProps } from "./MediaPanel";
 import { kinds, mediaIndex, type Usage } from "../lib/mediaManager";
+import { RESERVED_PROVIDER_NOTE } from "../lib/mediaProvider";
 import { useMediaRelink } from "./useMediaRelink";
+import "../styles/production.css";
 import type { Project } from "../types/vedia";
 
 const PAGE = 100;
@@ -226,6 +228,7 @@ export function MediaManager(props: MediaPanelProps) {
             }
           }}
         >
+          <p className="media-source-note">{RESERVED_PROVIDER_NOTE}</p>
           <div className="media-tools">
             <div className="media-search">
               <Search size={14} />

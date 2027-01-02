@@ -40,6 +40,10 @@ import { useWorkbenchStore } from "../store/useWorkbenchStore";
 const loadReview = () => import("./ExportReview");
 const loadSheet = () => import("./ContactSheet");
 const loadHome = () => import("./ProjectMenu");
+const loadQc = () => import("./QcPanel");
+const loadTemplate = () => import("./EpisodeTemplateDialog");
+const loadRename = () => import("./ShotRenameDialog");
+const loadSources = () => import("./MediaSourcesDialog");
 
 interface TopBarProps {
   layout: WorkspaceLayout;
@@ -52,6 +56,10 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
   const [sheet, setSheet] = useState<{ project: Project; documentSerial: number } | null>(null);
   const closeSheet = () => setSheet(null);
   const [review, setReview] = useState<DeliveryFormat | null>(null);
+  const [qcOpen, setQcOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
   const web = useReviewDelivery();
   const project = useWorkbenchStore((s) => s.project);
   const saved = useWorkbenchStore((s) => s.savedProject);
@@ -431,6 +439,30 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
     "archive-project": () => {
       if (isTauriEnv()) showPanel("archive");
     },
+    "qc-panel": () => {
+      const state = finishDocumentInput();
+      if (!state) return;
+      state.setIsPlaying(false);
+      setQcOpen(true);
+    },
+    "episode-template": () => {
+      const state = finishDocumentInput();
+      if (!state) return;
+      state.setIsPlaying(false);
+      setTemplateOpen(true);
+    },
+    "rename-shots": () => {
+      const state = finishDocumentInput();
+      if (!state) return;
+      state.setIsPlaying(false);
+      setRenameOpen(true);
+    },
+    "media-sources": () => {
+      const state = finishDocumentInput();
+      if (!state) return;
+      state.setIsPlaying(false);
+      setSourcesOpen(true);
+    },
   });
   return (
     <header className="doc-toolbar" aria-label="工程工具栏">
@@ -476,6 +508,12 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
         importScript={importScript}
         check={check}
         deliver={deliver}
+        inspectQc={() => {
+          const state = finishDocumentInput();
+          if (!state) return;
+          state.setIsPlaying(false);
+          setQcOpen(true);
+        }}
       />
       {sheet && (
         <DeferredDialog load={loadSheet} close={closeSheet} props={{ ...sheet, close: closeSheet }} />
@@ -485,6 +523,28 @@ export function TopBar({ layout, onOpenImportModal, inspect }: TopBarProps) {
           load={loadReview}
           close={closeReview}
           props={{ format: review, inspect, cancel: closeReview, proceed }}
+        />
+      )}
+      {qcOpen && <DeferredDialog load={loadQc} close={() => setQcOpen(false)} props={{ close: () => setQcOpen(false) }} />}
+      {templateOpen && (
+        <DeferredDialog
+          load={loadTemplate}
+          close={() => setTemplateOpen(false)}
+          props={{ close: () => setTemplateOpen(false) }}
+        />
+      )}
+      {renameOpen && (
+        <DeferredDialog
+          load={loadRename}
+          close={() => setRenameOpen(false)}
+          props={{ close: () => setRenameOpen(false) }}
+        />
+      )}
+      {sourcesOpen && (
+        <DeferredDialog
+          load={loadSources}
+          close={() => setSourcesOpen(false)}
+          props={{ close: () => setSourcesOpen(false) }}
         />
       )}
     </header>

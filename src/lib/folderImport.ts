@@ -1,5 +1,6 @@
 import { uid } from "./time";
 import { basename, filenameSort, sameMedia, validMedia } from "./mediaManager";
+import { stampLocalAsset, stampLocalTake } from "./mediaProvider";
 import type { Asset, Project, Take } from "../types/vedia";
 
 export interface ShotFolder {
@@ -274,22 +275,26 @@ export function addImports(project: Project, batch: ShotAsset[]) {
   for (const { shotId, asset, slot } of batch) {
     const shot = shots.get(shotId);
     if (!shot) throw Error("目标镜头已移除");
-    if (!ids.has(asset.id)) {
-      project.assets.push(asset);
-      ids.add(asset.id);
+    const local = ids.has(asset.id) ? asset : stampLocalAsset(asset);
+    if (!ids.has(local.id)) {
+      project.assets.push(local);
+      ids.add(local.id);
     }
     const list = slot === "picture" ? shot.picture_takes : shot.voice_takes;
-    const take: Take = {
-      id: uid(),
-      asset_id: asset.id,
-      label: nextLabel(slot + ":" + shot.id, list, next),
-      trim_in_us: 0,
-      trim_out_us: asset.duration_us,
-      volume: 1,
-      rating: "normal",
-      note: "",
-      created_at,
-    };
+    const take: Take = stampLocalTake(
+      {
+        id: uid(),
+        asset_id: local.id,
+        label: nextLabel(slot + ":" + shot.id, list, next),
+        trim_in_us: 0,
+        trim_out_us: local.duration_us,
+        volume: 1,
+        rating: "normal",
+        note: "",
+        created_at,
+      },
+      local,
+    );
     if (!list.length) {
       if (slot === "picture") shot.active_picture_id = take.id;
       else shot.active_voice_id = take.id;

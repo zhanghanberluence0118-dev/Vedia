@@ -44,6 +44,7 @@ fn cut(dir: &Path) -> Project {
             height: Some(180),
             has_audio: true,
             thumbnail_path: None,
+            origin: None,
         });
     }
     let take = |id: &str, asset_id: &str, start, end| Take {
@@ -57,6 +58,7 @@ fn cut(dir: &Path) -> Project {
         rating: TakeRating::Normal,
         note: String::new(),
         created_at: String::new(),
+        origin: None,
     };
     let episode = &mut project.episodes[0];
     episode.title = "第 1 集 · 雨夜".into();

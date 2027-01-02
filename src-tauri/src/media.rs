@@ -340,6 +340,7 @@ fn probe(source_path: &Path, thumb_cache_dir: Option<&Path>) -> Result<Asset, Ve
         height,
         has_audio,
         thumbnail_path,
+        origin: None,
     })
 }
 

@@ -49,6 +49,7 @@ fn transfer(root: &Path) -> (PathBuf, Project) {
             height: Some(180),
             has_audio: false,
             thumbnail_path: Some(thumb),
+            origin: None,
         });
     }
     let mut shared = project.assets[0].clone();

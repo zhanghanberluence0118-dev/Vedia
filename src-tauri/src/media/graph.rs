@@ -580,6 +580,7 @@ mod tests {
                 height: None,
                 has_audio: kind != AssetKind::Image,
                 thumbnail_path: None,
+                origin: None,
             });
         }
         let take = |id: &str, asset: &str, start: i64, end: i64| -> Take {

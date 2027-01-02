@@ -210,6 +210,7 @@ fn store(
                 height: Some(frame.height),
                 has_audio: false,
                 thumbnail_path: Some(source),
+                origin: None,
             });
         }
         if !matches!(fs::symlink_metadata(&final_dir), Err(e) if e.kind() == io::ErrorKind::NotFound)
