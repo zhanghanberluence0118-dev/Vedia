@@ -108,32 +108,37 @@ export function PairImport(props: MediaPanelProps) {
 
   return (
     <MediaPanel {...props} title="音画配对导入" description="按文件名把同一镜的画面和配音配到一起。">
-      <p>支持 S01_01、EP01-02、镜头 3 等常见短剧文件名。配乐文件会进入本集配乐轨。</p>
-      <button className={action} disabled={busy} onClick={() => void choose()}>
-        选择画面和配音
-      </button>
-      {error && <p role="alert">{error}</p>}
-      {!!assets.length && (
-        <ul>
-          {pairing.pairs.map((pair) => (
-            <li key={pair.key}>
-              {pair.key} · {pair.picture?.file_name} + {pair.voice?.file_name}
-            </li>
-          ))}
-          {pairing.unpairedPictures.map((item) => (
-            <li key={item.id}>未配对画面 · {item.file_name}</li>
-          ))}
-          {pairing.unpairedVoices.map((item) => (
-            <li key={item.id}>未配对配音 · {item.file_name}</li>
-          ))}
-          {pairing.music.map((item) => (
-            <li key={item.id}>配乐 · {item.file_name}</li>
-          ))}
-        </ul>
-      )}
-      <button className={primary} disabled={!assets.length || busy} onClick={apply}>
-        导入配对结果
-      </button>
+      <div className="pair-import">
+        <p>支持 S01_01、EP01-02、镜头 3 等常见短剧文件名。配乐文件会进入本集配乐轨。</p>
+        <button className={action} disabled={busy} onClick={() => void choose()}>
+          选择画面和配音
+        </button>
+        {error && <p role="alert">{error}</p>}
+        {!!assets.length && (
+          <ul>
+            {pairing.pairs.map((pair) => (
+              <li key={pair.key}>
+                {pair.key} · {pair.picture?.file_name} + {pair.voice?.file_name}
+              </li>
+            ))}
+            {pairing.unpairedPictures.map((item) => (
+              <li key={item.id}>未配对画面 · {item.file_name}</li>
+            ))}
+            {pairing.unpairedVoices.map((item) => (
+              <li key={item.id}>未配对配音 · {item.file_name}</li>
+            ))}
+            {pairing.music.map((item) => (
+              <li key={item.id}>配乐 · {item.file_name}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <footer className="media-footer">
+        <span>{assets.length ? "已读取 " + assets.length + " 个文件" : "尚未选择文件"}</span>
+        <button className={primary} disabled={!assets.length || busy} onClick={apply}>
+          导入配对结果
+        </button>
+      </footer>
     </MediaPanel>
   );
 }
